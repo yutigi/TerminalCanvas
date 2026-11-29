@@ -253,7 +253,7 @@ fn open_ssh_window(app: &tauri::AppHandle, url: Url, destination: &str, grant: &
     Ok(())
 }
 
-/// The visible xterm screens requested by the host when Browser access starts.
+/// Terminal screens or SSH scrollback requested from the desktop renderer.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ScreenCapture {

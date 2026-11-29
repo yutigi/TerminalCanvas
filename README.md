@@ -123,7 +123,8 @@ computer. The target app must be running.
 3. Click **Connect**. Terminal Canvas discovers the active Browser access port over SSH and opens
    the remote canvas with controller access. You can switch
    canvases, type in the target's running terminals, start or stop terminals, and edit the workspace.
-   Terminal size and available output history follow the Browser access behavior above.
+   Scroll over a terminal to read its recent output. On connect, SSH restores up to 1,000 lines
+   of existing scrollback per running terminal within a shared 2 MiB output snapshot.
 4. Choose **Disconnect** in the local SSH dialog to close the tunnel and its remote window.
    Quitting the local app also disconnects. The target workspace and its terminals continue running.
 

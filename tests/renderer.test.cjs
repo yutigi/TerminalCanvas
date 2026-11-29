@@ -446,6 +446,39 @@ function openMenu(elements, values = {}) {
     return prevented;
 }
 
+test('SSH capture restores older rows to an xterm scrollback buffer', async t => {
+    const { Terminal } = require('@xterm/xterm');
+    const { SerializeAddon } = require('@xterm/addon-serialize');
+    const desktop = new Terminal({ cols: 20, rows: 5 });
+    const remote = new Terminal({ cols: 20, rows: 5 });
+    t.after(() => { desktop.dispose(); remote.dispose(); });
+    const rows = Array.from({ length: 20 }, (_, i) => 'line ' + i).join('\r\n');
+    await new Promise(resolve => desktop.write(rows, resolve));
+    const board = createWorkspace(), card = createCard();
+    board.cards.push(card);
+    const { calls, context } = await boot(board, { SerializeAddon: { SerializeAddon } });
+    Object.assign(context, { TextEncoder, desktop, terminalId: card.id });
+    vm.runInContext('Object.assign(sessions.get(terminalId), { terminal: desktop, status: "running" })', context);
+    await vm.runInContext('captureRemoteScreens({ requestId: "browser", ids: [terminalId] })', context);
+    await vm.runInContext('captureRemoteScreens({ requestId: "ssh", ids: [terminalId], scrollback: true })', context);
+    const [browser, ssh] = calls.filter(call => call.action === 'remote-snapshot');
+    assert.doesNotMatch(browser.payload.screens[card.id], /line 0\b/);
+    await new Promise(resolve => remote.write(ssh.payload.screens[card.id], resolve));
+    assert.equal(remote.buffer.active.baseY, 15);
+    remote.scrollLines(-15);
+    assert.equal(remote.buffer.active.viewportY, 0);
+    assert.equal(remote.buffer.active.getLine(remote.buffer.active.viewportY).translateToString(true), 'line 0');
+    await new Promise(resolve => desktop.write('\x1b[?1049h\x1b[?1000h\x1b[?1006hfull-screen app', resolve));
+    await vm.runInContext('captureRemoteScreens({ requestId: "alternate", ids: [terminalId], scrollback: true })', context);
+    remote.reset();
+    await new Promise(resolve => remote.write(calls.at(-1).payload.screens[card.id], resolve));
+    assert.equal(remote.buffer.active.type, 'alternate');
+    assert.equal(remote.modes.mouseTrackingMode, 'vt200');
+    assert.equal(remote._core.coreMouseService.activeEncoding, 'SGR');
+    await new Promise(resolve => remote.write('\x1b[?1049l', resolve));
+    assert.equal(remote.buffer.active.getLine(0).translateToString(true), 'line 0');
+});
+
 test('canvas menu opens only on empty background and uses the sidebar launch profiles', async () => {
     const { elements, calls } = await boot(createWorkspace());
     const menu = elements.get('#canvas-menu'), profiles = elements.get('#canvas-menu-profiles').children;
@@ -809,11 +842,17 @@ test('browser layout updates preserve terminal emulators, local camera, and desk
     const sent = []; bridge.input = (id, data) => sent.push([id, data]);
     terminal.dataHandler('automatic-query-response');
     assert.equal(sent.length, 0);
-    vm.runInContext('sessions.get(workspace.cards[0].id).userInput = true', context);
+    const element = vm.runInContext('sessions.get(workspace.cards[0].id).element', context);
+    element.dispatch('wheel', { isTrusted: false });
+    terminal.dataHandler('synthetic wheel');
+    assert.equal(sent.length, 0);
+    element.dispatch('wheel', { isTrusted: true });
+    terminal.dataHandler('\x1b[<64;10;4M');
+    element.dispatch('keydown', { isTrusted: true });
     terminal.dataHandler('typed');
-    assert.deepEqual(sent, [[card.id, 'typed']]);
+    assert.deepEqual(sent, [[card.id, '\x1b[<64;10;4M'], [card.id, 'typed']]);
     bridge.role = 'view'; terminal.dataHandler('blocked');
-    assert.equal(sent.length, 1);
+    assert.equal(sent.length, 2);
     board.canvases = [
         { id: 'desktop-original', name: 'Original', camera: board.camera, cardIds: [card.id], itemIds: [] },
         { id: 'desktop-new', name: 'New canvas', camera: board.camera, cardIds: [], itemIds: [] }

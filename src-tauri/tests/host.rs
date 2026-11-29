@@ -508,6 +508,45 @@ async fn remote_refresh_restores_a_quiet_terminal_after_another_fills_the_replay
 }
 
 #[tokio::test]
+async fn ssh_attachment_replays_private_scrollback_before_live_output() {
+    let h = Harness::new();
+    h.host.command("initialize", None).await.unwrap();
+    let card = h.start().await;
+    let id = card["id"].as_str().unwrap().to_owned();
+    let (key, output, _) = h.launches.lock().unwrap()[0].clone();
+    let (requested, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    h.host.connect(Arc::new(move |event| {
+        if event["type"] == "remote-capture" {
+            let _ = requested.send(event);
+        }
+    }));
+    let deadline = std::time::Duration::from_secs(2);
+    tokio::join!(h.host.remote_begin("start".into()), async {
+        let event = tokio::time::timeout(deadline, requests.recv()).await.unwrap().unwrap();
+        assert_eq!(event["scrollback"], false);
+        h.host
+            .remote_snapshot("start".into(), [(id.clone(), "current screen".into())].into())
+            .await;
+    });
+    let (ssh, ()) = tokio::join!(h.host.remote_ssh_attach("ssh".into()), async {
+        let event = tokio::time::timeout(deadline, requests.recv()).await.unwrap().unwrap();
+        assert_eq!(event["scrollback"], true);
+        output(key.clone(), SessionEvent::Output("after capture".into()));
+        h.host
+            .remote_snapshot("ssh".into(), [(id.clone(), "earlier history and screen".into())].into())
+            .await;
+    });
+    let (snapshot, mut live) = ssh.unwrap();
+    assert_eq!(snapshot["output"][&id], "earlier history and screenafter capture");
+    let (browser, _) = h.host.remote_attach().await.unwrap();
+    assert_eq!(browser["output"][&id], "current screenafter capture");
+    assert!(live.try_recv().is_err());
+    output(key, SessionEvent::Output("live".into()));
+    let next = tokio::time::timeout(deadline, live.recv()).await.unwrap().unwrap();
+    assert_eq!(next["data"], "live");
+}
+
+#[tokio::test]
 async fn remote_input_rechecks_revocation_and_uses_the_existing_utf16_limit() {
     let h = Harness::new();
     let card = h.start().await;

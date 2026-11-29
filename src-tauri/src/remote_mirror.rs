@@ -1,6 +1,6 @@
 //! Bounded, memory-only output for browser attachment. Desktop acknowledgments remain authoritative.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{Value, json};
 use tc_core::workspace::Workspace;
@@ -41,6 +41,10 @@ impl Mirror {
     pub fn begin_capture(&mut self) -> u64 {
         // Another attachment should retry if the desktop cannot return its screen.
         self.mark_gap(self.next_output - 1);
+        self.next_output
+    }
+
+    pub fn position(&self) -> u64 {
         self.next_output
     }
 
@@ -156,11 +160,48 @@ impl Mirror {
         )
     }
 
-    pub fn snapshot(&self, board: &Workspace, manager: &TerminalManager) -> Value {
-        let mut output: HashMap<&str, String> = HashMap::new();
+    fn snapshot_output(&self, capture: Option<(u64, BTreeMap<String, String>)>) -> BTreeMap<String, String> {
+        let mut output: BTreeMap<String, String> = BTreeMap::new();
         for entry in &self.output {
-            output.entry(&entry.id).or_default().push_str(&entry.data);
+            output.entry(entry.id.clone()).or_default().push_str(&entry.data);
         }
+        let Some((position, mut screens)) = capture else {
+            return output;
+        };
+        if self.replay_gap.is_some_and(|gap| gap >= position) {
+            // The capture cannot be followed by a complete stream of changes.
+            return output;
+        }
+        for entry in self.output.iter().filter(|entry| entry.position >= position) {
+            if let Some(screen) = screens.get_mut(&entry.id) {
+                screen.push_str(&entry.data);
+            }
+        }
+        let mut captured = BTreeMap::new();
+        let mut remaining = HISTORY_BYTES;
+        for (id, screen) in screens {
+            if screen.len() <= remaining {
+                remaining -= screen.len();
+                output.remove(&id);
+                captured.insert(id, screen);
+            }
+        }
+        for (id, data) in output {
+            if data.len() <= remaining {
+                remaining -= data.len();
+                captured.insert(id, data);
+            }
+        }
+        captured
+    }
+
+    pub fn snapshot(
+        &self,
+        board: &Workspace,
+        manager: &TerminalManager,
+        capture: Option<(u64, BTreeMap<String, String>)>,
+    ) -> Value {
+        let output = self.snapshot_output(capture);
         json!({ "workspace": board, "terminals": Self::terminals(board, manager), "output": output })
     }
 }

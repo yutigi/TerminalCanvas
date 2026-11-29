@@ -1195,6 +1195,7 @@ function mount(card, canvas = activeCanvas) {
             el.addEventListener('keydown', userInput, true);
             el.addEventListener('paste', userInput, true);
             el.addEventListener('input', userInput, true);
+            el.addEventListener('wheel', userInput, { capture: true, passive: true });
         }
         s.terminal.onResize(({ cols, rows }) => { if (['running', 'starting'].includes(s.status)) bridge.resize(card.id, cols, rows); });
         s.terminal.onBell?.(() => markCanvasActivity(s, 'Bell'));
@@ -2683,6 +2684,7 @@ const ACK_CHUNK = 1024 * 1024;
 async function captureRemoteScreens(event) {
     const encoder = new TextEncoder();
     let remaining = 2 * 1024 * 1024;
+    const perTerminal = Math.floor(remaining / Math.max(1, event.ids.length));
     const screens = Object.create(null);
     await Promise.all(event.ids.map(id => {
         const s = sessions.get(id);
@@ -2694,8 +2696,15 @@ async function captureRemoteScreens(event) {
             const addon = new window.SerializeAddon.SerializeAddon();
             s.terminal.loadAddon(addon);
             try {
-                let screen = addon.serialize({ scrollback: 0 });
-                if (s.terminal.buffer.active.type === 'alternate') {
+                let scrollback = event.scrollback ? Math.min(1000, s.terminal.buffer.normal.baseY) : 0;
+                let screen = addon.serialize({ scrollback });
+                // Divide the capture budget across the terminals and keep the newest lines
+                // when the full history is too large.
+                while (scrollback && encoder.encode(screen).length > Math.min(perTerminal, remaining)) {
+                    scrollback = Math.floor(scrollback / 2);
+                    screen = addon.serialize({ scrollback });
+                }
+                if (!event.scrollback && s.terminal.buffer.active.type === 'alternate') {
                     // The addon emits the normal screen first, followed by DECSET 1049 and the alternate screen.
                     const start = screen.indexOf('\x1b[?1049h');
                     screen = start < 0 ? '' : screen.slice(start);
@@ -2703,6 +2712,10 @@ async function captureRemoteScreens(event) {
                 // xterm 6's serializer omits DECTCEM. Preserve it so focusing a browser copy
                 // cannot draw a block cursor over a cell where the desktop hides the cursor.
                 if (s.terminal._core?.coreService?.isCursorHidden) screen += '\x1b[?25l';
+                // The serializer includes the mouse tracking protocol but omits its encoding.
+                const mouseEncoding = s.terminal._core?.coreMouseService?.activeEncoding;
+                if (mouseEncoding === 'SGR') screen += '\x1b[?1006h';
+                if (mouseEncoding === 'SGR_PIXELS') screen += '\x1b[?1016h';
                 const bytes = encoder.encode(screen).length;
                 if (bytes <= remaining) { screens[id] = screen; remaining -= bytes; }
                 resolve();

@@ -641,23 +641,28 @@ fn disconnect(server: &Server, id: &str) {
 }
 
 async fn connected(server: Arc<Server>, id: String, role: Role, mut socket: WebSocket) {
-    let active = {
+    let session = {
         let security = server.security.lock().unwrap_or_else(|e| e.into_inner());
-        security.sessions.get(&id).map(|s| s.active.clone())
+        security.sessions.get(&id).map(|s| (s.active.clone(), s.ssh))
     };
-    let Some(active) = active else {
+    let Some((active, ssh)) = session else {
         let _ = socket.send(Message::Close(None)).await;
         return;
     };
     server.notify();
-    // Only one new client needs to repair a gap in the shared replay.
-    {
+    let attachment = {
+        // The renderer services one terminal capture at a time.
         let _capture = server.capture.lock().await;
-        if !*server.stop.borrow() && active.load(Ordering::Acquire) {
+        if *server.stop.borrow() || !active.load(Ordering::Acquire) {
+            None
+        } else if ssh {
+            server.host.remote_ssh_attach(secret()).await
+        } else {
             server.host.remote_refresh(secret()).await;
+            server.host.remote_attach().await
         }
-    }
-    let Some((mut snapshot, mut events)) = server.host.remote_attach().await else {
+    };
+    let Some((mut snapshot, mut events)) = attachment else {
         disconnect(&server, &id);
         return;
     };

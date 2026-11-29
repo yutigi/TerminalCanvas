@@ -68,6 +68,8 @@ test('loopback controller manages and types in shared terminals while the viewer
     await h.page.evaluate(() => window.__TAURI__.core.invoke('e2e_open_ssh_window'));
     await until(async () => (await h.page.evaluate(() => invoke('remote-status'))).clients === 1,
         'The SSH window did not connect without a token.');
+    await h.page.waitForFunction(id => window.__e2eEvents.some(event =>
+        event.type === 'remote-capture' && event.scrollback === true && event.ids.includes(id)), card.id);
     await h.page.evaluate(() => window.__TAURI__.core.invoke('ssh_disconnect'));
     await until(async () => (await h.page.evaluate(() => invoke('remote-status'))).clients === 0,
         'The SSH window did not release its controller session.');
