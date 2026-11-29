@@ -64,20 +64,19 @@ test('loopback controller manages and types in shared terminals while the viewer
     }, 'Browser access did not start.');
     await h.page.locator('#remote-done').click();
 
-    // Open the same private webview used by SSH while the main WebView2 window is still running.
-    await h.page.evaluate(async () => {
-        await window.__TAURI__.core.invoke('e2e_open_ssh_window');
-        await window.__TAURI__.core.invoke('ssh_disconnect');
-    });
+    // The SSH window must authenticate using the same-account grant and open its WebSocket.
+    await h.page.evaluate(() => window.__TAURI__.core.invoke('e2e_open_ssh_window'));
+    await until(async () => (await h.page.evaluate(() => invoke('remote-status'))).clients === 1,
+        'The SSH window did not connect without a token.');
+    await h.page.evaluate(() => window.__TAURI__.core.invoke('ssh_disconnect'));
+    await until(async () => (await h.page.evaluate(() => invoke('remote-status'))).clients === 0,
+        'The SSH window did not release its controller session.');
     assert.ok((await fs.stat(path.join(h.profile, 'ssh-webview'))).isDirectory());
     await h.page.evaluate(() => window.__TAURI__.core.invoke('e2e_focus'));
 
-    // A tunnel must never take over an occupied local port or make an SSH connection for it.
+    // Discovery supplies the Browser access port before the connect form needs a tunnel.
     await h.page.locator('#ssh-remote').click();
-    await h.page.locator('#ssh-host').fill('test.invalid');
-    await h.page.locator('#ssh-canvas-port').fill(new URL(access.url).port);
-    await h.page.locator('#ssh-connect').click();
-    await h.page.waitForFunction(() => document.querySelector('#ssh-error').textContent.includes('Could not use local port'));
+    assert.equal(await h.page.locator('#ssh-form input').count(), 2);
     assert.equal((await h.page.evaluate(() => invoke('ssh-status'))).running, false);
     await h.page.locator('#ssh-done').click();
 

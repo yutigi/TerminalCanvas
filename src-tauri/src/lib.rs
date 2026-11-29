@@ -14,6 +14,7 @@ pub mod remote;
 mod remote_mirror;
 mod remote_tls;
 mod ssh;
+mod ssh_pair;
 pub mod updates;
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
 compile_error!("The e2e feature must never be enabled in release builds.");
@@ -199,31 +200,56 @@ async fn ssh_open(webview: Webview, ssh: State<'_, ssh::Ssh>) -> Result<(), Stri
         webview.app_handle(),
         url,
         status["destination"].as_str().unwrap_or_default(),
+        &ssh.grant().ok_or("Connect the SSH tunnel first.")?,
     )
 }
 
-fn open_ssh_window(app: &tauri::AppHandle, url: Url, destination: &str) -> Result<(), String> {
+fn open_ssh_window(app: &tauri::AppHandle, url: Url, destination: &str, grant: &str) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(SSH_WINDOW) {
         return window.set_focus().map_err(|error| error.to_string());
     }
     let origin = url.origin();
-    let builder = WebviewWindowBuilder::new(app, SSH_WINDOW, WebviewUrl::External(url))
+    let port = url
+        .port_or_known_default()
+        .ok_or("The SSH port forward is unavailable.")?;
+    let name = tc_core::ssh_pair::cookie_name(port);
+    let cookie = tauri::webview::Cookie::parse(format!(
+        "{name}={grant}; Domain=127.0.0.1; Path=/; HttpOnly; SameSite=Strict"
+    ))
+    .map_err(|_| "Could not create the SSH canvas session.")?;
+    let blank = Url::parse("about:blank").expect("valid blank webview URL");
+    let initial = blank.clone();
+    let builder = WebviewWindowBuilder::new(app, SSH_WINDOW, WebviewUrl::External(blank))
         .title(format!("Terminal Canvas · SSH · {destination}"))
         .inner_size(1350.0, 850.0)
+        .visible(false)
         .incognito(true)
         // Use the same browser bridge as a standalone browser, including with older targets.
         .initialization_script("delete window.__TAURI__;")
         .on_navigation(move |url| {
-            url.scheme() == "http" && url.origin() == origin && url.username().is_empty() && url.password().is_none()
+            url == &initial
+                || (url.scheme() == "http"
+                    && url.origin() == origin
+                    && url.username().is_empty()
+                    && url.password().is_none())
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_permission_request(|_, _| PermissionResponse::Deny);
     // WebView2 requires environments sharing a data directory to use the same options.
     #[cfg(windows)]
     let builder = builder.data_directory(app.state::<Arc<Host>>().ssh_webview_folder());
-    builder
+    let window = builder
         .build()
         .map_err(|error| format!("Could not open the remote canvas: {error}"))?;
+    if let Err(error) = window
+        .set_cookie(cookie)
+        .and_then(|()| window.navigate(url))
+        .and_then(|()| window.show())
+        .and_then(|()| window.set_focus())
+    {
+        let _ = window.destroy();
+        return Err(format!("Could not open the SSH canvas session: {error}"));
+    }
     Ok(())
 }
 

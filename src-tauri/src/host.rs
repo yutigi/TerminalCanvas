@@ -1761,6 +1761,10 @@ impl Host {
         self.paths.assets()
     }
 
+    pub(crate) fn data_folder(&self) -> &Path {
+        &self.paths.data
+    }
+
     #[cfg(windows)]
     pub(crate) fn ssh_webview_folder(&self) -> PathBuf {
         self.paths.data.join("ssh-webview")

@@ -8,54 +8,51 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::process::{Child, Command};
+use tokio::process::{Child, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-const START_TIMEOUT: Duration = Duration::from_secs(15);
+const START_TIMEOUT: Duration = Duration::from_secs(25);
 // A local socket can accept before the SSH server has opened the remote forwarding channel.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const ERROR_BYTES: usize = 2048;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Target {
     destination: String,
-    canvas_port: u16,
     ssh_port: Option<u16>,
 }
 
 impl Target {
     fn parse(payload: Option<Value>) -> Result<Self, String> {
         let mut target: Self = serde_json::from_value(payload.unwrap_or_default())
-            .map_err(|_| "Enter an SSH host and ports from 1 to 65535.")?;
+            .map_err(|_| "Enter an SSH host and an optional port from 1 to 65535.")?;
         target.destination = target.destination.trim().to_owned();
         if !valid_destination(&target.destination) {
             return Err("Enter an SSH alias, hostname, or user@host.".into());
         }
-        if target.canvas_port == 0 || target.ssh_port == Some(0) {
-            return Err("Enter ports from 1 to 65535.".into());
+        if target.ssh_port == Some(0) {
+            return Err("Enter an SSH port from 1 to 65535.".into());
         }
         Ok(target)
     }
 
-    fn address(&self) -> SocketAddrV4 {
-        SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.canvas_port)
-    }
-
-    fn command(&self, program: PathBuf) -> Command {
-        let address = self.address();
+    fn command(&self, program: PathBuf, forward: Option<SocketAddrV4>) -> Command {
         let mut command = Command::new(program);
-        // Keep the same port at both ends so the server's exact Host and Origin checks work.
         command.args([
-            "-nNTax",
+            "-Tax",
             "-S",
             "none",
             "-o",
             "BatchMode=yes",
+            "-o",
+            "StdinNull=no",
+            "-o",
+            "SessionType=default",
             "-o",
             "StrictHostKeyChecking=yes",
             "-o",
@@ -78,17 +75,23 @@ impl Target {
             "ServerAliveInterval=15",
             "-o",
             "ServerAliveCountMax=3",
-            "-L",
-            &format!("{address}:{address}"),
         ]);
+        if let Some(address) = forward {
+            // Keep both ports equal so the server's exact Host and Origin checks work.
+            command.arg("-L").arg(format!("{address}:{address}"));
+        } else {
+            command.args(["-o", "ClearAllForwardings=yes"]);
+        }
         if let Some(port) = self.ssh_port {
             command.arg("-p").arg(port.to_string());
         }
         command
             .arg("--")
             .arg(&self.destination)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .args(["tc-hook", tc_core::ssh_pair::COMMAND])
+            .arg(forward.map_or_else(|| "--port".to_owned(), |address| address.port().to_string()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]
@@ -138,20 +141,22 @@ pub struct Ssh {
 struct Tunnel {
     id: Uuid,
     target: Target,
-    ready: bool,
+    address: Option<SocketAddrV4>,
+    grant: Option<String>,
     child: Child,
     errors: Arc<Mutex<Vec<u8>>>,
     drain: JoinHandle<()>,
 }
 
 impl Tunnel {
-    fn spawn(target: Target) -> Result<Self, String> {
+    fn spawn(target: Target, address: Option<SocketAddrV4>) -> Result<(Self, ChildStdout), String> {
         let program = ssh_binary().ok_or("Install the OpenSSH client and make it available on PATH.")?;
         let mut child = target
-            .command(program)
+            .command(program, address)
             .spawn()
             .map_err(|e| format!("Could not start OpenSSH: {e}"))?;
         let mut stderr = child.stderr.take().expect("piped SSH stderr");
+        let stdout = child.stdout.take().expect("piped SSH stdout");
         let errors = Arc::new(Mutex::new(Vec::new()));
         let output = errors.clone();
         let drain = tokio::spawn(async move {
@@ -162,14 +167,18 @@ impl Tunnel {
                 output.extend_from_slice(&bytes[..n.min(remaining)]);
             }
         });
-        Ok(Self {
-            id: Uuid::new_v4(),
-            target,
-            ready: false,
-            child,
-            errors,
-            drain,
-        })
+        Ok((
+            Self {
+                id: Uuid::new_v4(),
+                target,
+                address,
+                grant: None,
+                child,
+                errors,
+                drain,
+            },
+            stdout,
+        ))
     }
 
     fn ended(&mut self) -> Option<String> {
@@ -199,10 +208,10 @@ impl Tunnel {
 
     fn status(&self) -> Value {
         json!({
-            "running": self.ready,
-            "connecting": !self.ready,
+            "running": self.grant.is_some(),
+            "connecting": self.grant.is_none(),
             "destination": self.target.destination,
-            "url": format!("http://{}/", self.target.address()),
+            "url": self.address.map(|address| format!("http://{address}/")),
         })
     }
 }
@@ -221,46 +230,57 @@ impl Ssh {
 
     pub async fn connect(&self, payload: Option<Value>) -> Result<Value, String> {
         let target = Target::parse(payload)?;
-        let address = target.address();
-        let id = {
+        let (id, stdout) = {
             let mut active = self.active();
             if active.as_mut().is_some_and(|tunnel| tunnel.ended().is_none()) {
                 return Err("Disconnect the current SSH tunnel first.".into());
             }
             active.take();
-            std::net::TcpListener::bind(address).map_err(|error| {
-                format!(
-                    "Could not use local port {} ({error}). Choose a different Browser access port on the target.",
-                    address.port()
-                )
-            })?;
-            let tunnel = Tunnel::spawn(target)?;
+            let (tunnel, stdout) = Tunnel::spawn(target, None)?;
             let id = tunnel.id;
             *active = Some(tunnel);
-            id
+            (id, stdout)
         };
         let ready = timeout(START_TIMEOUT, async {
+            let port = read_port(stdout).await.map_err(|error| self.check_tunnel(id).err().unwrap_or(error))?;
+            let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+            let stdout = self.start_forward(id, address)?;
+            let grant = read_grant(stdout).await.map_err(|error| self.check_tunnel(id).err().unwrap_or(error))?;
             loop {
                 self.check_tunnel(id)?;
-                if timeout(PROBE_TIMEOUT, probe(address)).await == Ok(true) {
-                    return Ok(());
+                if timeout(PROBE_TIMEOUT, probe(address, &grant)).await == Ok(true) {
+                    return Ok(grant);
                 }
                 sleep(Duration::from_millis(150)).await;
             }
         })
         .await
         .unwrap_or_else(|_| {
-            Err("Could not reach Browser access over SSH. Check that it is running in This computer mode on the target port and that SSH allows local forwarding.".into())
+            Err("Could not reach Browser access over SSH. Check that it is running in This computer mode on the target and that SSH allows local forwarding.".into())
         });
 
         let mut active = self.active();
         let tunnel = find_tunnel(&mut active, id)?;
-        if let Err(error) = ready.and_then(|_| tunnel.ended().map_or(Ok(()), Err)) {
-            active.take();
-            return Err(error);
-        }
-        tunnel.ready = true;
+        let result = ready.and_then(|grant| tunnel.ended().map_or(Ok(grant), Err));
+        let grant = match result {
+            Ok(grant) => grant,
+            Err(error) => {
+                active.take();
+                return Err(error);
+            }
+        };
+        tunnel.grant = Some(grant);
         Ok(tunnel.status())
+    }
+
+    fn start_forward(&self, id: Uuid, address: SocketAddrV4) -> Result<ChildStdout, String> {
+        let mut active = self.active();
+        let tunnel = find_tunnel(&mut active, id)?;
+        check_local_port(address)?;
+        let (mut forward, stdout) = Tunnel::spawn(tunnel.target.clone(), Some(address))?;
+        forward.id = id;
+        *tunnel = forward;
+        Ok(stdout)
     }
 
     fn check_tunnel(&self, id: Uuid) -> Result<(), String> {
@@ -272,7 +292,7 @@ impl Ssh {
         let Some(tunnel) = active.as_mut() else {
             return json!({ "running": false });
         };
-        if !tunnel.ready {
+        if tunnel.grant.is_none() {
             return json!({ "running": false, "connecting": true });
         }
         if let Some(message) = tunnel.ended() {
@@ -286,6 +306,17 @@ impl Ssh {
     pub fn disconnect(&self) {
         self.active().take();
     }
+
+    pub fn grant(&self) -> Option<String> {
+        self.active().as_ref()?.grant.clone()
+    }
+}
+
+fn check_local_port(address: SocketAddrV4) -> Result<(), String> {
+    std::net::TcpListener::bind(address).map(|_| ()).map_err(|error| format!(
+        "The target’s Browser access port {} is already in use locally ({error}). Restart Browser access on the target to choose a free port.",
+        address.port()
+    ))
 }
 
 fn find_tunnel(active: &mut Option<Tunnel>, id: Uuid) -> Result<&mut Tunnel, String> {
@@ -295,11 +326,35 @@ fn find_tunnel(active: &mut Option<Tunnel>, id: Uuid) -> Result<&mut Tunnel, Str
         .ok_or_else(|| "SSH connection cancelled.".into())
 }
 
-async fn probe(address: SocketAddrV4) -> bool {
+async fn read_reply<T>(stdout: impl AsyncRead + Unpin, decode: impl Fn(&str) -> Option<T>) -> Option<T> {
+    let mut lines = BufReader::new(stdout.take(4096)).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if let Some(value) = decode(&line) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+async fn read_port(stdout: impl AsyncRead + Unpin) -> Result<u16, String> {
+    read_reply(stdout, |line| {
+        line.strip_prefix(tc_core::ssh_pair::PORT_PREFIX)?.parse::<u16>().ok().filter(|port| *port > 0)
+    }).await.ok_or_else(|| "Could not discover Browser access over SSH. Use the same account as the target app, make the updated tc-hook available on the SSH PATH, and start Browser access in This computer mode.".into())
+}
+
+async fn read_grant(stdout: impl AsyncRead + Unpin) -> Result<String, String> {
+    read_reply(stdout, |line| {
+        let grant = line.strip_prefix(tc_core::ssh_pair::GRANT_PREFIX)?;
+        tc_core::ssh_pair::valid_grant(grant).then(|| grant.to_owned())
+    }).await.ok_or_else(|| "Could not pair over SSH. Check that Browser access is running and the target has an available controller session.".into())
+}
+
+async fn probe(address: SocketAddrV4, grant: &str) -> bool {
     let Ok(mut stream) = TcpStream::connect(address).await else {
         return false;
     };
-    let request = format!("GET / HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    let cookie = tc_core::ssh_pair::cookie_name(address.port());
+    let request = format!("GET / HTTP/1.1\r\nHost: {address}\r\nCookie: {cookie}={grant}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).await.is_err() {
         return false;
     }
@@ -307,15 +362,10 @@ async fn probe(address: SocketAddrV4) -> bool {
     if stream.take(8192).read_to_end(&mut response).await.is_err() {
         return false;
     }
-    // An unauthenticated request uses the packaged pairing page, including on older targets.
-    let Ok(response) = std::str::from_utf8(&response) else {
-        return false;
-    };
-    response.split_once("\r\n\r\n").is_some_and(|(headers, body)| {
-        headers.starts_with("HTTP/1.1 200 ")
-            && body.contains("<title>Terminal Canvas · Browser access</title>")
-            && body.contains("id=\"pair-form\"")
-    })
+    response.starts_with(b"HTTP/1.1 200 ")
+        && response
+            .windows(b"<title>Terminal Canvas</title>".len())
+            .any(|part| part == b"<title>Terminal Canvas</title>")
 }
 
 #[cfg(test)]
@@ -323,8 +373,8 @@ mod tests {
     use super::*;
     use axum::{Router, http::HeaderMap, response::Html, routing::get};
 
-    fn target(destination: &str, canvas_port: u16) -> Option<Value> {
-        Some(json!({ "destination": destination, "canvasPort": canvas_port }))
+    fn target(destination: &str) -> Option<Value> {
+        Some(json!({ "destination": destination }))
     }
 
     #[test]
@@ -337,7 +387,7 @@ mod tests {
             "DOMAIN\\user@host",
             "user@realm@host",
         ] {
-            assert!(Target::parse(target(destination, 41000)).is_ok(), "{destination}");
+            assert!(Target::parse(target(destination)).is_ok(), "{destination}");
         }
         for destination in [
             "--help",
@@ -351,49 +401,73 @@ mod tests {
             "user@",
             "user@host:22",
         ] {
-            assert!(Target::parse(target(destination, 41000)).is_err(), "{destination}");
+            assert!(Target::parse(target(destination)).is_err(), "{destination}");
         }
-        assert!(Target::parse(target("host", 0)).is_err());
-        assert!(
-            Target::parse(Some(
-                json!({ "destination": "host", "canvasPort": 41000, "sshPort": 65536 })
-            ))
-            .is_err()
-        );
+        assert!(Target::parse(Some(json!({ "destination": "host", "sshPort": 0 }))).is_err());
+        assert!(Target::parse(Some(json!({ "destination": "host", "sshPort": 65536 }))).is_err());
     }
 
     #[test]
     fn command_uses_a_loopback_forward_and_strict_configured_ssh_authentication() {
-        let target = Target::parse(Some(
-            json!({ "destination": " work-box ", "canvasPort": 41000, "sshPort": 2222 }),
-        ))
-        .unwrap();
-        let command = target.command(PathBuf::from("ssh"));
+        let target = Target::parse(Some(json!({ "destination": " work-box ", "sshPort": 2222 }))).unwrap();
+        let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 41000);
+        let command = target.command(PathBuf::from("ssh"), Some(address));
         let args: Vec<_> = command.as_std().get_args().map(|arg| arg.to_str().unwrap()).collect();
-        assert_eq!(args[0], "-nNTax");
+        assert_eq!(args[0], "-Tax");
         assert!(args.contains(&"BatchMode=yes"));
         assert!(args.contains(&"StrictHostKeyChecking=yes"));
         assert!(args.contains(&"ExitOnForwardFailure=yes"));
-        assert!(args.ends_with(&["-L", "127.0.0.1:41000:127.0.0.1:41000", "-p", "2222", "--", "work-box"]));
+        assert!(args.ends_with(&[
+            "-L",
+            "127.0.0.1:41000:127.0.0.1:41000",
+            "-p",
+            "2222",
+            "--",
+            "work-box",
+            "tc-hook",
+            "ssh-pair",
+            "41000"
+        ]));
+        let discovery = target.command(PathBuf::from("ssh"), None);
+        let args: Vec<_> = discovery.as_std().get_args().map(|arg| arg.to_str().unwrap()).collect();
+        assert!(args.ends_with(&["-p", "2222", "--", "work-box", "tc-hook", "ssh-pair", "--port"]));
+        assert!(!args.contains(&"-L"));
     }
 
-    #[tokio::test]
-    async fn occupied_local_port_rejects_connect_before_launching_ssh() {
+    #[test]
+    fn occupied_local_port_rejects_the_forward() {
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let ssh = Ssh::default();
         assert!(
-            ssh.connect(target("work-box", port))
-                .await
+            check_local_port(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
                 .unwrap_err()
-                .contains("Could not use local port")
+                .contains("already in use locally")
         );
-        assert_eq!(ssh.status(), json!({ "running": false }));
     }
 
     #[tokio::test]
-    async fn readiness_requires_the_target_pairing_page_even_over_a_slow_forward() {
-        for body in ["A different web service", include_str!("../../src/remote-login.html")] {
+    async fn port_reader_accepts_only_a_valid_discovery_frame() {
+        let response = b"shell banner\r\nTC-SSH-PORT 0\r\nTC-SSH-PORT 65536\r\nTC-SSH-PORT 59803\r\n";
+        assert_eq!(read_port(response.as_slice()).await.unwrap(), 59803);
+        assert!(read_port(b"59803\nTC-SSH-PORT -1\n".as_slice()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn grant_reader_accepts_only_the_helper_frame() {
+        let grant = "ab".repeat(32);
+        let response = format!("shell banner\r\nTC-SSH invalid\r\nTC-SSH {grant}\r\n");
+        assert_eq!(read_grant(response.as_bytes()).await.unwrap(), grant);
+        let response = format!("TC-SSH {grant}; a=b\n");
+        assert!(read_grant(response.as_bytes()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn readiness_requires_the_authenticated_canvas_even_over_a_slow_forward() {
+        const GRANT: &str = "71d5ca92587f472caac5b214027ca83471d5ca92587f472caac5b214027ca834";
+        for (body, expected) in [
+            (include_str!("../../src/remote-login.html"), false),
+            (include_str!("../../src/index.html"), true),
+        ] {
             let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
             let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
                 unreachable!()
@@ -402,7 +476,8 @@ mod tests {
                 "/",
                 get(move |headers: HeaderMap| async move {
                     assert_eq!(headers["host"], address.to_string());
-                    if body.contains("pair-form") {
+                    assert_eq!(headers["cookie"], format!("tc_remote_{}={GRANT}", address.port()));
+                    if expected {
                         sleep(Duration::from_millis(900)).await;
                     }
                     Html(body)
@@ -411,10 +486,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 axum::serve(listener, router).await.unwrap();
             });
-            assert_eq!(
-                timeout(PROBE_TIMEOUT, probe(address)).await.unwrap(),
-                body.contains("pair-form")
-            );
+            assert_eq!(timeout(PROBE_TIMEOUT, probe(address, GRANT)).await.unwrap(), expected);
             server.abort();
         }
     }

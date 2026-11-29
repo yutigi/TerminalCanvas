@@ -45,6 +45,7 @@ enum Role {
 
 struct Session {
     role: Role,
+    ssh: bool,
     created: Instant,
     active: Arc<AtomicBool>,
     connected: bool,
@@ -108,6 +109,31 @@ impl Security {
             self.failures.push_back(now);
             return Err(StatusCode::UNAUTHORIZED);
         };
+        self.new_session(role, false, now)
+    }
+
+    fn ssh_login(&mut self) -> Option<String> {
+        let now = Instant::now();
+        self.expire_at(now);
+        if self
+            .sessions
+            .values()
+            .any(|s| s.connected && matches!(s.role, Role::Control))
+        {
+            return None;
+        }
+        // Replace an unused or disconnected SSH session when its owner reconnects.
+        self.sessions.retain(|_, session| {
+            let keep = !session.ssh || session.connected;
+            if !keep {
+                session.active.store(false, Ordering::Release);
+            }
+            keep
+        });
+        self.new_session(Role::Control, true, now).ok()
+    }
+
+    fn new_session(&mut self, role: Role, ssh: bool, now: Instant) -> Result<String, StatusCode> {
         if self.sessions.len() >= MAX_CLIENTS {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
@@ -116,6 +142,7 @@ impl Security {
             id.clone(),
             Session {
                 role,
+                ssh,
                 created: now,
                 active: Arc::new(AtomicBool::new(true)),
                 connected: false,
@@ -269,7 +296,7 @@ impl Remote {
                     origin,
                     https: tls.is_some(),
                     authority,
-                    cookie: format!("tc_remote_{port}"),
+                    cookie: tc_core::ssh_pair::cookie_name(port),
                     assets: self.assets.clone(),
                     security: Mutex::new(Security::new()),
                     stop,
@@ -279,6 +306,10 @@ impl Remote {
                 let router = router(server.clone());
                 let mut stopping = server.stop.subscribe();
                 let serving = server.clone();
+                let ssh = address
+                    .is_none()
+                    .then(|| crate::ssh_pair::Listener::bind(self.host.data_folder()).ok())
+                    .flatten();
                 let task = tauri::async_runtime::spawn(async move {
                     let stop = async move {
                         let _ = stopping.changed().await;
@@ -289,7 +320,24 @@ impl Remote {
                                 .with_graceful_shutdown(stop)
                                 .await
                         }
-                        None => axum::serve(listener, router).with_graceful_shutdown(stop).await,
+                        None => {
+                            let pairing = async {
+                                if let Some(ssh) = ssh {
+                                    ssh.serve(port, || {
+                                        if *serving.stop.borrow() {
+                                            return None;
+                                        }
+                                        serving.security.lock().unwrap_or_else(|e| e.into_inner()).ssh_login()
+                                    })
+                                    .await;
+                                }
+                                std::future::pending::<()>().await;
+                            };
+                            tokio::select! {
+                                result = axum::serve(listener, router).with_graceful_shutdown(stop).into_future() => result,
+                                () = pairing => unreachable!(),
+                            }
+                        }
                     };
                     if let Err(error) = result {
                         serving.security.lock().unwrap_or_else(|e| e.into_inner()).revoke();
@@ -864,6 +912,24 @@ mod tests {
             request = request.header(header::COOKIE, cookie);
         }
         request.body(Body::from(body.to_owned())).unwrap()
+    }
+
+    #[test]
+    fn ssh_pairing_preserves_browser_sessions_and_replaces_idle_ssh_sessions() {
+        let mut security = Security::new();
+        let view = security.login(&security.view.clone()).unwrap();
+        let first = security.ssh_login().unwrap();
+        let authorization = security.sessions[&first].active.clone();
+        let second = security.ssh_login().unwrap();
+        assert!(!authorization.load(Ordering::Acquire));
+        assert!(!security.sessions.contains_key(&first));
+        assert!(security.sessions.contains_key(&view));
+        let controller = security.sessions.get_mut(&second).unwrap();
+        assert!(matches!(controller.role, Role::Control));
+        controller.connected = true;
+        assert!(security.ssh_login().is_none());
+        security.revoke();
+        assert!(security.sessions.is_empty());
     }
 
     #[test]

@@ -109,9 +109,9 @@
         sshButton.textContent = active ? 'SSH tunnel · Connected' : 'Connect over SSH';
         sshButton.classList.toggle('remote-running', active);
         ssh('state').textContent = active
-            ? `${tunnel.destination} via ${tunnel.url} · Use the target’s controller token to manage the canvas.`
+            ? `Signed in to ${tunnel.destination} through SSH.`
             : pending ? 'Connecting to the target…' : '';
-        for (const field of ['host', 'port', 'canvas-port']) ssh(field).disabled = pending || active;
+        for (const field of ['host', 'port']) ssh(field).disabled = pending || active;
         ssh('connect').disabled = pending;
         ssh('connect').hidden = active;
         ssh('open').hidden = !active;
@@ -147,7 +147,6 @@
         if (pending || tunnel.running) return;
         const target = {
             destination: ssh('host').value.trim(),
-            canvasPort: ssh('canvas-port').valueAsNumber,
             sshPort: ssh('port').valueAsNumber || null
         };
         pending = true;
