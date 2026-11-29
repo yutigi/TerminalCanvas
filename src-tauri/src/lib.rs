@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[cfg(feature = "e2e")]
-use e2e::{e2e_dialog, e2e_focus, e2e_request_close, e2e_state};
+use e2e::{e2e_dialog, e2e_focus, e2e_open_ssh_window, e2e_request_close, e2e_state};
 use serde_json::Value;
 use tauri::ipc::{Channel, InvokeBody, Request};
 use tauri::utils::config::BackgroundThrottlingPolicy;
@@ -194,18 +194,21 @@ async fn ssh_open(webview: Webview, ssh: State<'_, ssh::Ssh>) -> Result<(), Stri
         close_ssh_window(webview.app_handle());
         return Err("Connect the SSH tunnel first.".into());
     }
-    let app = webview.app_handle();
+    let url = Url::parse(status["url"].as_str().expect("connected tunnel URL")).map_err(|error| error.to_string())?;
+    open_ssh_window(
+        webview.app_handle(),
+        url,
+        status["destination"].as_str().unwrap_or_default(),
+    )
+}
+
+fn open_ssh_window(app: &tauri::AppHandle, url: Url, destination: &str) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(SSH_WINDOW) {
         return window.set_focus().map_err(|error| error.to_string());
     }
-    let url = Url::parse(status["url"].as_str().expect("connected tunnel URL")).map_err(|error| error.to_string())?;
     let origin = url.origin();
-    let title = format!(
-        "Terminal Canvas · SSH · {}",
-        status["destination"].as_str().unwrap_or_default()
-    );
     let builder = WebviewWindowBuilder::new(app, SSH_WINDOW, WebviewUrl::External(url))
-        .title(title)
+        .title(format!("Terminal Canvas · SSH · {destination}"))
         .inner_size(1350.0, 850.0)
         .incognito(true)
         // Use the same browser bridge as a standalone browser, including with older targets.
@@ -215,12 +218,9 @@ async fn ssh_open(webview: Webview, ssh: State<'_, ssh::Ssh>) -> Result<(), Stri
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_permission_request(|_, _| PermissionResponse::Deny);
-    #[cfg(feature = "e2e")]
-    let builder = if let Some(run) = app.try_state::<e2e::TestRun>() {
-        builder.data_directory(run.profile.join("ssh-webview"))
-    } else {
-        builder
-    };
+    // WebView2 requires environments sharing a data directory to use the same options.
+    #[cfg(windows)]
+    let builder = builder.data_directory(app.state::<Arc<Host>>().ssh_webview_folder());
     builder
         .build()
         .map_err(|error| format!("Could not open the remote canvas: {error}"))?;
@@ -478,6 +478,8 @@ pub fn run() {
             e2e_dialog,
             #[cfg(feature = "e2e")]
             e2e_request_close,
+            #[cfg(feature = "e2e")]
+            e2e_open_ssh_window,
         ])
         .setup(|app| {
             #[cfg(not(feature = "e2e"))]
@@ -494,7 +496,8 @@ pub fn run() {
                         .permission("allow-e2e-state")
                         .permission("allow-e2e-focus")
                         .permission("allow-e2e-dialog")
-                        .permission("allow-e2e-request-close"),
+                        .permission("allow-e2e-request-close")
+                        .permission("allow-e2e-open-ssh-window"),
                 )?;
                 profile
             };

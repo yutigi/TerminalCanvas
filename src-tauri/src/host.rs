@@ -1761,6 +1761,11 @@ impl Host {
         self.paths.assets()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn ssh_webview_folder(&self) -> PathBuf {
+        self.paths.data.join("ssh-webview")
+    }
+
     pub(crate) async fn save_browser_certificate(&self, certificate: Vec<u8>) -> CommandResult {
         let Some(file) = self
             .platform

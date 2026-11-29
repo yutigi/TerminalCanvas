@@ -64,6 +64,14 @@ test('loopback controller manages and types in shared terminals while the viewer
     }, 'Browser access did not start.');
     await h.page.locator('#remote-done').click();
 
+    // Open the same private webview used by SSH while the main WebView2 window is still running.
+    await h.page.evaluate(async () => {
+        await window.__TAURI__.core.invoke('e2e_open_ssh_window');
+        await window.__TAURI__.core.invoke('ssh_disconnect');
+    });
+    assert.ok((await fs.stat(path.join(h.profile, 'ssh-webview'))).isDirectory());
+    await h.page.evaluate(() => window.__TAURI__.core.invoke('e2e_focus'));
+
     // A tunnel must never take over an occupied local port or make an SSH connection for it.
     await h.page.locator('#ssh-remote').click();
     await h.page.locator('#ssh-host').fill('test.invalid');

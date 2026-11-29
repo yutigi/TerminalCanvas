@@ -62,6 +62,7 @@ const COMMANDS: &[&str] = &[
     "e2e_focus",
     "e2e_dialog",
     "e2e_request_close",
+    "e2e_open_ssh_window",
 ];
 
 fn vendor_xterm() {

@@ -175,6 +175,19 @@ pub fn e2e_request_close(webview: Webview, _run: State<'_, TestRun>) -> Result<(
 }
 
 #[tauri::command]
+pub async fn e2e_open_ssh_window(webview: Webview, remote: State<'_, crate::remote::Remote>) -> Result<(), String> {
+    crate::authorized(&webview)?;
+    // Exercise the real window builder against the isolated app's own pairing page.
+    let status = remote.command("remote-status", None).await?;
+    let url = status["url"]
+        .as_str()
+        .and_then(|url| tauri::Url::parse(url).ok())
+        .filter(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
+        .ok_or("Start loopback Browser access first.")?;
+    crate::open_ssh_window(webview.app_handle(), url, "Loopback test")
+}
+
+#[tauri::command]
 pub fn e2e_focus(webview: Webview, _run: State<'_, TestRun>) -> Result<(), String> {
     crate::authorized(&webview)?;
     let window = webview
