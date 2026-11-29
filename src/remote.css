@@ -3,6 +3,11 @@
 #remote-address { display: block; padding: 0 10px 8px; color: #a7bb9b; font: 10px/1.5 Consolas, monospace; overflow-wrap: anywhere; }
 #remote-dialog, #remote-limitations { width: 580px; }
 #remote-control-token, #remote-view-token { font-family: Consolas, monospace; }
+#ssh-dialog { width: 500px; }
+#ssh-dialog :is(.dialog-description, .field-hint, .form-error) { font-size: 12px; }
+#ssh-dialog .field-hint { color: #a2acba; }
+#ssh-dialog :is(.info-copy, .form-error) { overflow-wrap: anywhere; }
+#ssh-dialog :is(.info-copy, .form-error):empty { display: none; }
 .remote-login { color: #c8d1dc; background: #15191f; font: 16px/1.6 system-ui, sans-serif; margin: 0; }
 .remote-login main { width: min(480px, calc(100% - 48px)); margin: 10vh auto; }
 .remote-login h1 { font-size: 28px; color: #c8ecb5; }

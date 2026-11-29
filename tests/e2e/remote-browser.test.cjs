@@ -64,6 +64,15 @@ test('loopback controller manages and types in shared terminals while the viewer
     }, 'Browser access did not start.');
     await h.page.locator('#remote-done').click();
 
+    // A tunnel must never take over an occupied local port or make an SSH connection for it.
+    await h.page.locator('#ssh-remote').click();
+    await h.page.locator('#ssh-host').fill('test.invalid');
+    await h.page.locator('#ssh-canvas-port').fill(new URL(access.url).port);
+    await h.page.locator('#ssh-connect').click();
+    await h.page.waitForFunction(() => document.querySelector('#ssh-error').textContent.includes('Could not use local port'));
+    assert.equal((await h.page.evaluate(() => invoke('ssh-status'))).running, false);
+    await h.page.locator('#ssh-done').click();
+
     const browser = await chromium.launch({ channel: 'msedge', headless: true,
         args: ['--disable-background-networking', '--disable-component-update', '--no-first-run'] });
     t.after(() => browser.close());
@@ -89,6 +98,8 @@ test('loopback controller manages and types in shared terminals while the viewer
     }
     await controller.waitForFunction(id => sessions.get(id)?.status === 'running', card.id);
     assert.equal(await controller.evaluate(() => window.terminalCanvas.role), 'control');
+    assert.equal(await controller.locator('#ssh-remote').isVisible(), false);
+    assert.match((await controller.evaluate(() => window.terminalCanvas.invoke('ssh-open'))).error, /desktop app/);
     await until(() => visibleTerminalLine(controller, card.id, 'REMOTE_BEFORE_START'),
         'The controller did not render the desktop screen present before Browser access started.');
     assert.equal(await controller.evaluate(id => {

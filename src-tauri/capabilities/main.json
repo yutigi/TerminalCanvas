@@ -48,6 +48,10 @@
     "allow-remote-stop",
     "allow-remote-status",
     "allow-remote-rotate",
-    "allow-remote-revoke"
+    "allow-remote-revoke",
+    "allow-ssh-connect",
+    "allow-ssh-disconnect",
+    "allow-ssh-open",
+    "allow-ssh-status"
   ]
 }

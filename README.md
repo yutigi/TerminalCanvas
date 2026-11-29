@@ -111,6 +111,29 @@ the workspace.
 Physical iPhone/iPad Safari validation, QR pairing, and a mobile extra-keys bar are tracked in
 [issue #39](https://github.com/yutigi/TerminalCanvas/issues/39).
 
+### Connect over SSH
+
+Use an existing OpenSSH connection to work in the live Terminal Canvas workspace on another
+computer. The target app must be running.
+
+1. In Terminal Canvas on the target, start **Browser access** with **This computer** selected.
+   Copy the controller token and note the port in the address it displays.
+2. In Terminal Canvas on your computer, choose **Connect over SSH** in the sidebar. Enter an SSH
+   config alias, hostname, or `user@host`, and the target's Browser access port. Enter an SSH port
+   only to override your OpenSSH config. The Browser access port must also be free locally.
+3. Click **Connect**, then enter the target's controller token in the remote canvas window. You
+   can switch canvases, type in the target's running terminals, start or stop terminals, and edit
+   the workspace. A viewer token gives read-only access. Terminal size and available output history
+   follow the Browser access behavior above.
+4. Choose **Disconnect** in the local SSH dialog to close the tunnel and its remote window.
+   Quitting the local app also disconnects. The target workspace and its terminals continue running.
+
+The app uses non-interactive OpenSSH authentication, including configured keys and agents. Verify
+and trust the destination's host key and confirm your login works before connecting in the app.
+The SSH server must allow local TCP forwarding to the target's loopback port. The canvas travels
+through the encrypted tunnel, with both ends bound to loopback. The private remote window uses
+the target's Browser access token and session rules.
+
 Paste accepts plain text up to 1 MB (1,048,576 UTF-16 code units), the same limit as copying, and uses xterm to normalize line endings and respect bracketed-paste mode. Long pastes are sent in ordered pieces, and keys pressed afterward, Ctrl + C included, follow the whole paste. The limit keeps that wait bounded when a program reads its input slowly; the card's stop control ends a program that stops reading. The shell or running program must enable bracketed paste; without it, pasted newlines can execute commands immediately. Oversized text and OS clipboard failures appear as a notification. Copying an empty selection does not erase existing clipboard text.
 
 ![The in-app shortcut guide explaining selection-aware copy, paste, and interrupt.](docs/images/terminal-clipboard-shortcuts.png)
@@ -536,7 +559,7 @@ phase. The app uses the crate only to detect and install tmux, and it never cont
 | --- | --- |
 | macOS / Linux | Native tmux protocol probes on an explicit private socket |
 | Windows (MSYS2 tmux) | Experimental; probes pass locally against MSYS2 tmux 3.8, not in CI |
-| Windows via WSL / SSH hosts | Deferred; no transport or path translation implemented |
+| Remote tmux over WSL / SSH | Deferred |
 
 The minimum is **tmux 3.3+**, because 3.2 lacks per-window control-client sizing. Discovery checks
 `PATH`, then `/opt/homebrew/bin`, `/usr/local/bin`, and `/usr/bin`, or `C:\msys64\usr\bin` on

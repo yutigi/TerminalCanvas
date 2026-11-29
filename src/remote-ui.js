@@ -98,4 +98,88 @@
     find('#remote-rotate').onclick = () => call('remote-rotate');
     find('#remote-revoke').onclick = () => call('remote-revoke');
     bridge.onEvent(event => { if (event.type === 'remote-status') render(event); });
+
+    const sshButton = document.querySelector('#ssh-remote');
+    const sshDialog = document.querySelector('#ssh-dialog');
+    const ssh = selector => sshDialog.querySelector(`#ssh-${selector}`);
+    let tunnel = {}, pending = false, monitor;
+
+    function renderTunnel() {
+        const active = !!tunnel.running;
+        sshButton.textContent = active ? 'SSH tunnel · Connected' : 'Connect over SSH';
+        sshButton.classList.toggle('remote-running', active);
+        ssh('state').textContent = active
+            ? `${tunnel.destination} via ${tunnel.url} · Use the target’s controller token to manage the canvas.`
+            : pending ? 'Connecting to the target…' : '';
+        for (const field of ['host', 'port', 'canvas-port']) ssh(field).disabled = pending || active;
+        ssh('connect').disabled = pending;
+        ssh('connect').hidden = active;
+        ssh('open').hidden = !active;
+        ssh('disconnect').hidden = !active;
+        ssh('disconnect').disabled = pending;
+    }
+
+    async function updateTunnel() {
+        if (pending) return;
+        const previous = tunnel;
+        const status = await bridge.invoke('ssh-status');
+        if (pending || previous !== tunnel) return;
+        if (status.error) { ssh('error').textContent = status.error; return; }
+        tunnel = status;
+        if (status.message) ssh('error').textContent = status.message;
+        if (status.running) monitor ??= setInterval(updateTunnel, 2000);
+        else { clearInterval(monitor); monitor = undefined; }
+        renderTunnel();
+    }
+
+    async function openTunnel() {
+        const result = await bridge.invoke('ssh-open');
+        if (result?.error) ssh('error').textContent = result.error;
+    }
+
+    sshButton.hidden = false;
+    updateTunnel();
+    sshButton.onclick = () => { sshDialog.showModal(); updateTunnel(); };
+    ssh('done').onclick = () => sshDialog.close();
+    ssh('open').onclick = () => openTunnel();
+    ssh('form').onsubmit = async event => {
+        event.preventDefault();
+        if (pending || tunnel.running) return;
+        const target = {
+            destination: ssh('host').value.trim(),
+            canvasPort: ssh('canvas-port').valueAsNumber,
+            sshPort: ssh('port').valueAsNumber || null
+        };
+        pending = true;
+        ssh('error').textContent = '';
+        renderTunnel();
+        const result = await bridge.invoke('ssh-connect', target);
+        pending = false;
+        if (result.error) ssh('error').textContent = result.error;
+        else {
+            tunnel = result;
+            monitor = setInterval(updateTunnel, 2000);
+        }
+        renderTunnel();
+        if (result.error) ssh('host').focus();
+        else {
+            ssh('open').focus();
+            await openTunnel();
+        }
+    };
+    ssh('disconnect').onclick = async () => {
+        pending = true;
+        ssh('error').textContent = '';
+        renderTunnel();
+        const result = await bridge.invoke('ssh-disconnect');
+        pending = false;
+        if (result?.error) ssh('error').textContent = result.error;
+        else {
+            tunnel = {};
+            clearInterval(monitor);
+            monitor = undefined;
+        }
+        renderTunnel();
+        if (!result?.error) ssh('host').focus();
+    };
 })(window);
