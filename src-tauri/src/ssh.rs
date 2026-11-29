@@ -16,7 +16,8 @@ use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
-const PROBE_TIMEOUT: Duration = Duration::from_millis(700);
+// A local socket can accept before the SSH server has opened the remote forwarding channel.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const ERROR_BYTES: usize = 2048;
 
 #[derive(Deserialize)]
@@ -391,7 +392,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn readiness_requires_the_target_pairing_page_and_sends_the_exact_host() {
+    async fn readiness_requires_the_target_pairing_page_even_over_a_slow_forward() {
         for body in ["A different web service", include_str!("../../src/remote-login.html")] {
             let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
             let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
@@ -401,6 +402,9 @@ mod tests {
                 "/",
                 get(move |headers: HeaderMap| async move {
                     assert_eq!(headers["host"], address.to_string());
+                    if body.contains("pair-form") {
+                        sleep(Duration::from_millis(900)).await;
+                    }
                     Html(body)
                 }),
             );
