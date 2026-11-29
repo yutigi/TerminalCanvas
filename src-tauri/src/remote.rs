@@ -160,6 +160,7 @@ struct Server {
     cookie: String,
     assets: Assets,
     security: Mutex<Security>,
+    capture: tokio::sync::Mutex<()>,
     stop: watch::Sender<bool>,
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
@@ -299,6 +300,7 @@ impl Remote {
                     cookie: tc_core::ssh_pair::cookie_name(port),
                     assets: self.assets.clone(),
                     security: Mutex::new(Security::new()),
+                    capture: tokio::sync::Mutex::new(()),
                     stop,
                     task: Mutex::new(None),
                 });
@@ -648,6 +650,13 @@ async fn connected(server: Arc<Server>, id: String, role: Role, mut socket: WebS
         return;
     };
     server.notify();
+    // Only one new client needs to repair a gap in the shared replay.
+    {
+        let _capture = server.capture.lock().await;
+        if !*server.stop.borrow() && active.load(Ordering::Acquire) {
+            server.host.remote_refresh(secret()).await;
+        }
+    }
     let Some((mut snapshot, mut events)) = server.host.remote_attach().await else {
         disconnect(&server, &id);
         return;
@@ -895,6 +904,7 @@ mod tests {
             authority,
             cookie: format!("tc_remote_{port}"),
             security: Mutex::new(Security::new()),
+            capture: tokio::sync::Mutex::new(()),
             stop: watch::channel(false).0,
             task: Mutex::new(None),
             assets: Arc::new(|path| Some((path.as_bytes().to_vec(), "text/plain".into()))),

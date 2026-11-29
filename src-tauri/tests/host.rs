@@ -448,6 +448,66 @@ async fn remote_attachment_preserves_desktop_state_sequences_and_event_delivery(
 }
 
 #[tokio::test]
+async fn remote_refresh_restores_a_quiet_terminal_after_another_fills_the_replay() {
+    let h = Harness::new();
+    h.host.command("initialize", None).await.unwrap();
+    let quiet = h.start().await;
+    let busy = h.start().await;
+    let quiet = quiet["id"].as_str().unwrap().to_owned();
+    let busy = busy["id"].as_str().unwrap().to_owned();
+    let (busy_key, busy_events, _) = h.launches.lock().unwrap()[1].clone();
+    let (requested, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    h.host.connect(Arc::new(move |event| {
+        if event["type"] == "remote-capture" {
+            let _ = requested.send(event);
+        }
+    }));
+    tokio::join!(h.host.remote_begin("start".into()), async {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event["requestId"], "start");
+        h.host
+            .remote_snapshot(
+                "start".into(),
+                [
+                    (quiet.clone(), "first quiet screen".into()),
+                    (busy.clone(), "first busy screen".into()),
+                ]
+                .into(),
+            )
+            .await;
+    });
+    h.host.remote_refresh("intact".into()).await;
+    assert!(requests.try_recv().is_err());
+    busy_events(busy_key.clone(), SessionEvent::Output("x".repeat(2 * 1024 * 1024)));
+    let (snapshot, _) = h.host.remote_attach().await.unwrap();
+    assert!(snapshot["output"].get(&quiet).is_none());
+    tokio::join!(h.host.remote_refresh("refresh".into()), async {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event["requestId"], "refresh");
+        busy_events(busy_key, SessionEvent::Output("new live data".into()));
+        h.host
+            .remote_snapshot(
+                "refresh".into(),
+                [
+                    (quiet.clone(), "fresh quiet screen".into()),
+                    (busy.clone(), "fresh busy screen".into()),
+                ]
+                .into(),
+            )
+            .await;
+    });
+    let (snapshot, _) = h.host.remote_attach().await.unwrap();
+    assert_eq!(snapshot["output"][&quiet], "fresh quiet screen");
+    assert_eq!(snapshot["output"][&busy], "fresh busy screennew live data");
+}
+
+#[tokio::test]
 async fn remote_input_rechecks_revocation_and_uses_the_existing_utf16_limit() {
     let h = Harness::new();
     let card = h.start().await;

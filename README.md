@@ -102,9 +102,10 @@ Network mode binds one private IPv4 interface with HTTPS and secure session cook
 Tailscale interface when you supply its `100.64.0.0/10` address. Both modes check the exact browser
 address and origin. When you start Browser access, it shares the current screen of each running terminal, including
 any text already on that screen. Earlier scrollback stays on the desktop. The screens and subsequent
-output share a 2 MiB, memory-only replay buffer. Slow clients disconnect and can reload to replay
-recent output. They never acknowledge or stall the desktop's PTY output. Full-screen programs may
-need a redraw after attachment, especially once older output has dropped out of the buffer. Treat
+output share a 2 MiB, memory-only replay buffer. If the buffer drops output, a new connection
+requests fresh terminal screens from the desktop. Slow clients disconnect and can reload.
+Browser clients never acknowledge or stall the desktop's PTY output. Full-screen programs may
+need a redraw if the desktop cannot supply a fresh screen. Treat
 controller tokens like access to your shells, and viewer tokens like access to terminal output and
 the workspace.
 
