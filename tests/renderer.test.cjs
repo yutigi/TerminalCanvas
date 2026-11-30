@@ -156,6 +156,25 @@ test('canvas switching waits for minimap drags while new board items still rende
     assert.equal(json(context, "switchCanvas('canvas-1')"), true);
 });
 
+test('selecting an offscreen canvas tab scrolls only the tab strip', async () => {
+    const { context, elements } = await boot(twoCanvases());
+    const strip = elements.get('#canvas-tabs');
+    strip.clientWidth = 100;
+    strip.scrollLeft = 0;
+    strip.getBoundingClientRect = () => ({ left: 20 });
+    strip.children.forEach((tab, index) => {
+        tab.getBoundingClientRect = () => {
+            const left = 20 + index * 80 - strip.scrollLeft;
+            return { left, right: left + 80 };
+        };
+        tab.scrollIntoView = () => assert.fail('Canvas tabs must not scroll ancestor elements');
+    });
+    assert.equal(json(context, "switchCanvas('canvas-1')"), true);
+    assert.equal(strip.scrollLeft, 60);
+    assert.equal(json(context, "switchCanvas('canvas-0')"), true);
+    assert.equal(strip.scrollLeft, 0);
+});
+
 test('terminal tabs keep background processes, surface activity, and collapse when members close', async () => {
     const board = twoCanvases(), first = board.cards[0].id, second = createCard({ title: 'Second tab' });
     board.cards.push(second);

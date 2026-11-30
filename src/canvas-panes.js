@@ -75,7 +75,14 @@ function renderCanvasTabs() {
         tab.dataset.activity = canvas.activity || '';
         tab.dataset.tiled = String(tiled);
         tab.tabIndex = current ? 0 : -1;
-        if (newlySelected) tab.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        if (newlySelected) {
+            // Scroll only the strip. WebKit can move the entire page with scrollIntoView.
+            const stripLeft = list.getBoundingClientRect().left;
+            const { left, right } = tab.getBoundingClientRect();
+            const stripRight = stripLeft + list.clientWidth;
+            if (left < stripLeft) list.scrollLeft += left - stripLeft;
+            else if (right > stripRight) list.scrollLeft += right - stripRight;
+        }
     });
     $('#canvas-tile').disabled = ids.length < 2;
     if (activeCanvas) $('#board-area').setAttribute('aria-label', activeCanvas.name);
