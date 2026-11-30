@@ -9,7 +9,7 @@ const { X509Certificate } = require('node:crypto');
 const { chromium } = require('playwright-core');
 const { image } = require('./fixtures.cjs');
 const { launch, until, hasOutputLine, root } = require('./harness.cjs');
-const { choose } = require('./support.cjs');
+const { choose, startTerminal, withSavedClipboard, clipboardRead, clipboardWrite } = require('./support.cjs');
 
 async function visibleTerminalLine(page, id, text) {
     return page.evaluate(({ id, text }) => {
@@ -26,6 +26,101 @@ async function visibleTerminalLine(page, id, text) {
         });
     }, { id, text });
 }
+
+test('the SSH window saves terminal geometry and uses the local clipboard', {
+    skip: process.platform !== 'win32', timeout: 90000
+}, async t => {
+    const h = await launch({ clean: true, ssh: true }); t.after(() => h.dispose());
+    const card = await startTerminal(h.page, { title: 'SSH terminal', x: 35, y: 25, w: 660, h: 430 });
+    const marker = 'SSH_CLIPBOARD_OUTPUT';
+    await until(async () => !(await h.page.evaluate(card => invoke('duplicate-directory', card), card)).warning,
+        'The isolated PowerShell did not reach its prompt.');
+    await h.page.evaluate(({ id, marker }) => window.terminalCanvas.input(id, `Write-Output '${marker}'\r`), { id: card.id, marker });
+    await until(() => visibleTerminalLine(h.page, card.id, marker), 'The desktop did not render the copy fixture.');
+    await h.page.evaluate(() => invoke('autosave', workspace));
+    await h.page.evaluate(() => invoke('remote-start', { port: 0, address: null }));
+    await h.page.evaluate(() => window.__TAURI__.core.invoke('e2e_open_ssh_window'));
+    const { page: ssh, browser, errors } = await h.connectSshRenderer();
+    t.after(() => browser.close().catch(() => {}));
+    await ssh.waitForFunction(id => sessions.get(id)?.status === 'running', card.id);
+    assert.equal(await ssh.evaluate(() => window.terminalCanvas.role), 'control');
+
+    await t.test('header and corner drags update the target workspace', async () => {
+        const terminalCard = ssh.locator(`.terminal-card[data-id="${card.id}"]`);
+        const geometry = page => page.evaluate(id => {
+            const { x, y, w, h } = sessions.get(id).card;
+            return [x, y, w, h];
+        }, card.id);
+        const drag = async (handle, dx, dy) => {
+            const { x, y, width, height } = await handle.boundingBox();
+            const start = { x: x + width / 2, y: y + height / 2 };
+            await ssh.mouse.move(start.x, start.y);
+            await ssh.mouse.down();
+            await ssh.mouse.move(start.x + dx, start.y + dy, { steps: 4 });
+            await ssh.mouse.up();
+        };
+        await ssh.locator('#snap-toggle').click();
+        const [x, y, w, height] = await geometry(ssh);
+        for (const [handle, dx, dy, expected] of [
+            ['.card-title', 60, 40, [x + 60, y + 40, w, height]],
+            ['.card-resize', 72, 48, [x + 60, y + 40, w + 72, height + 48]]
+        ]) {
+            await drag(terminalCard.locator(handle), dx, dy);
+            assert.deepEqual(await geometry(ssh), expected);
+            assert.equal(await ssh.locator('#title-dialog').isVisible(), false);
+            await h.page.waitForFunction(({ id, expected }) => {
+                const { x, y, w, h } = sessions.get(id).card;
+                return [x, y, w, h].every((part, i) => part === expected[i]);
+            }, { id: card.id, expected });
+            await ssh.waitForFunction(() => !remoteLayoutSave);
+        }
+        await terminalCard.locator('.card-title').click();
+        assert.equal(await ssh.locator('#title-dialog').isVisible(), true);
+        await ssh.keyboard.press('Escape');
+    });
+
+    await t.test('copy and paste shortcuts use the client clipboard exactly once', async () => {
+        await withSavedClipboard(async () => {
+            await until(() => visibleTerminalLine(ssh, card.id, marker), 'The SSH window did not render the copy fixture.');
+            // Some webviews block the async clipboard API even during user activation.
+            await ssh.evaluate(() => {
+                navigator.clipboard.writeText = async () => { throw new DOMException('Clipboard denied', 'NotAllowedError'); };
+            });
+            for (const chord of ['Control+c', 'Control+Shift+c']) {
+                await clipboardWrite(h.page, 'previous clipboard text');
+                await ssh.evaluate(({ id, marker }) => {
+                    const t = sessions.get(id).terminal, buffer = t.buffer.active;
+                    const row = Array.from({ length: buffer.length }, (_, i) => i)
+                        .find(i => buffer.getLine(i)?.translateToString(true) === marker);
+                    t.select(0, row, marker.length); t.focus();
+                }, { id: card.id, marker });
+                await ssh.keyboard.press(chord);
+                await until(async () => await clipboardRead(h.page) === marker, `${chord} did not copy the selection locally.`);
+            }
+            await ssh.evaluate(id => {
+                const t = sessions.get(id).terminal;
+                t.clearSelection(); t.focus();
+                window.__pastedInput = [];
+                t.onData(data => window.__pastedInput.push(data));
+            }, card.id);
+            for (const [index, chord] of ['Control+v', 'Control+Shift+v'].entries()) {
+                const result = `SSH_PASTE_ONCE_${index}`;
+                const command = `Write-Output '${result}'`;
+                await clipboardWrite(h.page, command);
+                const expected = await ssh.evaluate(({ id, command }) => {
+                    window.__pastedInput = [];
+                    return sessions.get(id).terminal.modes.bracketedPasteMode ? `\x1b[200~${command}\x1b[201~` : command;
+                }, { id: card.id, command });
+                await ssh.keyboard.press(chord);
+                await ssh.waitForFunction(() => window.__pastedInput.length > 0);
+                await ssh.keyboard.press('Enter');
+                await until(async () => hasOutputLine(await h.output(card.id), result), `${chord} did not paste exactly once into the target PTY.`);
+                assert.deepEqual(await ssh.evaluate(() => window.__pastedInput), [expected, '\r']);
+            }
+        });
+    });
+    assert.deepEqual(errors, []);
+});
 
 test('loopback controller manages and types in shared terminals while the viewer follows output', {
     skip: process.platform !== 'win32', timeout: 120000
