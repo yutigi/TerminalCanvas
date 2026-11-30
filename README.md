@@ -142,10 +142,18 @@ Paste accepts plain text up to 1 MB (1,048,576 UTF-16 code units), the same limi
 
 ### Multiple canvases
 
-Use the **Canvas** selector in the sidebar to switch boards. The buttons beneath it create,
-rename, reorder, or delete a canvas. There is no fixed canvas count limit. Each canvas keeps its
+Use the tabs above the board to switch canvases, or press **+** to create one. With a tab focused,
+use Left/Right or Home/End to switch. The **Canvas** controls in the sidebar also let you
+rename, reorder, and delete canvases. There is no fixed canvas count limit. Each canvas keeps its
 own terminals, items, groups, camera, selection, Focus view, and undo history. The last canvas
 cannot be deleted; deleting another always asks for confirmation and stops only its terminals.
+
+Drag a canvas tab to an edge of another visible canvas to split that pane. You can also open
+**Arrange canvas panes**, choose a canvas, and use **Split right** or **Split below**. Repeat to
+build a nested layout, and drag its dividers or use the arrow keys on a focused divider to resize
+panes. All visible canvases show live output. A click or drag activates a pane, and dragging its
+background pans it in the same gesture. Choosing a tab outside the split opens it in the active pane. Use **Single canvas**
+to return to one visible canvas, or **Hide active pane** to take just that canvas out of the split.
 
 Terminals keep running on hidden canvases. Their output is still parsed and acknowledged, with
 the same backpressure, directory tracking, and 5,000-line scrollback limit as visible terminals.
@@ -167,7 +175,8 @@ switches to its canvas first; an agent requesting a terminal beside a hidden par
 to that parent's canvas. Moving terminals between canvases is a follow-up; board items can be
 copied and pasted using the existing clipboard controls.
 
-Save, portable export, autosave, and recovery include all canvases and the last active canvas.
+Save, portable export, autosave, and recovery include all canvases, the pane layout, and the last
+active canvas. Each browser client can arrange its panes independently.
 Restoring a workspace leaves every terminal stopped. Existing format 1/2/3 single-board files
 open as one canvas. Canvas organization uses optional format-3 metadata; an unchanged legacy
 workspace retains its original serialized defaults. Older format-3 apps can read the flat items
@@ -212,6 +221,13 @@ connectors still lead somewhere, and **Pin** again (now **Unpin**) puts it back 
   Shift + arrow navigation apply to the terminals on the canvas; the sidebar and Find terminal select pinned ones in
   place.
 - Closing a pinned terminal removes it from the dock, and its neighbours share its room.
+
+To group related shells in one dock pane, select two or more terminals with Shift + click or
+Shift + drag, then choose **Stack tabs**. Click a terminal tab to switch, or use Left/Right and
+Home/End on the tab strip. Alt + Left/Right reorders a tab. Its dot shows running, output, bell,
+or exit activity. Each tab keeps its shell and scrollback. Use the active terminal's header to
+rename, close, or unpin it. Drag any tab to a dock pane edge to give it its own pane, or onto
+the canvas to unpin it. Work tracked in [#69](https://github.com/yutigi/TerminalCanvas/issues/69).
 
 Each canvas saves its dock in the workspace file, so opening the workspace brings it back. Like the split view, it
 gives a single-canvas workspace canvas metadata, older versions ignore it, and in the browser every client keeps its

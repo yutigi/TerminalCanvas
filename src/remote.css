@@ -18,7 +18,7 @@
 .remote-client.remote-controller .footer-toggle { display: inline-flex; }
 .remote-client:not(.remote-controller) :is(.create-toolbar, #style-toolbar, .card-resize, .canvas-controls,
     .card-account, #settings, #open-workspace, #new-workspace, #save, #export-workspace, #clean-images,
-    #arrange, #undo, #redo, label[for="workspace-theme"]) { display: none !important; }
+    #arrange, #undo, #redo, #canvas-tab-add, #terminal-stack, label[for="workspace-theme"]) { display: none !important; }
 .remote-client:not(.remote-controller) .card-actions button:not([data-action="focus"]),
 .remote-client:not(.remote-controller) .terminal-placeholder button,
 .remote-client:not(.remote-controller) #profile-list,

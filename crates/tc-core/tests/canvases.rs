@@ -22,6 +22,46 @@ fn multiple() -> Value {
 }
 
 #[test]
+fn canvas_panes_and_terminal_tab_stacks_survive_recovery() {
+    let mut raw = multiple();
+    let extra = create_card(&json!({ "title": "Alternate tab" })).unwrap();
+    let first = raw["cards"][0]["id"].as_str().unwrap().to_owned();
+    raw["cards"].as_array_mut().unwrap().push(json!(extra));
+    raw["canvases"][0]["cardIds"] = json!([first, extra.id]);
+    raw["canvases"][0]["dock"] = json!({
+        "width": 0.4, "layout": { "cardId": extra.id, "tabs": [first, extra.id] }
+    });
+    raw["canvasLayout"] = json!({
+        "orientation": "row", "children": [{ "canvasId": "second" }, { "canvasId": "first" }], "sizes": [0.4, 0.6]
+    });
+    let mut recovery = WorkspaceRecovery::new();
+    recovery.accept(&raw).unwrap();
+    assert_eq!(recovery.persist(Some(&raw)).unwrap().to_value(), raw);
+
+    let valid = raw.clone();
+    raw["canvasLayout"]["children"][0]["canvasId"] = json!("first");
+    assert_eq!(
+        validate_workspace(&raw).unwrap_err().to_string(),
+        "Invalid canvas layout."
+    );
+    raw = valid.clone();
+    raw["canvasLayout"]["children"][0]["canvasId"] = json!("missing");
+    assert_eq!(
+        validate_workspace(&raw).unwrap_err().to_string(),
+        "Invalid canvas layout."
+    );
+    let other = valid["cards"][1]["id"].as_str().unwrap();
+    for tabs in [json!([first, first]), json!([extra.id]), json!([extra.id, other])] {
+        raw = valid.clone();
+        raw["canvases"][0]["dock"]["layout"]["tabs"] = tabs;
+        assert_eq!(
+            validate_workspace(&raw).unwrap_err().to_string(),
+            "Invalid canvas dock."
+        );
+    }
+}
+
+#[test]
 fn canvas_recovery_keeps_workspace_theme_and_hidden_terminal_styles() {
     let mut raw = multiple();
     raw["terminalTheme"] = json!("midnight");

@@ -98,6 +98,7 @@ function renderSidebar({ preserveCenter = true } = {}) {
         content.hidden = hidden;
     }
     if (!ready) return;
+    renderCanvasPanes();
     // Changing the available width must preserve the world point at the viewport's center.
     if (preserveCenter) {
         workspace.camera.x = Math.max(-100000, Math.min(100000, workspace.camera.x + (viewport.clientWidth - width) / 2));
@@ -215,17 +216,20 @@ function renderCamera() {
 // The background dots. While snapping to a grid they mark its lines, skipping lines when the zoom
 // would crowd them; otherwise they keep the canvas's usual 24-pixel pattern.
 function renderGrid() {
-    const { x, y, z } = workspace.camera, grid = snapPreferences.enabled ? snapPreferences.grid : 0;
+    paintCanvasGrid(viewport, workspace.camera);
+}
+function paintCanvasGrid(view, { x, y, z }) {
+    const grid = snapPreferences.enabled ? snapPreferences.grid : 0;
     if (!grid) {
-        viewport.style.backgroundSize = `${24 * z}px ${24 * z}px`;
-        viewport.style.backgroundPosition = `${x}px ${y}px`;
+        view.style.backgroundSize = `${24 * z}px ${24 * z}px`;
+        view.style.backgroundPosition = `${x}px ${y}px`;
         return;
     }
     let tile = grid * z;
     while (tile < 12) tile *= 2;
     // Each dot is drawn in the middle of its tile.
-    viewport.style.backgroundSize = `${tile}px ${tile}px`;
-    viewport.style.backgroundPosition = `${x - tile / 2}px ${y - tile / 2}px`;
+    view.style.backgroundSize = `${tile}px ${tile}px`;
+    view.style.backgroundPosition = `${x - tile / 2}px ${y - tile / 2}px`;
 }
 function positionMinimapElement(element, rect) {
     Object.assign(element.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.w}px`, height: `${rect.h}px` });
@@ -237,31 +241,27 @@ function renderMinimap() {
     minimap.hidden = !minimapVisible || !hasElements || !!focused;
     if (minimap.hidden || minimapMap.clientWidth <= 20 || minimapMap.clientHeight <= 20) return;
     const boardItems = workspace.items.filter(item => item.type !== 'line');
-    minimapLayout = minimapDrag?.layout || window.TerminalCanvasMinimap.layout([...workspace.cards, ...boardItems], workspace.camera,
+    const { layout, project } = window.TerminalCanvasMinimap;
+    minimapLayout = minimapDrag?.layout || layout([...workspace.cards, ...boardItems], workspace.camera,
         { width: viewport.clientWidth, height: viewport.clientHeight }, minimapMap.clientWidth, minimapMap.clientHeight);
-    const nodes = workspace.cards.map((card, index) => {
+    // New terminals can arrive while the minimap's coordinate projection is frozen by a drag.
+    const nodes = workspace.cards.map(card => {
         const node = document.createElement('div');
         const status = sessions.get(card.id)?.status;
         node.className = `minimap-card${selection.has(card.id) ? ' selected' : ''}${['running', 'starting'].includes(status) ? ' running' : ''}`;
         node.style.setProperty('--profile-color', profiles.find(profile => profile.id === card.profile).color);
         applyItemStyle(card, node);
         node.title = terminalDisplayTitle(card);
-        positionMinimapElement(node, minimapLayout.cards[index]);
+        positionMinimapElement(node, project(card, minimapLayout));
         return node;
-    }).concat(boardItems.map((item, index) => {
+    }).concat(boardItems.map(item => {
         const node = document.createElement('div');
         node.className = `minimap-item minimap-${item.type}${selection.has(item.id) ? ' selected' : ''}`;
-        positionMinimapElement(node, minimapLayout.cards[workspace.cards.length + index]);
+        positionMinimapElement(node, project(item, minimapLayout));
         return node;
     }));
     $('#minimap-cards').replaceChildren(...nodes);
-    const view = visibleWorld();
-    positionMinimapElement($('#minimap-viewport'), {
-        x: view.x * minimapLayout.scale + minimapLayout.offsetX,
-        y: view.y * minimapLayout.scale + minimapLayout.offsetY,
-        w: view.w * minimapLayout.scale,
-        h: view.h * minimapLayout.scale
-    });
+    positionMinimapElement($('#minimap-viewport'), project(visibleWorld(), minimapLayout));
 }
 $('#minimap-toggle').onclick = () => { minimapVisible = !minimapVisible; renderMinimap(); };
 minimap.addEventListener('pointerdown', event => event.stopPropagation());
@@ -342,6 +342,7 @@ function refresh() {
     }
     renderMinimap();
     renderCanvases();
+    refreshDockTabs();
     const running = [...sessions.values()].filter(s => ['running', 'starting'].includes(s.status)).length;
     $('#card-count').textContent = workspace.cards.length;
     $('#outline-count').textContent = String(workspace.cards.length).padStart(2, '0');
@@ -349,6 +350,7 @@ function refresh() {
     $('#terminal-total').textContent = `${workspace.cards.length} terminal${workspace.cards.length === 1 ? '' : 's'}`;
     $('#empty-state').hidden = workspace.cards.length + workspace.items.length > 0;
     const terminals = [...selection].filter(id => findCard(id)).length;
+    $('#terminal-stack').hidden = terminals < 2;
     $('#focus-toggle').disabled = !findCard(selected) && !terminals;
     $('#focus-toggle').title = terminals > 1 ? 'Show the selected terminals in a split view (Ctrl+Shift+F)' : 'Focus the selected terminal (Ctrl+Shift+F)';
     const outline = $('#outline');
@@ -377,6 +379,7 @@ function refresh() {
 // Selecting one element selects its whole group. Shift toggles the group in or out of the selection.
 // `type: false` selects a terminal without moving the keyboard into it.
 function select(id, { additive = false, type = true } = {}) {
+    if (!additive) revealDockTab(id);
     const ids = id ? Geometry.expandGroups(new Set([id]), elementRecords()) : new Set();
     if (additive) {
         const present = [...ids].every(key => selection.has(key));
@@ -393,11 +396,13 @@ function setSelection(ids) {
 // A plain click on a terminal focuses it even inside a group; Shift additions leave the keyboard to the board.
 function applySelection(raise, focusTerminal = raise) {
     if (keyboardCurrent !== selected) keyboardCurrent = null;
-    for (const [key, s] of sessions) {
+    for (const { id: key } of workspace.cards) {
+        const s = sessions.get(key);
+        if (!s) continue;
         s.element.classList.toggle('selected', selection.has(key));
         s.element.classList.toggle('keyboard-current', key === keyboardCurrent);
     }
-    for (const [key, view] of itemViews) view.element.classList.toggle('selected', selection.has(key));
+    for (const item of workspace.items) itemViews.get(item.id)?.element.classList.toggle('selected', selection.has(item.id));
     viewport.classList.toggle('single-selection', selection.size === 1);
     const s = sessions.get(selected), item = findItem(selected);
     if (raise && s) {
@@ -761,8 +766,10 @@ function renderFocus() {
     viewport.classList.toggle('split-mode', !!layout);
     $('#exit-focus').hidden = !focused;
     $('#split-layout').hidden = !layout;
-    for (const [id, s] of sessions) {
-        const index = s.canvas === activeCanvas && focused ? panes.indexOf(id) : -1;
+    for (const { id } of workspace.cards) {
+        const s = sessions.get(id);
+        if (!s) continue;
+        const index = focused ? panes.indexOf(id) : -1;
         s.element.classList.toggle('focused', index >= 0);
         if (!layout || index < 0) continue;
         const pane = layout.panes[index];
@@ -849,16 +856,24 @@ function validSplit(state, cards) {
 // `{ width, layout }`, with `width` the dock's share of the board area. Saved with its canvas.
 let dock = null;
 const DOCK_WIDTH = .35, DOCK_PAD = 8, DOCK_GAP = 8, DOCK_PANE_MIN = 120, DOCK_MIN_WIDTH = 200, CANVAS_MIN_WIDTH = 240;
+const DOCK_TAB_HEIGHT = 29;
+const DOCK_TAB_DRAG_TYPE = 'application/x-terminal-canvas-dock-tab';
 let dockDividers = [], dockGhosts = new Map(), dockShown = 0;
-const isPinned = id => !!id && Geometry.dockLeaves(dock?.layout).includes(id);
-const pinnedIn = s => Geometry.dockLeaves((s.canvas === activeCanvas ? dock : s.canvas.dock)?.layout).includes(s.card.id);
+let draggedDockTab = null;
+const dockTabs = new Map();
+const isPinned = id => !!id && !!Geometry.dockPane(dock?.layout, id);
 // The dock's width in pixels: its share of the board area, leaving room for both the dock and the canvas.
-function dockPixels() {
-    if (!dock) return 0;
-    const total = $('#board-area').clientWidth;
-    return Math.round(Math.max(Math.min(DOCK_MIN_WIDTH, total / 2), Math.min(total - CANVAS_MIN_WIDTH, dock.width * total)));
+function dockPixels(state = dock, total = $('#board-area').clientWidth) {
+    if (!state) return 0;
+    return Math.round(Math.max(Math.min(DOCK_MIN_WIDTH, total / 2), Math.min(total - CANVAS_MIN_WIDTH, state.width * total)));
 }
-const dockArea = width => ({ x: DOCK_PAD, y: DOCK_PAD, w: Math.max(0, width - 2 * DOCK_PAD), h: Math.max(0, $('#board-area').clientHeight - 2 * DOCK_PAD) });
+const dockArea = (width, height = $('#board-area').clientHeight) =>
+    ({ x: DOCK_PAD, y: DOCK_PAD, w: Math.max(0, width - 2 * DOCK_PAD), h: Math.max(0, height - 2 * DOCK_PAD) });
+function placeDockCard(element, pane, hasTabs) {
+    const offset = hasTabs ? Math.min(DOCK_TAB_HEIGHT, pane.h) : 0;
+    const box = { ...pane, y: pane.y + offset, h: pane.h - offset };
+    for (const [key, value] of Object.entries(box)) element.style.setProperty(`--pane-${key}`, `${value}px`);
+}
 // Places pinned terminals in the dock and everything else on the canvas, with an outline where each
 // pinned terminal sits on the canvas, so connectors still lead somewhere. With `keep`, the canvas
 // content stays where it was on screen as the dock opens, closes, or changes width.
@@ -866,24 +881,26 @@ function renderDock({ keep = false } = {}) {
     const panel = $('#dock'), width = dockPixels(), focusInside = document.activeElement?.closest?.('.terminal-card');
     panel.hidden = !dock; $('#dock-resize').hidden = !dock;
     panel.style.width = `${width}px`;
-    for (const s of sessions.values()) {
-        const home = pinnedIn(s) ? panel : world;
-        if (s.element.parentElement === home) continue;
-        home.append(s.element);
-        s.element.classList.toggle('pinned', home === panel);
-        // Moving an element blurs it; typing continues in the terminal it was in.
-        if (focusInside === s.element && s.status === 'running') s.terminal?.focus();
-    }
     const layout = dock ? Geometry.dockLayout(dock.layout, dockArea(width), DOCK_GAP) : null;
-    for (const s of sessions.values()) {
-        const pinned = !!layout?.panes.has(s.card.id) && s.canvas === activeCanvas, pin = s.element.querySelector('[data-action="pin"]');
-        pin.setAttribute('aria-pressed', String(pinned));
-        pin.title = pinned ? 'Unpin from the dock' : 'Pin beside the canvas';
+    const pinned = new Set(Geometry.dockTerminals(dock?.layout));
+    for (const card of workspace.cards) {
+        const s = sessions.get(card.id);
+        if (!s) continue;
+        const isDocked = pinned.has(card.id), home = isDocked ? panel : world;
+        const moved = s.element.parentElement !== home;
+        if (moved) home.append(s.element);
+        const pane = layout?.panes.get(card.id);
+        s.element.classList.toggle('pinned', isDocked);
+        s.element.hidden = isDocked && !pane;
+        const pin = s.element.querySelector('[data-action="pin"]');
+        pin.setAttribute('aria-pressed', String(isDocked));
+        pin.title = isDocked ? 'Unpin from the dock' : 'Pin beside the canvas';
         pin.setAttribute('aria-label', pin.title);
-        if (!pinned) continue;
-        const pane = layout.panes.get(s.card.id);
-        for (const [key, value] of Object.entries(pane)) s.element.style.setProperty(`--pane-${key}`, `${value}px`);
+        if (pane) placeDockCard(s.element, pane, !!Geometry.dockPane(dock.layout, card.id).tabs);
+        // Moving an element blurs it; typing continues in the terminal it was in.
+        if (moved && !s.element.hidden && focusInside === s.element && s.status === 'running') s.terminal?.focus();
     }
+    renderDockTabs(layout);
     // Dividers are replaced only when their number changes, so one being dragged stays in place.
     const wanted = layout ? layout.dividers.length : 0;
     if (dockDividers.length !== wanted) {
@@ -901,11 +918,124 @@ function renderDock({ keep = false } = {}) {
     if (keep && ready && width !== dockShown) { workspace.camera.x = clampCoordinate(workspace.camera.x - (width - dockShown)); }
     dockShown = width;
     if (ready) { renderCamera(); renderFocus(); }
-    requestAnimationFrame(() => { for (const s of sessions.values()) fitTerminal(s); });
+    requestAnimationFrame(() => { for (const card of workspace.cards) fitTerminal(sessions.get(card.id)); });
+}
+function dockTabKeyboard(event, ids, id, activate) {
+    const index = ids.indexOf(id), delta = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (index < 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const next = delta ? ids[(index + delta + ids.length) % ids.length]
+        : event.key === 'Home' ? ids[0] : event.key === 'End' ? ids.at(-1) : null;
+    if (!next) return;
+    event.preventDefault(); event.stopPropagation();
+    activate(next);
+}
+function renderDockTabs(layout) {
+    const wanted = new Set();
+    for (const [id, box] of layout?.panes || []) {
+        const pane = Geometry.dockPane(dock.layout, id);
+        if (!pane.tabs) continue;
+        const key = pane.tabs.reduce((first, id) => id < first ? id : first);
+        wanted.add(key);
+        let strip = dockTabs.get(key);
+        if (!strip) {
+            strip = document.createElement('div');
+            strip.className = 'dock-tab-strip';
+            strip.setAttribute('role', 'tablist');
+            strip.setAttribute('aria-label', 'Pinned terminal tabs');
+            dockTabs.set(key, strip);
+            $('#dock').append(strip);
+        }
+        Object.assign(strip.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${Math.min(DOCK_TAB_HEIGHT, box.h)}px` });
+        strip.pane = pane;
+        const buttons = new Map([...strip.children].map(button => [button.dataset.id, button]));
+        if (pane.tabs.length !== buttons.size || pane.tabs.some((id, index) => strip.children[index]?.dataset.id !== id)) {
+            const returnFocus = strip.contains(document.activeElement) ? document.activeElement : null;
+            strip.replaceChildren(...pane.tabs.map(id => buttons.get(id) || dockTab(id, strip)));
+            if (strip.contains(returnFocus)) returnFocus.focus({ preventScroll: true });
+        }
+    }
+    for (const [key, strip] of dockTabs) if (!wanted.has(key)) { strip.remove(); dockTabs.delete(key); }
+    refreshDockTabs();
+}
+function dockTab(id, strip) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.dataset.id = id;
+    button.className = 'workspace-tab terminal-tab';
+    button.setAttribute('role', 'tab');
+    button.draggable = true;
+    button.addEventListener('dragstart', event => {
+        if (canvasLocked() || !event.dataTransfer) return event.preventDefault();
+        draggedDockTab = id;
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData(DOCK_TAB_DRAG_TYPE, id);
+    });
+    button.addEventListener('dragend', () => { draggedDockTab = null; showDockDrop(null); });
+    const activate = target => {
+        if (canvasLocked()) return;
+        select(target, { type: false });
+        [...strip.children].find(tab => tab.dataset.id === target)?.focus({ preventScroll: true });
+    };
+    button.onclick = () => activate(id);
+    button.addEventListener('keydown', event => {
+        const delta = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+        if (event.altKey && !event.ctrlKey && !event.metaKey && delta) {
+            event.preventDefault(); event.stopPropagation();
+            if (canvasLocked()) return;
+            const pane = strip.pane, tabs = [...pane.tabs], from = tabs.indexOf(id), to = from + delta;
+            if (to < 0 || to >= tabs.length) return;
+            [tabs[from], tabs[to]] = [tabs[to], tabs[from]];
+            dock = { ...dock, layout: Geometry.replaceDockPane(dock.layout, pane.cardId, { ...pane, tabs }) };
+            renderDock(); changed();
+            return;
+        }
+        dockTabKeyboard(event, strip.pane.tabs, id, activate);
+    });
+    return button;
+}
+function refreshDockTabs() {
+    for (const strip of dockTabs.values()) {
+        for (const button of strip.children) {
+            const id = button.dataset.id, s = sessions.get(id), current = id === strip.pane.cardId;
+            if (!s) continue;
+            if (current) delete s.tabActivity;
+            const label = terminalDisplayTitle(s.card), state = s.status === 'exited' ? s.status : s.tabActivity || s.status;
+            if (button.textContent !== label) button.textContent = label;
+            button.dataset.state = state;
+            button.title = `${label} · ${state} · Drag to a pane edge to split · Alt+Left/Right to reorder`;
+            button.setAttribute('aria-label', `${label}, ${state}`);
+            button.setAttribute('aria-selected', String(current)); button.tabIndex = current ? 0 : -1;
+        }
+    }
+}
+function revealDockTab(id) {
+    const pane = id && Geometry.dockPane(dock?.layout, id);
+    if (!pane?.tabs || pane.cardId === id) return;
+    dock = { ...dock, layout: Geometry.replaceDockPane(dock.layout, pane.cardId, { ...pane, cardId: id }) };
+    const s = sessions.get(id);
+    if (s) delete s.tabActivity;
+    renderDock(); changed();
+}
+function stackSelectedTerminals() {
+    if (canvasLocked()) return;
+    const ids = workspace.cards.filter(card => selection.has(card.id)).map(card => card.id);
+    if (ids.length < 2) return;
+    const target = ids.includes(selected) ? selected : ids[0];
+    const targetPane = Geometry.dockPane(dock?.layout, target);
+    const tabs = [...new Set([...(targetPane?.tabs || []), ...ids])];
+    const from = dock?.layout || null;
+    const rest = tabs.filter(id => id !== target).reduce((tree, id) => Geometry.dockRemove(tree, id), from);
+    const layout = Geometry.dockPane(rest, target) ? rest : Geometry.dockInsert(rest, target);
+    const next = Geometry.replaceDockPane(layout, target, { cardId: target, tabs });
+    if (Geometry.dockDepth(next) > Geometry.DOCK_DEPTH) return toast('The dock cannot be split any further there.');
+    if (tabs.includes(focused) || split?.cardIds.some(id => tabs.includes(id))) setFocus(null);
+    dock = { width: dock?.width ?? DOCK_WIDTH, layout: next };
+    delete sessions.get(target).tabActivity;
+    canvasExtended = true;
+    renderDock({ keep: true }); select(target, { type: false }); changed();
 }
 // The outline a pinned terminal leaves at its place on the canvas.
 function renderDockGhosts() {
-    const pinned = new Set(Geometry.dockLeaves(dock?.layout));
+    const pinned = new Set(Geometry.dockTerminals(dock?.layout));
     for (const [id, ghost] of dockGhosts) if (!pinned.has(id) || !findCard(id)) { ghost.remove(); dockGhosts.delete(id); }
     for (const id of pinned) {
         const card = findCard(id);
@@ -976,8 +1106,9 @@ function dockDropTarget(event, dragged) {
     if (dock && !panel.hidden && point.x >= box.left && point.x <= box.right && point.y >= box.top && point.y <= box.bottom) {
         const local = { x: point.x - box.left, y: point.y - box.top };
         for (const [id, rect] of Geometry.dockLayout(dock.layout, dockArea(dockPixels()), DOCK_GAP).panes) {
-            if (id === dragged || !Geometry.containsPoint(rect, local)) continue;
-            return { target: id, side: Geometry.dropSide(rect, local), rect };
+            if (!Geometry.containsPoint(rect, local)) continue;
+            const target = id === dragged ? Geometry.dockPane(dock.layout, id).tabs?.find(tab => tab !== dragged) : id;
+            if (target) return { target, side: Geometry.dropSide(rect, local), rect };
         }
         // Over the dock but not over another terminal: below everything.
         return { target: null, side: 'bottom', rect: { x: 0, y: 0, w: box.width, h: box.height } };
@@ -1005,16 +1136,46 @@ function dragPinned(event, id, handle) {
     let drop = null;
     beginDrag(handle, event, (_dx, _dy, e) => { drop = dockDropTarget(e, id); showDockDrop(drop); }, moved => {
         showDockDrop(null);
-        if (!moved || !drop) return;
-        if (drop.canvas) unpinTerminal(id, drop.canvas);
-        else if (drop.target !== id) {
-            const layout = Geometry.dockInsert(dock.layout, id, drop.target, drop.side);
-            if (Geometry.dockDepth(layout) > Geometry.DOCK_DEPTH) return toast('The dock cannot be split any further there.');
-            dock = { ...dock, layout };
-            renderDock(); changed();
-        }
+        if (moved && drop) moveDockTerminal(id, drop);
     });
 }
+function moveDockTerminal(id, drop) {
+    if (drop.canvas) {
+        unpinTerminal(id, drop.canvas);
+        return true;
+    }
+    const layout = Geometry.dockInsert(dock.layout, id, drop.target, drop.side);
+    if (Geometry.dockDepth(layout) > Geometry.DOCK_DEPTH) {
+        toast('The dock cannot be split any further there.');
+        return false;
+    }
+    dock = { ...dock, layout };
+    renderDock(); changed();
+    return true;
+}
+const dockBoardArea = $('#board-area');
+const isDockTabDrag = event => !!draggedDockTab && event.dataTransfer?.types.includes(DOCK_TAB_DRAG_TYPE);
+dockBoardArea.addEventListener('dragover', event => {
+    if (!isDockTabDrag(event)) return;
+    const drop = dockDropTarget(event, draggedDockTab);
+    showDockDrop(drop);
+    if (!drop) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+});
+dockBoardArea.addEventListener('dragleave', event => {
+    if (draggedDockTab && !dockBoardArea.contains(event.relatedTarget)) showDockDrop(null);
+});
+dockBoardArea.addEventListener('drop', event => {
+    if (!isDockTabDrag(event)) return;
+    const id = draggedDockTab;
+    const drop = dockDropTarget(event, id);
+    draggedDockTab = null;
+    showDockDrop(null);
+    if (!drop || canvasLocked() || !isPinned(id) || event.dataTransfer.getData(DOCK_TAB_DRAG_TYPE) !== id) return;
+    event.preventDefault();
+    if (moveDockTerminal(id, drop)) select(id, { type: false });
+});
 // The divider between the dock and the canvas sets the dock's width.
 function resizeDock(delta) {
     const total = $('#board-area').clientWidth;
@@ -1037,9 +1198,16 @@ $('#dock-resize').addEventListener('keydown', event => {
 });
 // A dock as loaded from a file or another client, or null when it is not valid for `cards`.
 const canvasDock = (state, cards) => Geometry.validDock(state, cards.map(card => card.id));
+function pruneCanvasDock(dock, cardIds) {
+    if (!dock || !Array.isArray(cardIds)) return null;
+    const available = new Set(cardIds);
+    let layout = dock.layout;
+    for (const id of Geometry.dockTerminals(layout)) if (!available.has(id)) layout = Geometry.dockRemove(layout, id);
+    return layout ? { ...dock, layout } : null;
+}
 function fitTerminal(s) {
     if (bridge?.remote) return;
-    if (!s?.fit || s.canvas !== activeCanvas || !s.element.offsetWidth || !s.element.offsetHeight) return;
+    if (!s?.fit || !isCanvasVisible(s.canvas) || s.element.hidden || !s.element.offsetWidth || !s.element.offsetHeight) return;
     const size = s.fit.proposeDimensions();
     if (size && Number.isFinite(size.cols) && Number.isFinite(size.rows)) s.terminal.resize(Math.max(2, Math.min(500, size.cols)), Math.max(1, Math.min(300, size.rows)));
 }
@@ -1103,6 +1271,7 @@ $('#confirm-dialog').addEventListener('cancel', event => { event.preventDefault(
 function setStatus(card, value, message) {
     const s = sessions.get(card.id); if (!s) return;
     s.status = value;
+    if (s.tabActivity === 'Exited' && value !== 'exited') delete s.tabActivity;
     s.element.classList.toggle('running', value === 'running' || value === 'starting');
     s.element.querySelector('.status-text').textContent = value === 'running' ? 'Running' : value === 'starting' ? 'Starting' : value === 'exited' ? 'Exited' : 'Ready';
     const toggle = s.element.querySelector('[data-action="toggle"]');
@@ -1307,7 +1476,7 @@ function removeCard(card) {
     }
     // A closed pinned terminal leaves the dock, and its neighbours share the room.
     const pins = visible ? dock : canvas.dock, rest = pins && Geometry.dockRemove(pins.layout, card.id);
-    if (pins && Geometry.dockLeaves(pins.layout).includes(card.id)) {
+    if (pins && Geometry.dockPane(pins.layout, card.id)) {
         if (visible) dock = rest ? { ...pins, layout: rest } : null;
         else canvas.dock = rest ? { ...pins, layout: rest } : null;
     }
@@ -1322,7 +1491,11 @@ function removeCard(card) {
     for (const id of removed) picked.delete(id);
     if (visible && removed.has(selected)) selected = [...picked].at(-1) ?? null;
     if (!visible && removed.has(canvas.selected)) canvas.selected = [...picked].at(-1) ?? null;
-    renderLines(); applySelection(false); if (visible) renderDock({ keep: true }); changed();
+    renderLines();
+    applySelection(false);
+    if (visible) renderDock({ keep: true });
+    else if (isCanvasVisible(canvas)) renderCanvasPanes();
+    changed();
 }
 async function stopTerminal(card) {
     if (bridge.remote) return controlTerminal({ action: 'stop', id: card.id });
@@ -1596,9 +1769,9 @@ viewport.addEventListener('pointerdown', event => {
     event.stopPropagation();
     beginCreate(event);
 }, true);
-viewport.addEventListener('pointerdown', event => {
-    if (!ready || focused || event.target.closest('button') || onCanvasChrome(event.target)) return;
-    const empty = event.target === viewport || event.target === world || !!event.target.closest('.empty-state');
+function beginViewportGesture(event, target = event.target, { clearSelectionOnClick = true } = {}) {
+    if (!target || !ready || focused || target.closest('button') || onCanvasChrome(target)) return;
+    const empty = target === viewport || target === world || !!target.closest('.empty-state');
     if (event.button !== 1 && !(event.button === 0 && (hand || empty))) return;
     if (event.button === 0 && event.shiftKey && !hand) {
         // Shift-drag on empty canvas draws a selection rectangle; plain drag keeps panning.
@@ -1622,9 +1795,10 @@ viewport.addEventListener('pointerdown', event => {
     }, moved => {
         viewport.classList.remove('panning');
         if (moved) changed();
-        else if (event.button === 0 && empty) setSelection([]);
+        else if (clearSelectionOnClick && event.button === 0 && empty) setSelection([]);
     });
-});
+}
+viewport.addEventListener('pointerdown', beginViewportGesture);
 function zoomFromWheel(event, delta = event.deltaY) {
     // Wheel events from a zoomed terminal carry coordinates rewritten for xterm; use the real pointer.
     const rect = viewport.getBoundingClientRect(), point = window.TerminalCanvasPointer?.clientPoint(event) ?? { x: event.clientX, y: event.clientY };
@@ -2229,6 +2403,9 @@ function loadWorkspace(board, epoch) {
     canvasStates = canvasExtended ? board.canvases.map(canvas => canvasState({ ...canvas,
         cards: canvas.cardIds.map(id => cards.get(id)), items: canvas.itemIds.map(id => items.get(id)) }))
         : [canvasState({ camera: board.camera, cards: board.cards, items: board.items })];
+    const ids = canvasStates.map(canvas => canvas.id);
+    const current = canvasStates.find(canvas => canvas.id === board.activeCanvas) || canvasStates[0];
+    canvasPaneTree = retainCanvasPanes(canvasPaneTreeFromFile(board.canvasLayout, ids), ids, current.id);
     setWorkspaceTerminalTheme(board.terminalTheme);
     setHooksPaused(!!board.hooksPaused);
     for (const canvas of canvasStates) {
@@ -2236,7 +2413,7 @@ function loadWorkspace(board, epoch) {
         for (const card of workspace.cards) mount(card);
         workspace.items.forEach(mountItem);
     }
-    revealCanvas(canvasStates.find(canvas => canvas.id === board.activeCanvas) || canvasStates[0], { restoreKeyboard: false });
+    revealCanvas(current, { restoreKeyboard: false });
 }
 
 // Keep terminal metadata and each client's navigation out of layout conflict checks.
@@ -2270,10 +2447,14 @@ async function applyBrowserLayout(command, epoch) {
             canvas.selected = canvas.cardIds?.includes(previous?.selected) || canvas.itemIds?.includes(previous?.selected) ? previous.selected : undefined;
             canvas.focused = canvas.cardIds?.includes(previous?.focused) ? previous.focused : undefined;
             canvas.split = previous?.split && previous.split.cardIds.every(id => canvas.cardIds?.includes(id)) ? previous.split : undefined;
-            canvas.dock = previous?.dock && Geometry.dockLeaves(previous.dock.layout).every(id => canvas.cardIds?.includes(id)) ? previous.dock : undefined;
+            canvas.dock = pruneCanvasDock(previous?.dock, canvas.cardIds);
         }
         board.activeCanvas = board.canvases.some(canvas => canvas.id === current.activeCanvas) ? current.activeCanvas : board.canvases[0].id;
     }
+    const ids = Array.isArray(board.canvases) ? board.canvases.map(canvas => canvas.id) : [];
+    board.canvasLayout = canvasPaneTreeForFile(retainCanvasPanes(
+        canvasPaneTreeFromFile(current.canvasLayout, current.canvases?.map(canvas => canvas.id) || []),
+        ids, board.activeCanvas)) || undefined;
     const result = await invoke('remote-layout-save', { workspace: board, epoch });
     if (epoch === titleEpoch) {
         clearTimeout(autosaveTimer);
@@ -2359,7 +2540,7 @@ function remoteWorkspace(board, epoch) {
         if (!ids.has(canvas.selected)) canvas.selected = null;
         if (!canvas.board.cards.some(card => card.id === canvas.focused)) canvas.focused = null;
         canvas.split = canvas.focused ? validSplit(canvas.split, canvas.board.cards) : null;
-        canvas.dock = canvasDock(canvas.dock, canvas.board.cards);
+        canvas.dock = pruneCanvasDock(canvas.dock, definition.cardIds);
         return canvas;
     });
     setWorkspaceTerminalTheme(board.terminalTheme);
@@ -2380,8 +2561,10 @@ function remoteWorkspace(board, epoch) {
         workspace.items.forEach(mountItem);
     }
     $('#workspace-name').value = board.name;
-    revealCanvas(canvasStates.find(canvas => canvas.id === previousCanvas.id)
-        || canvasStates.find(canvas => canvas.id === board.activeCanvas) || canvasStates[0], { restoreKeyboard: false });
+    const current = canvasStates.find(canvas => canvas.id === previousCanvas.id)
+        || canvasStates.find(canvas => canvas.id === board.activeCanvas) || canvasStates[0];
+    canvasPaneTree = retainCanvasPanes(canvasPaneTree, canvasStates.map(canvas => canvas.id), current.id);
+    revealCanvas(current, { restoreKeyboard: false });
     refresh();
 }
 
@@ -2444,8 +2627,10 @@ $('#canvas-rename').onclick = renameCanvas;
 $('#canvas-earlier').onclick = () => reorderCanvas(-1);
 $('#canvas-later').onclick = () => reorderCanvas(1);
 $('#canvas-delete').onclick = () => run(deleteCanvas);
+$('#terminal-stack').onclick = stackSelectedTerminals;
+bindCanvasPanes();
 document.addEventListener('focusin', event => {
-    if (activeCanvas && !event.target.closest('.canvas-manager')) activeCanvas.typing = !!event.target.closest('.xterm');
+    if (activeCanvas && !canvasNavigationControl(event.target)) activeCanvas.typing = !!event.target.closest('.xterm');
 });
 $('#canvas-form').onsubmit = event => {
     event.preventDefault();
@@ -2671,7 +2856,7 @@ $('#update').onclick = () => run(async () => {
     try { await invoke('update-install'); } catch (error) { $('#update').disabled = false; throw error; }
     clearTimeout(autosaveTimer); await invoke('close', workspace);
 });
-window.addEventListener('resize', () => { if (ready) renderDock(); });
+window.addEventListener('resize', () => { if (ready) { renderCanvasPanes(); renderDock(); } });
 installPointerControls();
 
 // Output is acknowledged once xterm has parsed it, which paces the program writing it. xterm parses

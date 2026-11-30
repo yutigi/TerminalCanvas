@@ -1,6 +1,9 @@
 /* Shared geometry for the renderer and dependency-free tests. */
 (function (root) {
     'use strict';
+    function project(rect, { scale, offsetX, offsetY }) {
+        return { x: rect.x * scale + offsetX, y: rect.y * scale + offsetY, w: rect.w * scale, h: rect.h * scale };
+    }
     function layout(cards, camera, viewport, width, height) {
         const visible = { x: -camera.x / camera.z, y: -camera.y / camera.z, w: viewport.width / camera.z, h: viewport.height / camera.z };
         const left = Math.min(visible.x, ...cards.map(card => card.x));
@@ -10,8 +13,8 @@
         const scale = Math.min((width - 20) / Math.max(1, right - left), (height - 20) / Math.max(1, bottom - top));
         const offsetX = (width - (right - left) * scale) / 2 - left * scale;
         const offsetY = (height - (bottom - top) * scale) / 2 - top * scale;
-        const project = rect => ({ x: rect.x * scale + offsetX, y: rect.y * scale + offsetY, w: rect.w * scale, h: rect.h * scale });
-        return { scale, offsetX, offsetY, viewport: project(visible), cards: cards.map(card => ({ id: card.id, ...project(card) })) };
+        const projection = { scale, offsetX, offsetY };
+        return { ...projection, viewport: project(visible, projection), cards: cards.map(card => ({ id: card.id, ...project(card, projection) })) };
     }
     function cameraAtPoint(point, map, viewport, z) {
         return {
@@ -19,7 +22,7 @@
             y: Math.max(-100000, Math.min(100000, viewport.height / 2 - (point.y - map.offsetY) / map.scale * z)), z
         };
     }
-    const geometry = { layout, cameraAtPoint };
+    const geometry = { layout, project, cameraAtPoint };
     if (typeof module !== 'undefined' && module.exports) module.exports = geometry;
     else root.TerminalCanvasMinimap = geometry;
 })(typeof window === 'undefined' ? globalThis : window);

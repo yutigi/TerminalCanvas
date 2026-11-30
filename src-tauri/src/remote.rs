@@ -534,6 +534,7 @@ fn static_path(path: &str) -> Option<&str> {
         | "/minimap.js"
         | "/canvas-geometry.js"
         | "/canvases.js"
+        | "/canvas-panes.js"
         | "/terminal-pointer.js"
         | "/item-styles.js"
         | "/terminal-themes.js"

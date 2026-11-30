@@ -112,8 +112,11 @@ test('native right-clicks never open the WebView2 menu, and the canvas menu and 
             const screen = sessions.get(id).element.querySelector('.xterm-screen').getBoundingClientRect();
             point = { x: Math.round(screen.x + 40), y: Math.round(screen.y + 30) };
         } else if (name === 'field') point = center($('#search'));
-        else if (name === 'text') point = center($('.canvas-caption'));
-        else {
+        else if (name === 'text') {
+            const text = $('.breadcrumb');
+            point = center(text);
+            if (!text.contains(document.elementFromPoint(point.x, point.y))) throw new Error('The breadcrumb is covered.');
+        } else {
             const area = viewport.getBoundingClientRect(), card = sessions.get(id).element.getBoundingClientRect();
             for (let y = Math.round(area.top + 40); !point && y < area.bottom - 40; y += 20) {
                 for (let x = Math.round(card.right + 40); !point && x < area.right - 40; x += 20) {

@@ -66,6 +66,7 @@ class Element {
     releasePointerCapture(id) { this.captured.delete(id); }
     remove() { this.isConnected = false; }
     setAttribute(name, value) { this.attributes.set(name, value); }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
     removeAttribute(name) { this.attributes.delete(name); }
     closest() { return null; }
     contains(element) { return !!element && (element === this || this.children.some(child => child.contains?.(element))); }
@@ -105,6 +106,104 @@ test('legacy workspaces open as one canvas and keep format-3 serialized defaults
         assert.deepEqual(json(context, 'workspaceSnapshot()'), { ...board, version: 3 });
         assert.equal(calls.length, 1, 'Opening a workspace never starts its terminals');
     }
+});
+
+test('canvas tabs tile live boards, preserve their views, and recover the resized layout', async () => {
+    const board = twoCanvases();
+    const { context, elements } = await boot(board, { terminals: true });
+    const first = board.cards[0].id, second = board.cards[1].id;
+    Object.assign(context, { first, second });
+    const tabs = elements.get('#canvas-tabs').children;
+    assert.deepEqual(tabs.map(tab => tab.textContent), ['Project 0', 'Project 1']);
+    assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
+    tabs[0].dispatch('keydown', { key: 'ArrowRight' });
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1');
+    assert.equal(tabs[1].getAttribute('aria-selected'), 'true');
+    vm.runInContext(`
+        globalThis.original = sessions.get(first).terminal;
+        addItem(makeItem('note', { x: 10, y: 20, w: 100, h: 100 }));
+        arrangeCanvasPane('canvas-0', 'canvas-1', 'left');
+    `, context);
+    assert.equal(json(context, 'sessions.get(first).element.hidden'), false);
+    assert.equal(json(context, 'sessions.get(second).element.hidden'), false);
+    assert.equal(json(context, 'sessions.get(first).element.parentElement === canvasPreviews.get(canvasStates[0]).scene'), true);
+    vm.runInContext(`canvasDividers[0].dispatch('keydown', { key: 'ArrowRight' }); switchCanvas('canvas-0')`, context);
+    assert.equal(json(context, 'workspace.items.length'), 0);
+    assert.equal(json(context, 'canvasPreviews.get(canvasStates[1]).scene.contains(itemViews.get(canvasStates[1].board.items[0].id).element)'), true);
+    assert.equal(json(context, 'original === sessions.get(first).terminal'), true);
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(saved.canvasLayout, { orientation: 'row',
+        children: [{ canvasId: 'canvas-0' }, { canvasId: 'canvas-1' }], sizes: [.55, 1 - .55] });
+    context.saved = saved;
+    vm.runInContext(`loadWorkspace(saved); createCanvas('Third')`, context);
+    assert.deepEqual(json(context, 'Geometry.dockLeaves(canvasPaneTree)'), [json(context, 'activeCanvas.id'), 'canvas-1']);
+    assert.equal(json(context, 'sessions.get(first).element.hidden'), true);
+    vm.runInContext('showSingleCanvas()', context);
+    assert.equal(json(context, 'sessions.get(second).element.hidden'), true);
+    assert.equal(json(context, '"canvasLayout" in workspaceSnapshot()'), false);
+    vm.runInContext('loadWorkspace(saved)', context);
+    assert.deepEqual(json(context, 'workspaceSnapshot()'), saved);
+});
+
+test('canvas switching waits for minimap drags while new board items still render', async () => {
+    const { context, elements } = await boot(twoCanvases());
+    const map = elements.get('#minimap-map');
+    map.dispatch('pointerdown', { clientX: 120, clientY: 60 });
+    assert.equal(json(context, "switchCanvas('canvas-1')"), false);
+    vm.runInContext("addItem(makeItem('note', { x: 10, y: 20, w: 100, h: 100 }))", context);
+    assert.equal(elements.get('#minimap-cards').children.length, 2);
+    map.dispatch('pointerup');
+    assert.equal(json(context, "switchCanvas('canvas-1')"), true);
+});
+
+test('selecting an offscreen canvas tab scrolls only the tab strip', async () => {
+    const { context, elements } = await boot(twoCanvases());
+    const strip = elements.get('#canvas-tabs');
+    strip.clientWidth = 100;
+    strip.scrollLeft = 0;
+    strip.getBoundingClientRect = () => ({ left: 20 });
+    strip.children.forEach((tab, index) => {
+        tab.getBoundingClientRect = () => {
+            const left = 20 + index * 80 - strip.scrollLeft;
+            return { left, right: left + 80 };
+        };
+        tab.scrollIntoView = () => assert.fail('Canvas tabs must not scroll ancestor elements');
+    });
+    assert.equal(json(context, "switchCanvas('canvas-1')"), true);
+    assert.equal(strip.scrollLeft, 60);
+    assert.equal(json(context, "switchCanvas('canvas-0')"), true);
+    assert.equal(strip.scrollLeft, 0);
+});
+
+test('terminal tabs keep background processes, surface activity, and collapse when members close', async () => {
+    const board = twoCanvases(), first = board.cards[0].id, second = createCard({ title: 'Second tab' });
+    board.cards.push(second);
+    board.canvases[0].cardIds.push(second.id);
+    const { context, elements, onEvent, calls } = await boot(board, { terminals: true });
+    Object.assign(context, { first, second: second.id });
+    vm.runInContext(`
+        globalThis.writes = [];
+        sessions.get(first).terminal.write = (data, done) => { writes.push(data); done(); };
+        select(first); select(second, { additive: true });
+    `, context);
+    elements.get('#terminal-stack').click();
+    assert.equal(json(context, 'sessions.get(first).element.hidden'), true);
+    onEvent({ type: 'data', id: first, data: 'tab output' });
+    assert.deepEqual(json(context, 'writes'), ['tab output']);
+    assert.equal(json(context, '[...dockTabs.values()][0].children[0].dataset.state'), 'New output');
+    vm.runInContext(`[...dockTabs.values()][0].children[1].dispatch('keydown', { key: 'ArrowLeft' })`, context);
+    assert.equal(json(context, 'sessions.get(first).element.hidden'), false);
+    assert.equal(json(context, 'sessions.get(second).element.hidden'), true);
+    assert.equal(json(context, 'sessions.get(first).tabActivity ?? null'), null);
+    vm.runInContext(`[...dockTabs.values()][0].children[0].dispatch('keydown', { key: 'ArrowRight', altKey: true })`, context);
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(saved.canvases[0].dock.layout, { cardId: first, tabs: [second.id, first] });
+    assert.equal(calls.some(call => ['start', 'stop'].includes(call.action)), false);
+    context.saved = saved;
+    vm.runInContext(`loadWorkspace(saved); switchCanvas('canvas-1'); removeCard(anyCard(first)); switchCanvas('canvas-0')`, context);
+    assert.deepEqual(json(context, 'dock.layout'), { cardId: second.id });
+    assert.equal(json(context, 'sessions.get(second).element.hidden'), false);
+    assert.equal(json(context, 'dockTabs.size'), 0);
 });
 
 test('many canvases can be created, reordered, renamed, and restored with independent cameras and history', async () => {

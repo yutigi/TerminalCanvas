@@ -294,6 +294,14 @@ test('pinning builds nested splits: beside the whole dock, or sharing one pane\'
     assert.deepEqual(G.dockInsert(leaf('a'), 'b', 'a', 'top'), { orientation: 'column', children: [leaf('b'), leaf('a')], sizes: [.5, .5] });
 });
 
+test('dragging an active dock tab can split its own pane without moving the other tabs', () => {
+    const stacked = { cardId: 'a', tabs: ['a', 'b', 'c'] };
+    assert.deepEqual(G.dockInsert(stacked, 'a', 'c', 'right'), {
+        orientation: 'row', sizes: [.5, .5],
+        children: [{ cardId: 'b', tabs: ['b', 'c'] }, { cardId: 'a' }]
+    });
+});
+
 test('unpinning collapses splits and lets the rest share the room', () => {
     const dock = { orientation: 'row', sizes: [.2, .8], children: [leaf('a'), { orientation: 'column', sizes: [.5, .5], children: [leaf('b'), { orientation: 'row', sizes: [.5, .5], children: [leaf('c'), leaf('d')] }] }] };
     // Removing b leaves the row c|d in the outer row, so it joins it with its share of the room.
