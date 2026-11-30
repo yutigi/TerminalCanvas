@@ -44,8 +44,16 @@ test('native canvas tabs split and resize live boards while terminal tabs retain
     await divider.press('ArrowLeft');
     assert.ok((await pane.boundingBox()).width > before);
     await until(async () => await h.page.locator(`.terminal-card[data-id="${first.id}"]`).isVisible(), 'Pinned tab was not visible in its tiled canvas.');
-    await pane.getByRole('button', { name: /Activate canvas/ }).click();
+    const cameras = await h.page.evaluate(() => canvasStates.map(canvas => ({ ...canvas.board.camera })));
+    const right = await pane.locator('.viewport').boundingBox();
+    const start = { x: Math.round(right.x + right.width * .65), y: Math.round(right.y + right.height * .4) };
+    await h.page.mouse.move(start.x, start.y);
+    await h.page.mouse.down();
+    await h.page.mouse.move(start.x + 40, start.y + 30, { steps: 4 });
+    await h.page.mouse.up();
     assert.equal(await h.page.evaluate(() => activeCanvas.id), canvas);
+    assert.deepEqual(await h.page.evaluate(() => canvasStates.map(canvas => canvas.board.camera)),
+        [{ ...cameras[0], x: cameras[0].x + 40, y: cameras[0].y + 30 }, cameras[1]]);
     assert.equal(await h.page.locator(`.terminal-card[data-id="${third.id}"]`).isVisible(), true);
     await h.page.evaluate(() => invoke('autosave', workspace));
     assert.equal((await h.state()).host.running, 3);

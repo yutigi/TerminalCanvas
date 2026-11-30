@@ -240,8 +240,8 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 .canvas-stage.tiled .minimap{bottom:105px}
 .canvas-tile-hide{margin-top:12px}
 .canvas-pane-divider{z-index:12}
-.canvas-preview-activate{position:absolute;inset:0;z-index:11;color:var(--text);text-align:left;cursor:pointer}
-.canvas-preview-activate span{position:absolute;top:8px;left:8px;max-width:calc(100% - 16px);padding:5px 9px;border:1px solid var(--line);border-radius:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#21262df5;font-size:11px}
+.canvas-preview-activate{position:absolute;inset:0;z-index:11;color:var(--text);text-align:left;cursor:grab;touch-action:none}
+.canvas-preview-activate span{position:absolute;top:8px;left:8px;max-width:calc(100% - 16px);padding:5px 9px;border:1px solid var(--line);border-radius:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#21262df5;font-size:11px;cursor:pointer}
 .canvas-preview-activate:hover,.canvas-preview-activate:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .dock-tab-strip{position:absolute;z-index:2;gap:2px;background:#1c2128;border-radius:5px 5px 0 0}
 .dock-tab-strip .workspace-tab{height:auto}

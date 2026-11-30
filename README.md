@@ -151,8 +151,8 @@ cannot be deleted; deleting another always asks for confirmation and stops only 
 Drag a canvas tab to an edge of another visible canvas to split that pane. You can also open
 **Arrange canvas panes**, choose a canvas, and use **Split right** or **Split below**. Repeat to
 build a nested layout, and drag its dividers or use the arrow keys on a focused divider to resize
-panes. All visible canvases show live output. Click a pane or its tab to give it the canvas tools
-and keyboard. Choosing a tab outside the split opens it in the active pane. Use **Single canvas**
+panes. All visible canvases show live output. A click or drag activates a pane, and dragging its
+background pans it in the same gesture. Choosing a tab outside the split opens it in the active pane. Use **Single canvas**
 to return to one visible canvas, or **Hide active pane** to take just that canvas out of the split.
 
 Terminals keep running on hidden canvases. Their output is still parsed and acknowledged, with

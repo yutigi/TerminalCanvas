@@ -155,6 +155,18 @@ function createCanvasPreview(stage, canvas) {
     const label = document.createElement('span');
     activate.append(label);
     activate.onclick = () => switchCanvas(canvas.id);
+    activate.addEventListener('pointerdown', event => {
+        if (event.button !== 0 && event.button !== 1) return;
+        if (!switchCanvas(canvas.id)) return;
+        // Activation replaces the preview during pointerdown. Capture the same pointer on the
+        // live viewport when it lands on the canvas so the user can pan without pressing again.
+        const target = document.elementFromPoint(event.clientX, event.clientY);
+        if (viewport.contains(target)) beginViewportGesture(event, target, { clearSelectionOnClick: false });
+        if (event.button === 0 && !target?.closest('button')) {
+            const card = target?.closest('.terminal-body')?.closest('.terminal-card');
+            if (card) select(card.dataset.id);
+        }
+    });
     scene.append(lines); view.append(scene); element.append(panel, view, activate); stage.append(element);
     const preview = { element, panel, view, scene, lines, activate, label, ghosts: new Map(), tabs: new Map() };
     canvasPreviews.set(canvas, preview);

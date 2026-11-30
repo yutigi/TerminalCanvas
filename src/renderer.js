@@ -1769,9 +1769,9 @@ viewport.addEventListener('pointerdown', event => {
     event.stopPropagation();
     beginCreate(event);
 }, true);
-viewport.addEventListener('pointerdown', event => {
-    if (!ready || focused || event.target.closest('button') || onCanvasChrome(event.target)) return;
-    const empty = event.target === viewport || event.target === world || !!event.target.closest('.empty-state');
+function beginViewportGesture(event, target = event.target, { clearSelectionOnClick = true } = {}) {
+    if (!target || !ready || focused || target.closest('button') || onCanvasChrome(target)) return;
+    const empty = target === viewport || target === world || !!target.closest('.empty-state');
     if (event.button !== 1 && !(event.button === 0 && (hand || empty))) return;
     if (event.button === 0 && event.shiftKey && !hand) {
         // Shift-drag on empty canvas draws a selection rectangle; plain drag keeps panning.
@@ -1795,9 +1795,10 @@ viewport.addEventListener('pointerdown', event => {
     }, moved => {
         viewport.classList.remove('panning');
         if (moved) changed();
-        else if (event.button === 0 && empty) setSelection([]);
+        else if (clearSelectionOnClick && event.button === 0 && empty) setSelection([]);
     });
-});
+}
+viewport.addEventListener('pointerdown', beginViewportGesture);
 function zoomFromWheel(event, delta = event.deltaY) {
     // Wheel events from a zoomed terminal carry coordinates rewritten for xterm; use the real pointer.
     const rect = viewport.getBoundingClientRect(), point = window.TerminalCanvasPointer?.clientPoint(event) ?? { x: event.clientX, y: event.clientY };
