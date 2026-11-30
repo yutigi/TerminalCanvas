@@ -24,6 +24,7 @@
     <script src="./history.js" defer></script>
     <script src="./clipboard.js" defer></script>
     <script src="./canvases.js" defer></script>
+    <script src="./canvas-panes.js" defer></script>
     <script src="./renderer.js" defer></script>
     <script src="./remote-ui.js" defer></script>
 </head>
@@ -93,8 +94,17 @@
             <div class="board-heading"><button id="sidebar-toggle" class="board-icon" data-icon="canvas" title="Hide sidebar (Ctrl+Shift+B)" aria-label="Hide sidebar" aria-expanded="true" aria-controls="sidebar" aria-keyshortcuts="Control+Shift+B Meta+Shift+B"></button><div><div class="breadcrumb">Workspace <span>/</span> Canvas</div><input id="workspace-name" maxlength="100" aria-label="Workspace name" value="My AI workspace"></div></div>
             <div class="top-actions"><span id="save-state" class="save-state"><i class="status-dot"></i>Saved locally</span><button class="button update" id="update" hidden></button><button class="button" id="save"><span data-icon="save"></span>Save workspace</button><button class="button primary" id="add-terminal"><span data-icon="plus"></span>New terminal</button></div>
         </header>
-        <div class="canvas-bar"><div class="canvas-caption"><span class="status-dot"></span><strong id="running-count">0 running</strong><span class="bar-divider"></span><span>Many minds. One workspace.</span></div><div class="bar-actions"><label class="theme-control" for="workspace-theme">Default theme <select id="workspace-theme"><option value="current">Current</option><option value="midnight">Midnight</option><option value="paper">Paper</option></select></label><button id="pointers-pause" hidden aria-pressed="false">Pause automations</button><button id="arrange"><span data-icon="grid"></span>Arrange</button><button id="focus-toggle" disabled><span data-icon="maximize"></span>Focus</button><span class="bar-divider"></span><button id="fit"><span data-icon="scan"></span>Fit canvas</button></div></div>
-        <div id="board-area" class="board-area">
+        <div class="canvas-bar">
+            <div class="canvas-caption">
+                <span class="status-dot"></span><strong id="running-count">0 running</strong><span class="bar-divider"></span>
+                <div id="canvas-tabs" role="tablist" aria-label="Canvases"></div>
+                <button id="canvas-tab-add" class="icon-button" data-icon="plus" title="New canvas (Ctrl+Shift+K)" aria-label="New canvas"></button>
+                <button id="canvas-tile" class="icon-button" data-icon="columns" title="Arrange canvas panes" aria-label="Arrange canvas panes" aria-haspopup="dialog" disabled></button>
+            </div>
+            <div class="bar-actions"><label class="theme-control" for="workspace-theme">Default theme <select id="workspace-theme"><option value="current">Current</option><option value="midnight">Midnight</option><option value="paper">Paper</option></select></label><button id="pointers-pause" hidden aria-pressed="false">Pause automations</button><button id="arrange"><span data-icon="grid"></span>Arrange</button><button id="terminal-stack" hidden><span data-icon="columns"></span>Stack tabs</button><button id="focus-toggle" disabled><span data-icon="maximize"></span>Focus</button><span class="bar-divider"></span><button id="fit"><span data-icon="scan"></span>Fit canvas</button></div>
+        </div>
+        <div id="canvas-stage" class="canvas-stage">
+        <div id="board-area" class="board-area" role="group">
         <div id="dock" class="dock" role="region" aria-label="Pinned terminals" hidden><div id="dock-dividers"></div><div id="dock-drop" class="dock-drop" hidden></div></div>
         <div id="dock-resize" class="dock-resize" role="separator" aria-orientation="vertical" aria-label="Resize the dock" tabindex="0" hidden></div>
         <section id="viewport" class="viewport" tabindex="0" aria-label="Terminal canvas. Drag empty space to pan; Shift and drag to select an area; Scroll empty space to zoom; Control or Command and scroll zooms elsewhere. Control Alt Shift and arrow keys move to the nearest terminal; Enter types in it; Control Shift E returns here.">
@@ -133,6 +143,8 @@
                 <button id="canvas-menu-find" type="button" role="menuitem" tabindex="-1"><span data-icon="search"></span>Find terminal…</button>
             </div>
         </section>
+        </div>
+        <div id="canvas-pane-drop" class="dock-drop" hidden></div>
         </div>
         <footer><div><span class="footer-brand" data-icon="terminal"></span><span id="footer-hint">Drag to explore · Scroll empty space to zoom</span></div><div><span id="terminal-total">0 terminals</span><span class="bar-divider"></span><span id="runtime-label">Desktop workspace</span><i class="status-dot"></i><span class="bar-divider"></span><button id="keep-toggle" class="footer-toggle" type="button" aria-pressed="false" title="Keep terminals running after you quit"><span data-icon="terminal"></span><span>Keep running</span><span id="keep-toggle-state">Off</span></button><button id="settings" class="footer-button" title="Settings" aria-label="Settings" aria-haspopup="menu" aria-expanded="false" aria-controls="settings-menu"><span data-icon="settings"></span></button></div></footer>
         <div id="settings-menu" class="settings-menu" role="menu" aria-label="Settings" hidden><div class="settings-menu-label">SETTINGS</div><button id="agent-setup" role="menuitem"><span data-icon="spark"></span><span>Set up AI agents…<small>Install the Terminal Canvas skill for Claude Code, Codex, and others</small></span></button><button id="tmux-setup" role="menuitem"><span data-icon="terminal"></span><span>Install tmux…<small>Check for tmux and install it with your package manager</small></span></button><button id="keep-setting" role="menuitemcheckbox" aria-checked="false"><span data-icon="terminal"></span><span>Keep terminals running<small>Terminals keep running after you quit, output included; reopening attaches to them. Stop ends a terminal.</small></span><span id="keep-state" class="setting-state">Off</span></button></div>
@@ -274,6 +286,18 @@
     </dialog>
     <dialog id="info-dialog"><div class="dialog-heading"><span id="info-icon" class="dialog-symbol" data-icon="help"></span><button class="icon-button" data-close aria-label="Close dialog"><span data-icon="x"></span></button></div><h2 id="info-title"></h2><div id="info-content"></div><div class="dialog-footer"><button class="button primary" data-close>Got it</button></div></dialog>
     <dialog id="canvas-dialog"><form id="canvas-form"><h2>Rename canvas</h2><label class="field-label" for="canvas-name">Canvas name</label><input id="canvas-name" maxlength="100" required><div class="dialog-footer"><button type="button" class="button" data-close>Cancel</button><button type="submit" class="button primary">Rename</button></div></form></dialog>
+    <dialog id="canvas-tile-dialog" aria-labelledby="canvas-tile-heading">
+        <h2 id="canvas-tile-heading">Arrange canvas panes</h2>
+        <label class="field-label" for="canvas-tile-target">Canvas to place beside the active canvas</label>
+        <select id="canvas-tile-target"></select>
+        <button type="button" class="button canvas-tile-hide" id="canvas-tile-hide" hidden>Hide active pane</button>
+        <div class="dialog-footer">
+            <button type="button" class="button" data-close>Cancel</button>
+            <button type="button" class="button" id="canvas-tile-single">Single canvas</button>
+            <button type="button" class="button" id="canvas-tile-bottom">Split below</button>
+            <button type="button" class="button primary" id="canvas-tile-right">Split right</button>
+        </div>
+    </dialog>
     <dialog id="confirm-dialog"><h2 id="confirm-title"></h2><p id="confirm-description" class="dialog-description"></p><div class="dialog-footer"><button id="confirm-cancel" class="button">Cancel</button><button id="confirm-ok" class="button danger">Continue</button></div></dialog>
     <div id="toast" class="toast" role="status" hidden></div>
 </body>

@@ -69,6 +69,7 @@ window.captureLayout = async function (scene) {
         '.terminal-card', '.card-header', '.card-title', '.card-directory', '.card-account-icon', '.card-actions [data-action="pin"]',
         '.terminal-placeholder .button', '.minimap', '.canvas-item',
         '.canvas-manager', '#canvas-list', '#canvas-add', '#canvas-rename', '#canvas-earlier', '#canvas-later', '#canvas-delete',
+        '#canvas-tabs', '#canvas-tab-add', '#canvas-tile',
         '#workspace-theme',
     ];
     const rect = box => [box.x, box.y, box.width, box.height].map(n => Math.round(n * 1000) / 1000);
@@ -77,7 +78,7 @@ window.captureLayout = async function (scene) {
         // Hidden controls do not shift visible identities; new actions use stable IDs.
         let index = 0;
         document.querySelectorAll(selector).forEach(element => {
-            if (selector === '.icon-button' && (element.closest('.canvas-controls') || element.id === 'find-terminal' || element.dataset.action === 'pin')) return;
+            if (selector === '.icon-button' && (element.closest('.canvas-controls, .canvas-caption') || element.id === 'find-terminal' || element.dataset.action === 'pin')) return;
             const style = getComputedStyle(element);
             if (!element.getClientRects().length || style.visibility === 'hidden') return;
             const box = element.getBoundingClientRect();

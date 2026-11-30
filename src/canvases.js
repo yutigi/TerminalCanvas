@@ -2,11 +2,12 @@
    every board for host recovery, portable assets, and the existing renderer/host API. */
 'use strict';
 let canvasStates = [], activeCanvas = null, canvasExtended = false, canvasMutation = false;
+const canvasNavigationControl = element => element?.closest?.('.canvas-manager') || element?.closest?.('.canvas-caption, .canvas-preview-activate');
 function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48, z: 1 }, cards = [], items = [], selected, focused, split = null, dock = null } = {}) {
     // Pinned terminals stay in the dock, out of Focus and the split view, which needs its Focus
     // terminal to be one of its panes.
     dock = canvasDock(dock, cards);
-    const pinned = new Set(Geometry.dockLeaves(dock?.layout));
+    const pinned = new Set(Geometry.dockTerminals(dock?.layout));
     split = validSplit(split, cards);
     if (split?.cardIds.some(card => pinned.has(card))) split = null;
     if (pinned.has(focused)) focused = undefined;
@@ -19,7 +20,7 @@ function rememberCanvas() {
     if (!activeCanvas) return;
     Object.assign(activeCanvas, { selected, focused, split, dock, selection, keyboardCurrent, revealOnReturn, focusSidebarRevealed,
         history: { undo: boardHistory.undo, redo: boardHistory.redo }, clearedRedo, sharedItemJson,
-        typing: document.activeElement?.closest?.('.canvas-manager') ? activeCanvas.typing : !!document.activeElement?.closest?.('.xterm') });
+        typing: canvasNavigationControl(document.activeElement) ? activeCanvas.typing : !!document.activeElement?.closest?.('.xterm') });
 }
 function workspaceSnapshot() {
     rememberCanvas();
@@ -35,6 +36,7 @@ function workspaceSnapshot() {
             ...(canvas.focused && validSplit(canvas.split, canvas.board.cards) ? { split: validSplit(canvas.split, canvas.board.cards) } : {}),
             ...(canvasDock(canvas.dock, canvas.board.cards) ? { dock: canvasDock(canvas.dock, canvas.board.cards) } : {}) }));
         snapshot.activeCanvas = activeCanvas.id;
+        if (canvasPaneTree) snapshot.canvasLayout = canvasPaneTreeForFile(canvasPaneTree);
     }
     return snapshot;
 }
@@ -42,10 +44,11 @@ function canvasForCard(id) { return canvasStates.find(canvas => canvas.board.car
 function anyCard(id) { return canvasForCard(id)?.board.cards.find(card => card.id === id); }
 function workspaceItemCount() { return canvasStates.reduce((count, canvas) => count + canvas.board.items.length, 0); }
 function canvasLocked() {
-    return !ready || activeDrags > 0 || imageImports > 0 || formBusy || duplicateBusy || canvasMutation
+    return !ready || activeDrags > 0 || !!minimapDrag || imageImports > 0 || formBusy || duplicateBusy || canvasMutation
         || [...sessions.values()].some(s => s.closing) || !!document.querySelector('dialog[open]');
 }
 function renderCanvases() {
+    renderCanvasTabs();
     const list = $('#canvas-list');
     // Only update a label on output; do not rebuild the controls for each background chunk.
     if (list.children.length !== canvasStates.length || [...list.children].some((option, index) => option.value !== canvasStates[index].id)) {
@@ -67,7 +70,14 @@ function renderCanvases() {
     activity.textContent = unread.map(canvas => `${canvas.name}: ${canvas.activity}`).join(' · ');
 }
 function markCanvasActivity(s, activity) {
-    if (!s || s.canvas === activeCanvas || s.canvas.activity === 'Exited' || s.canvas.activity === activity
+    if (!s) return;
+    const pane = Geometry.dockPane((s.canvas === activeCanvas ? dock : s.canvas.dock)?.layout, s.card.id);
+    if (pane?.tabs && pane.cardId !== s.card.id && s.tabActivity !== activity && s.tabActivity !== 'Exited'
+        && !(s.tabActivity === 'Bell' && activity === 'New output')) {
+        s.tabActivity = activity;
+        if (s.canvas === activeCanvas) refreshDockTabs();
+    }
+    if (isCanvasVisible(s.canvas) || s.canvas.activity === 'Exited' || s.canvas.activity === activity
         || (s.canvas.activity === 'Bell' && activity === 'New output')) return;
     s.canvas.activity = activity;
     renderCanvases();
@@ -80,18 +90,26 @@ function revealCanvas(canvas, { restoreKeyboard = true } = {}) {
     revealOnReturn = canvas.revealOnReturn || null;
     boardHistory.undo = canvas.history.undo; boardHistory.redo = canvas.history.redo;
     clearedRedo = canvas.clearedRedo; sharedItemJson = canvas.sharedItemJson;
-    for (const s of sessions.values()) s.element.hidden = s.canvas !== canvas;
-    const visibleItems = new Set(workspace.items.map(item => item.id));
-    for (const [id, view] of itemViews) view.element.style.display = visibleItems.has(id) ? '' : 'none';
+    const visibleItems = new Map(workspace.items.map(item => [item.id, item]));
+    for (const s of sessions.values()) if (!isCanvasVisible(s.canvas)) s.element.hidden = true;
+    for (const [id, view] of itemViews) {
+        const item = visibleItems.get(id);
+        if (item) {
+            const home = item.type === 'line' ? $('#line-layer') : world;
+            if (view.element.parentElement !== home) home.append(view.element);
+        }
+        view.element.style.display = item ? '' : 'none';
+    }
     focused = canvas.focused || null; split = focused ? canvas.split || null : null; dock = canvas.dock || null;
     focusSidebarRevealed = canvas.focusSidebarRevealed;
-    renderDock(); renderFocus();
+    renderCanvasPanes(); renderDock(); renderFocus();
     // The saved camera already belongs to this canvas's Focus/sidebar state. Reapplying
     // the chrome must not compensate it again on every trip between canvases.
     renderSidebar({ preserveCenter: false });
     renderCamera(); renderLines(); applySelection(false); renderHistoryButtons(); renderCanvases(); renderThemeControls();
     if (restoreKeyboard) {
-        if (typing && sessions.get(focused || selected)?.status === 'running') sessions.get(focused || selected).terminal?.focus();
+        const s = sessions.get(focused || selected);
+        if (typing && s?.status === 'running' && !s.element.hidden) s.terminal?.focus();
         else viewport.focus({ preventScroll: true });
     }
     requestAnimationFrame(() => {
@@ -105,6 +123,9 @@ function switchCanvas(id) {
     if (canvasLocked()) return false;
     if (editing) document.activeElement?.blur();
     rememberCanvas(); canvas.board.name = workspace.name;
+    if (canvasPaneTree && !Geometry.dockPane(canvasPaneTree, id)) {
+        canvasPaneTree = Geometry.replaceDockPane(canvasPaneTree, activeCanvas.id, { cardId: id });
+    }
     setTool('select'); revealCanvas(canvas); changed();
     return true;
 }
@@ -137,12 +158,17 @@ async function deleteCanvas() {
     try {
         // Preserve the canvas if a stop fails; never dispose a view with its process still alive.
         if (!bridge.remote) for (const card of canvas.board.cards) await invoke('stop', { id: card.id, removePointers: true });
-        const index = canvasStates.indexOf(canvas), next = canvasStates[index - 1] || canvasStates[index + 1];
+        const index = canvasStates.indexOf(canvas);
+        const remaining = Geometry.dockRemove(canvasPaneTree, canvas.id);
+        const visible = Geometry.dockLeaves(remaining);
+        const next = canvasStates.find(other => visible.includes(other.id)) || canvasStates[index - 1] || canvasStates[index + 1];
         if (editing) document.activeElement?.blur();
         for (const card of canvas.board.cards) dispose(card.id);
         for (const item of canvas.board.items) disposeItem(item.id);
         next.board.name = workspace.name;
-        canvasStates.splice(index, 1); canvasExtended = true; revealCanvas(next); changed();
+        canvasStates.splice(index, 1); canvasExtended = true;
+        canvasPaneTree = remaining?.cardId ? null : remaining;
+        revealCanvas(next); changed();
     } finally { canvasMutation = false; }
 }
 function canvasShortcut(event, { detect = false } = {}) {

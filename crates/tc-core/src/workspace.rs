@@ -245,17 +245,30 @@ pub struct Dock {
     pub layout: DockNode,
 }
 
-/// A pinned terminal, or two or more nodes sharing a split's room in proportion to `sizes`.
+pub type DockNode = PaneNode<DockTerminal>;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockTerminal {
+    pub card_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasPane {
+    pub canvas_id: String,
+}
+
+/// A leaf or two or more nodes sharing a split's room in proportion to `sizes`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum DockNode {
-    Terminal {
-        #[serde(rename = "cardId")]
-        card_id: String,
-    },
+pub enum PaneNode<T> {
+    Leaf(T),
     Split {
         orientation: SplitOrientation,
-        children: Vec<DockNode>,
+        children: Vec<PaneNode<T>>,
         #[serde(serialize_with = "serialize_numbers")]
         sizes: Vec<f64>,
     },
@@ -300,6 +313,7 @@ pub struct Workspace {
     pub items: Vec<Item>,
     pub canvases: Vec<Canvas>,
     pub active_canvas: Option<String>,
+    pub canvas_layout: Option<PaneNode<CanvasPane>>,
     /// `None` uses Current and omits the field when serializing.
     pub terminal_theme: Option<TerminalTheme>,
 }
@@ -342,6 +356,9 @@ impl Serialize for Workspace {
         if !self.canvases.is_empty() {
             map.serialize_entry("canvases", &self.canvases)?;
             map.serialize_entry("activeCanvas", &self.active_canvas)?;
+        }
+        if let Some(layout) = &self.canvas_layout {
+            map.serialize_entry("canvasLayout", layout)?;
         }
         if let Some(theme) = self.terminal_theme {
             map.serialize_entry("terminalTheme", &theme)?;
@@ -861,7 +878,7 @@ pub fn validate_workspace(raw: &Value) -> Result<Workspace> {
         Some(Value::Bool(value)) => *value,
         _ => return invalid("Invalid global hook pause."),
     };
-    let board = Workspace {
+    let mut board = Workspace {
         hooks_paused,
         name,
         camera: Camera { x, y, z },
@@ -869,9 +886,11 @@ pub fn validate_workspace(raw: &Value) -> Result<Workspace> {
         items,
         canvases,
         active_canvas,
+        canvas_layout: None,
         terminal_theme,
     };
     crate::pointers::validate_graph(&board)?;
+    board.canvas_layout = canvas_layout(raw.get("canvasLayout"), &board.canvases, board.active_canvas.as_deref())?;
     Ok(board)
 }
 
@@ -889,6 +908,7 @@ pub fn create_workspace() -> Workspace {
         items: Vec::new(),
         canvases: Vec::new(),
         active_canvas: None,
+        canvas_layout: None,
         terminal_theme: None,
     }
 }
@@ -940,20 +960,63 @@ fn split(raw: &Value, card_ids: &[String]) -> Result<Split> {
 /// A canvas's dock: a width and a layout pinning each terminal of `card_ids` at most once.
 fn canvas_dock(raw: &Value, card_ids: &[String]) -> Result<Dock> {
     let width = finite(raw.get("width"), 0.05, 0.95);
-    let mut pinned = HashSet::new();
-    match (width, dock_node(raw.get("layout"), card_ids, &mut pinned, 0)) {
+    let mut available: HashSet<_> = card_ids.iter().map(String::as_str).collect();
+    let mut leaf = |raw: &Map<String, Value>| {
+        let id = raw.get("cardId")?.as_str()?;
+        let tabs = match raw.get("tabs") {
+            None | Some(Value::Null) if available.remove(id) => None,
+            Some(Value::Array(tabs)) if tabs.len() >= 2 => {
+                let ids = tabs.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+                if !ids.contains(&id) || !ids.iter().all(|id| available.remove(*id)) {
+                    return None;
+                }
+                Some(ids.into_iter().map(str::to_owned).collect())
+            }
+            _ => return None,
+        };
+        Some(DockTerminal {
+            card_id: id.to_owned(),
+            tabs,
+        })
+    };
+    match (width, pane_node(raw.get("layout"), "cardId", &mut leaf, 0)) {
         (Some(width), Some(layout)) => Ok(Dock { width, layout }),
         _ => invalid("Invalid canvas dock."),
     }
 }
 
+fn canvas_layout(
+    raw: Option<&Value>,
+    canvases: &[Canvas],
+    active: Option<&str>,
+) -> Result<Option<PaneNode<CanvasPane>>> {
+    let Some(raw) = raw.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let mut available: HashSet<_> = canvases.iter().map(|canvas| canvas.id.as_str()).collect();
+    let mut leaf = |raw: &Map<String, Value>| {
+        let id = raw.get("canvasId")?.as_str()?;
+        available.remove(id).then(|| CanvasPane {
+            canvas_id: id.to_owned(),
+        })
+    };
+    let layout = pane_node(Some(raw), "canvasId", &mut leaf, 0);
+    match layout {
+        Some(layout @ PaneNode::Split { .. }) if active.is_some_and(|id| !available.contains(id)) => Ok(Some(layout)),
+        _ => invalid("Invalid canvas layout."),
+    }
+}
+
 /// `depth` splits enclose `raw`. Shares are positive and at most 1; the renderer scales them.
-fn dock_node(raw: Option<&Value>, card_ids: &[String], pinned: &mut HashSet<String>, depth: usize) -> Option<DockNode> {
+fn pane_node<T>(
+    raw: Option<&Value>,
+    leaf_key: &str,
+    parse_leaf: &mut impl FnMut(&Map<String, Value>) -> Option<T>,
+    depth: usize,
+) -> Option<PaneNode<T>> {
     let raw = raw?.as_object()?;
-    if let Some(id) = raw.get("cardId") {
-        let id = id.as_str()?;
-        let known = card_ids.iter().any(|card| card == id);
-        return (known && pinned.insert(id.to_owned())).then(|| DockNode::Terminal { card_id: id.to_owned() });
+    if raw.contains_key(leaf_key) {
+        return parse_leaf(raw).map(PaneNode::Leaf);
     }
     if depth >= DOCK_DEPTH {
         return None;
@@ -974,9 +1037,9 @@ fn dock_node(raw: Option<&Value>, card_ids: &[String], pinned: &mut HashSet<Stri
         .collect::<Option<Vec<_>>>()?;
     let children = children
         .iter()
-        .map(|child| dock_node(Some(child), card_ids, pinned, depth + 1))
+        .map(|child| pane_node(Some(child), leaf_key, parse_leaf, depth + 1))
         .collect::<Option<Vec<_>>>()?;
-    Some(DockNode::Split {
+    Some(PaneNode::Split {
         orientation,
         children,
         sizes,

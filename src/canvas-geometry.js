@@ -243,14 +243,26 @@
     // sharing its room, as in `splitLayout`. Nesting stops at DOCK_DEPTH splits.
     const DOCK_DEPTH = 32;
     const dockLeaves = node => (!node ? [] : node.cardId ? [node.cardId] : node.children.flatMap(dockLeaves));
+    const dockTerminals = node => (!node ? [] : node.cardId ? node.tabs || [node.cardId] : node.children.flatMap(dockTerminals));
+    const dockPane = (node, id) => {
+        if (!node) return null;
+        if (node.cardId) return (node.tabs || [node.cardId]).includes(id) ? node : null;
+        for (const child of node.children) {
+            const pane = dockPane(child, id);
+            if (pane) return pane;
+        }
+        return null;
+    };
+    const replaceDockPane = (node, id, leaf) => (node.cardId ? (node.cardId === id ? leaf : node)
+        : { ...node, children: node.children.map(child => replaceDockPane(child, id, leaf)) });
     const dockDepth = node => (!node || node.cardId ? 0 : 1 + Math.max(...node.children.map(dockDepth)));
     const shares = sizes => { const total = sizes.reduce((sum, size) => sum + size, 0) || 1; return sizes.map(size => size / total); };
     // A split never holds a split of its own orientation: those children join it, keeping their room.
     function dockFlatten(node) {
         if (!node || node.cardId) return node;
-        const children = [], sizes = [];
+        const children = [], sizes = [], outerShares = shares(node.sizes);
         node.children.map(dockFlatten).forEach((child, index) => {
-            const share = shares(node.sizes)[index];
+            const share = outerShares[index];
             if (child.cardId || child.orientation !== node.orientation) { children.push(child); sizes.push(share); return; }
             shares(child.sizes).forEach((inner, at) => { children.push(child.children[at]); sizes.push(share * inner); });
         });
@@ -276,9 +288,10 @@
         const leaf = { cardId };
         tree = dockRemove(tree, cardId);
         if (!tree) return leaf;
+        target = dockPane(tree, target)?.cardId ?? null;
         const orientation = side === 'left' || side === 'right' ? 'row' : 'column', first = side === 'left' || side === 'top';
         const beside = node => ({ orientation, children: first ? [leaf, node] : [node, leaf], sizes: [.5, .5] });
-        if (target === null || !dockLeaves(tree).includes(target)) {
+        if (target === null) {
             // Beside the whole dock, the newcomer takes an equal share of a split of its orientation.
             if (tree.cardId || tree.orientation !== orientation) return beside(tree);
             const count = tree.children.length + 1, rest = shares(tree.sizes).map(size => size * (count - 1) / count);
@@ -291,7 +304,14 @@
     // share the freed room in proportion. Null when no terminal is left.
     function dockRemove(tree, cardId) {
         if (!tree) return null;
-        if (tree.cardId) return tree.cardId === cardId ? null : tree;
+        if (tree.cardId) {
+            if (!tree.tabs) return tree.cardId === cardId ? null : tree;
+            const index = tree.tabs.indexOf(cardId);
+            if (index < 0) return tree;
+            const tabs = tree.tabs.filter(id => id !== cardId);
+            if (tabs.length === 1) return { cardId: tabs[0] };
+            return { cardId: tree.cardId === cardId ? tabs[Math.min(index, tabs.length - 1)] : tree.cardId, tabs };
+        }
         const kept = tree.children.map((child, index) => [dockRemove(child, cardId), tree.sizes[index]]).filter(([child]) => child);
         if (!kept.length) return null;
         if (kept.length === 1) return kept[0][0];
@@ -312,13 +332,10 @@
         };
         return Object.keys(distances).reduce((best, side) => (distances[side] < distances[best] ? side : best));
     }
-    // A dock as stored: `{ width, layout }`, with `width` its share of the room beside the canvas, from
-    // 0.05 to 0.95, and every terminal of `cardIds` at most once. Returns a copy, or null when invalid.
-    function validDock(dock, cardIds) {
-        const allowed = new Set(cardIds), seen = new Set();
+    function validPaneTree(tree, leafKey, parseLeaf) {
         const node = (value, depth) => {
             if (!value || typeof value !== 'object') return null;
-            if ('cardId' in value) return allowed.has(value.cardId) && !seen.has(value.cardId) && seen.add(value.cardId) ? { cardId: value.cardId } : null;
+            if (leafKey in value) return parseLeaf(value);
             const { orientation, children, sizes } = value;
             // `depth` splits enclose this one.
             if (depth >= DOCK_DEPTH || !['row', 'column'].includes(orientation) || !Array.isArray(children) || children.length < 2 || !Array.isArray(sizes)
@@ -326,7 +343,17 @@
             const nodes = children.map(child => node(child, depth + 1));
             return nodes.every(Boolean) ? { orientation, children: nodes, sizes: [...sizes] } : null;
         };
-        const width = dock?.width, layout = typeof width === 'number' && width >= .05 && width <= .95 ? node(dock.layout, 0) : null;
+        return node(tree, 0);
+    }
+    function validDock(dock, cardIds) {
+        const available = new Set(cardIds);
+        const width = dock?.width;
+        if (typeof width !== 'number' || !(width >= .05 && width <= .95)) return null;
+        const layout = validPaneTree(dock.layout, 'cardId', ({ cardId, tabs }) => {
+            if (tabs == null) return available.delete(cardId) ? { cardId } : null;
+            if (!Array.isArray(tabs) || tabs.length < 2 || !tabs.includes(cardId) || !tabs.every(id => available.delete(id))) return null;
+            return { cardId, tabs: [...tabs] };
+        });
         return layout ? { width, layout } : null;
     }
     // Arrange. `cards` are the elements to arrange, `{ id, x, y, w, h }` in board order (terminal cards, or a selection
@@ -519,7 +546,8 @@
         outerGroup, expandGroups, selectionUnits, groupPaths, ungroupPaths, pruneGroupPaths, frameContents, marquee, topmostAt,
         placeBeside, placeNear, nearestInDirection, nearestToPoint, revealCamera, snapMove, snapResize, snapGuides, arrangeCards, ARRANGE_GAP,
         splitLayout, moveSplitDivider,
-        DOCK_DEPTH, dockLeaves, dockDepth, dockFlatten, dockLayout, dockInsert, dockRemove, dockResize, dropSide, validDock
+        DOCK_DEPTH, dockLeaves, dockTerminals, dockPane, replaceDockPane, dockDepth, dockFlatten, dockLayout, dockInsert,
+        dockRemove, dockResize, dropSide, validPaneTree, validDock
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = geometry;
     else root.TerminalCanvasGeometry = geometry;

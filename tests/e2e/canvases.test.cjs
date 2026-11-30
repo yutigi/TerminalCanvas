@@ -5,6 +5,66 @@ const { launch, until, key, screenshot, root, psQuote, hasOutputLine } = require
 const { startTerminal, input } = require('./support.cjs');
 const windows = { skip: process.platform !== 'win32', timeout: 180000 };
 
+test('native canvas tabs split and resize live boards while terminal tabs retain shell output', windows, async t => {
+    const h = await launch({ clean: true }); t.after(() => h.dispose());
+    const first = await startTerminal(h.page, { title: 'Build shell', cwd: root });
+    const second = await startTerminal(h.page, { title: 'Test shell', cwd: root });
+    const canvas = await h.page.evaluate(([first, second]) => {
+        select(first); select(second, { additive: true });
+        return activeCanvas.id;
+    }, [first.id, second.id]);
+    await h.page.getByRole('button', { name: 'Stack tabs' }).click();
+    const dockTabs = h.page.getByRole('tablist', { name: 'Pinned terminal tabs' });
+    assert.equal(await dockTabs.getByRole('tab').count(), 2);
+    assert.equal(await h.page.locator(`.terminal-card[data-id="${first.id}"]`).isVisible(), false);
+    await input(h.page, first.id, "[Console]::WriteLine('STACK_TAB_OUTPUT')\r");
+    await until(async () => hasOutputLine(await h.output(first.id), 'STACK_TAB_OUTPUT'), 'The hidden terminal tab stopped receiving output.');
+    await dockTabs.getByRole('tab', { name: /Build shell/ }).click();
+    assert.equal(await h.page.locator(`.terminal-card[data-id="${first.id}"]`).isVisible(), true);
+    const buildCard = h.page.locator(`.terminal-card[data-id="${first.id}"]`);
+    const testCard = h.page.locator(`.terminal-card[data-id="${second.id}"]`);
+    const target = await buildCard.boundingBox();
+    await dockTabs.getByRole('tab', { name: /Build shell/ }).dragTo(buildCard, {
+        targetPosition: { x: Math.floor(target.width / 2), y: Math.floor(target.height - 10) }
+    });
+    assert.equal(await dockTabs.count(), 0);
+    assert.equal(await testCard.isVisible(), true);
+    assert.ok((await buildCard.boundingBox()).y > (await testCard.boundingBox()).y);
+    assert.equal((await h.state()).host.running, 2);
+    await h.page.evaluate(([first, second]) => setSelection([first, second]), [second.id, first.id]);
+    await h.page.getByRole('button', { name: 'Stack tabs' }).click();
+    await h.page.locator('#canvas-tab-add').click();
+    const third = await startTerminal(h.page, { title: 'Review shell', cwd: root });
+    await h.page.getByRole('button', { name: 'Arrange canvas panes' }).click();
+    await h.page.locator('#canvas-tile-target').selectOption(canvas);
+    await h.page.getByRole('button', { name: 'Split right' }).click();
+    const pane = h.page.locator('#canvas-stage .canvas-preview');
+    const divider = h.page.getByRole('separator', { name: 'Resize canvas panes' });
+    const before = (await pane.boundingBox()).width;
+    await divider.press('ArrowLeft');
+    assert.ok((await pane.boundingBox()).width > before);
+    await until(async () => await h.page.locator(`.terminal-card[data-id="${first.id}"]`).isVisible(), 'Pinned tab was not visible in its tiled canvas.');
+    await pane.getByRole('button', { name: /Activate canvas/ }).click();
+    assert.equal(await h.page.evaluate(() => activeCanvas.id), canvas);
+    assert.equal(await h.page.locator(`.terminal-card[data-id="${third.id}"]`).isVisible(), true);
+    await h.page.evaluate(() => invoke('autosave', workspace));
+    assert.equal((await h.state()).host.running, 3);
+    assert.deepEqual(h.errors, []);
+    await screenshot(h.page, 'canvas-and-terminal-tabs');
+
+    const tabs = h.page.getByRole('tablist', { name: 'Canvases', exact: true });
+    const preview = await pane.boundingBox();
+    await tabs.getByRole('tab', { name: /Canvas 1/ }).dragTo(pane, {
+        targetPosition: { x: Math.floor(preview.width / 2), y: Math.floor(preview.height - 10) }
+    });
+    assert.equal(await h.page.evaluate(() => workspaceSnapshot().canvasLayout.orientation), 'column');
+    await h.page.getByRole('button', { name: 'Arrange canvas panes' }).click();
+    await h.page.getByRole('button', { name: 'Hide active pane' }).click();
+    assert.equal(await pane.count(), 0);
+    assert.equal(await h.page.evaluate(() => workspaceSnapshot().canvasLayout), undefined);
+    assert.equal((await h.state()).host.running, 3);
+});
+
 test('native background canvases retain processes, backpressure, output, cwd and viewport; deletion stops only their processes', windows, async t => {
     const h = await launch({ clean: true }); t.after(() => h.dispose());
     const first = await startTerminal(h.page, { title: 'Background output', cwd: root });
