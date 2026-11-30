@@ -299,8 +299,19 @@ struct NameEntry {
 struct RemoteCapture {
     request_id: String,
     generations: HashMap<String, u64>,
-    done: tokio::sync::oneshot::Sender<()>,
+    position: u64,
+    kind: RemoteCaptureKind,
+    done: tokio::sync::oneshot::Sender<Option<RemoteAttachment>>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemoteCaptureKind {
+    Initial,
+    Refresh,
+    Ssh,
+}
+
+type RemoteAttachment = (Value, tokio::sync::broadcast::Receiver<Value>);
 
 struct RemoteTerminalRequest {
     id: String,
@@ -1761,6 +1772,15 @@ impl Host {
         self.paths.assets()
     }
 
+    pub(crate) fn data_folder(&self) -> &Path {
+        &self.paths.data
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn ssh_webview_folder(&self) -> PathBuf {
+        self.paths.data.join("ssh-webview")
+    }
+
     pub(crate) async fn save_browser_certificate(&self, certificate: Vec<u8>) -> CommandResult {
         let Some(file) = self
             .platform
@@ -1828,39 +1848,88 @@ impl Host {
 
     /// Start buffering PTY output at the same point in the desktop event stream as the capture.
     pub async fn remote_begin(&self, request_id: String) {
+        self.with_state(|_, state| state.mirror = Some(crate::remote_mirror::Mirror::new()))
+            .await;
+        self.capture_remote(request_id, RemoteCaptureKind::Initial).await;
+    }
+
+    /// Refresh the visible screens after the shared replay has lost output.
+    pub async fn remote_refresh(&self, request_id: String) {
+        self.capture_remote(request_id, RemoteCaptureKind::Refresh).await;
+    }
+
+    pub async fn remote_ssh_attach(&self, request_id: String) -> Option<RemoteAttachment> {
+        if let Some(attachment) = self.capture_remote(request_id, RemoteCaptureKind::Ssh).await {
+            Some(attachment)
+        } else {
+            self.remote_attach().await
+        }
+    }
+
+    async fn capture_remote(&self, request_id: String, kind: RemoteCaptureKind) -> Option<RemoteAttachment> {
         let (done, captured) = tokio::sync::oneshot::channel();
-        self.with_state(move |host, state| {
-            let generations: HashMap<_, _> = state
-                .recovery
-                .board()
-                .cards
-                .iter()
-                .filter_map(|card| state.manager.view(&card.id).map(|v| (card.id.clone(), v.0)))
-                .collect();
-            state.mirror = Some(crate::remote_mirror::Mirror::new());
-            if !generations.is_empty() {
+        let capture_id = request_id.clone();
+        let started = self
+            .with_state(move |host, state| {
+                let Some(mirror) = &mut state.mirror else {
+                    return false;
+                };
+                if state
+                    .remote_capture
+                    .as_ref()
+                    .is_some_and(|capture| !capture.done.is_closed())
+                    || (kind == RemoteCaptureKind::Refresh && !mirror.replay_truncated())
+                {
+                    return false;
+                }
+                let generations: HashMap<_, _> = state
+                    .recovery
+                    .board()
+                    .cards
+                    .iter()
+                    .filter_map(|card| state.manager.view(&card.id).map(|v| (card.id.clone(), v.0)))
+                    .collect();
+                if generations.is_empty() {
+                    return false;
+                }
+                let scrollback = kind == RemoteCaptureKind::Ssh;
+                let position = if scrollback {
+                    mirror.position()
+                } else {
+                    mirror.begin_capture()
+                };
                 let event = json!({
                     "type": "remote-capture",
                     "requestId": request_id,
                     "ids": generations.keys().collect::<Vec<_>>(),
+                    "scrollback": scrollback,
                 });
                 state.remote_capture = Some(RemoteCapture {
                     request_id,
                     generations,
+                    position,
+                    kind,
                     done,
                 });
                 host.emit(event);
-            }
+                true
+            })
+            .await;
+        if !started {
+            return None;
+        }
+        if let Ok(result) = tokio::time::timeout(Duration::from_secs(3), captured).await {
+            return result.ok().flatten();
+        }
+        self.with_state(move |_, state| {
+            state.remote_capture.take_if(|capture| capture.request_id == capture_id);
         })
         .await;
-        if tokio::time::timeout(Duration::from_secs(3), captured).await.is_err() {
-            // An unresponsive desktop can still start the server with live output.
-            self.with_state(|_, state| state.remote_capture = None).await;
-        }
+        None
     }
 
     pub async fn remote_snapshot(&self, request_id: String, mut screens: BTreeMap<String, String>) {
-        self.with_state(move |_, state| {
+        self.with_state(move |host, state| {
             let Some(capture) = state.remote_capture.take_if(|capture| capture.request_id == request_id) else {
                 return;
             };
@@ -1870,28 +1939,45 @@ impl Host {
                     .view(id)
                     .is_some_and(|v| capture.generations.get(id) == Some(&v.0))
             });
-            if let Some(mirror) = &mut state.mirror {
-                mirror.seed(screens);
+            if capture.kind == RemoteCaptureKind::Ssh {
+                // This snapshot and its event subscription are paired in the actor. The extra
+                // history belongs to the authenticated SSH client alone.
+                let attachment = host.remote_attachment(state, Some((capture.position, screens)));
+                let _ = capture.done.send(attachment);
+                return;
             }
-            let _ = capture.done.send(());
+            let complete = capture.generations.iter().all(|(id, generation)| {
+                screens.contains_key(id) || state.manager.view(id).is_none_or(|view| view.0 != *generation)
+            });
+            if let Some(mirror) = &mut state.mirror {
+                mirror.seed(capture.position, screens);
+                if complete {
+                    mirror.finish_capture(capture.position);
+                }
+            }
+            let _ = capture.done.send(None);
         })
         .await;
     }
 
     /// Attaches to live state without desktop initialization, recovery reset, or input reset.
-    pub async fn remote_attach(&self) -> Option<(Value, tokio::sync::broadcast::Receiver<Value>)> {
-        self.with_state(|host, state| {
-            let mirror = state.mirror.as_ref()?;
-            let events = host.remote_events.subscribe();
-            let mut snapshot = mirror.snapshot(state.recovery.board(), &state.manager);
-            snapshot["profiles"] = json!(PROFILES);
-            snapshot["home"] = json!(host.home);
-            snapshot["platform"] = json!(node_platform(host.os));
-            snapshot["titleEpoch"] = json!(state.recovery.epoch());
-            snapshot["keepRunning"] = json!({"enabled":state.manager.keeper().is_some()});
-            Some((snapshot, events))
-        })
-        .await
+    pub async fn remote_attach(&self) -> Option<RemoteAttachment> {
+        self.with_state(|host, state| host.remote_attachment(state, None)).await
+    }
+
+    fn remote_attachment(
+        &self,
+        state: &State,
+        capture: Option<(u64, BTreeMap<String, String>)>,
+    ) -> Option<RemoteAttachment> {
+        let mirror = state.mirror.as_ref()?;
+        let mut snapshot = mirror.snapshot(state.recovery.board(), &state.manager, capture);
+        snapshot["profiles"] = json!(PROFILES);
+        snapshot["home"] = json!(self.home);
+        snapshot["platform"] = json!(node_platform(self.os));
+        snapshot["titleEpoch"] = json!(state.recovery.epoch());
+        snapshot["keepRunning"] = json!({"enabled":state.manager.keeper().is_some()});
+        Some((snapshot, self.remote_events.subscribe()))
     }
 
     pub async fn remote_detach(&self) {

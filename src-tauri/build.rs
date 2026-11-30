@@ -54,10 +54,15 @@ const COMMANDS: &[&str] = &[
     "remote_status",
     "remote_rotate",
     "remote_revoke",
+    "ssh_connect",
+    "ssh_disconnect",
+    "ssh_open",
+    "ssh_status",
     "e2e_state",
     "e2e_focus",
     "e2e_dialog",
     "e2e_request_close",
+    "e2e_open_ssh_window",
 ];
 
 fn vendor_xterm() {

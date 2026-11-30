@@ -13,6 +13,8 @@ pub mod protocol;
 pub mod remote;
 mod remote_mirror;
 mod remote_tls;
+mod ssh;
+mod ssh_pair;
 pub mod updates;
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
 compile_error!("The e2e feature must never be enabled in release builds.");
@@ -23,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[cfg(feature = "e2e")]
-use e2e::{e2e_dialog, e2e_focus, e2e_request_close, e2e_state};
+use e2e::{e2e_dialog, e2e_focus, e2e_open_ssh_window, e2e_request_close, e2e_state};
 use serde_json::Value;
 use tauri::ipc::{Channel, InvokeBody, Request};
 use tauri::utils::config::BackgroundThrottlingPolicy;
@@ -35,6 +37,8 @@ use tc_pty::manager::{Backend, Config};
 use host::{AgentHome, Host, Paths};
 use remote::Remote;
 use updates::Updates;
+
+const SSH_WINDOW: &str = "ssh-canvas";
 
 /// Only the app's own pages: `tauri://localhost` on macOS and Linux, `http://tauri.localhost` on Windows.
 pub fn is_app_url(url: &Url) -> bool {
@@ -153,7 +157,103 @@ remote_actions! {
     remote_revoke => "remote-revoke",
 }
 
-/// The visible xterm screens requested by the host when Browser access starts.
+#[tauri::command]
+async fn ssh_connect(webview: Webview, ssh: State<'_, ssh::Ssh>, request: Request<'_>) -> Result<Value, String> {
+    authorized(&webview)?;
+    ssh.connect(payload(&request)).await
+}
+
+#[tauri::command]
+async fn ssh_disconnect(webview: Webview, ssh: State<'_, ssh::Ssh>) -> Result<(), String> {
+    authorized(&webview)?;
+    ssh.disconnect();
+    close_ssh_window(webview.app_handle());
+    Ok(())
+}
+
+#[tauri::command]
+async fn ssh_status(webview: Webview, ssh: State<'_, ssh::Ssh>) -> Result<Value, String> {
+    authorized(&webview)?;
+    let status = ssh.status();
+    if status["message"].is_string() {
+        close_ssh_window(webview.app_handle());
+    }
+    Ok(status)
+}
+
+fn close_ssh_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window(SSH_WINDOW) {
+        let _ = window.destroy();
+    }
+}
+
+#[tauri::command]
+async fn ssh_open(webview: Webview, ssh: State<'_, ssh::Ssh>) -> Result<(), String> {
+    authorized(&webview)?;
+    let status = ssh.status();
+    if status["running"].as_bool() != Some(true) {
+        close_ssh_window(webview.app_handle());
+        return Err("Connect the SSH tunnel first.".into());
+    }
+    let url = Url::parse(status["url"].as_str().expect("connected tunnel URL")).map_err(|error| error.to_string())?;
+    open_ssh_window(
+        webview.app_handle(),
+        url,
+        status["destination"].as_str().unwrap_or_default(),
+        &ssh.grant().ok_or("Connect the SSH tunnel first.")?,
+    )
+}
+
+fn open_ssh_window(app: &tauri::AppHandle, url: Url, destination: &str, grant: &str) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(SSH_WINDOW) {
+        return window.set_focus().map_err(|error| error.to_string());
+    }
+    let origin = url.origin();
+    let port = url
+        .port_or_known_default()
+        .ok_or("The SSH port forward is unavailable.")?;
+    let name = tc_core::ssh_pair::cookie_name(port);
+    let cookie = tauri::webview::Cookie::parse(format!(
+        "{name}={grant}; Domain=127.0.0.1; Path=/; HttpOnly; SameSite=Strict"
+    ))
+    .map_err(|_| "Could not create the SSH canvas session.")?;
+    let blank = Url::parse("about:blank").expect("valid blank webview URL");
+    let initial = blank.clone();
+    let builder = WebviewWindowBuilder::new(app, SSH_WINDOW, WebviewUrl::External(blank))
+        .title(format!("Terminal Canvas · SSH · {destination}"))
+        .inner_size(1350.0, 850.0)
+        .visible(false)
+        .incognito(true)
+        // Use the same browser bridge as a standalone browser, including with older targets.
+        .initialization_script("delete window.__TAURI__;")
+        .on_navigation(move |url| {
+            url == &initial
+                || (url.scheme() == "http"
+                    && url.origin() == origin
+                    && url.username().is_empty()
+                    && url.password().is_none())
+        })
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_permission_request(|_, _| PermissionResponse::Deny);
+    // WebView2 requires environments sharing a data directory to use the same options.
+    #[cfg(windows)]
+    let builder = builder.data_directory(app.state::<Arc<Host>>().ssh_webview_folder());
+    let window = builder
+        .build()
+        .map_err(|error| format!("Could not open the remote canvas: {error}"))?;
+    if let Err(error) = window
+        .set_cookie(cookie)
+        .and_then(|()| window.navigate(url))
+        .and_then(|()| window.show())
+        .and_then(|()| window.set_focus())
+    {
+        let _ = window.destroy();
+        return Err(format!("Could not open the SSH canvas session: {error}"));
+    }
+    Ok(())
+}
+
+/// Terminal screens or SSH scrollback requested from the desktop renderer.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ScreenCapture {
@@ -336,6 +436,10 @@ pub fn run() {
         // No updater permission reaches JavaScript; `updates` drives it from Rust.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("tc-asset", |context, request, responder| {
+            if context.webview_label() != "main" {
+                responder.respond(tauri::http::Response::builder().status(403).body(Vec::new()).unwrap());
+                return;
+            }
             let assets = context.app_handle().state::<Arc<Host>>().assets_folder();
             let uri = request.uri().to_string();
             std::thread::spawn(move || {
@@ -388,6 +492,10 @@ pub fn run() {
             remote_status,
             remote_rotate,
             remote_revoke,
+            ssh_connect,
+            ssh_disconnect,
+            ssh_open,
+            ssh_status,
             #[cfg(feature = "e2e")]
             e2e_state,
             #[cfg(feature = "e2e")]
@@ -396,6 +504,8 @@ pub fn run() {
             e2e_dialog,
             #[cfg(feature = "e2e")]
             e2e_request_close,
+            #[cfg(feature = "e2e")]
+            e2e_open_ssh_window,
         ])
         .setup(|app| {
             #[cfg(not(feature = "e2e"))]
@@ -412,7 +522,8 @@ pub fn run() {
                         .permission("allow-e2e-state")
                         .permission("allow-e2e-focus")
                         .permission("allow-e2e-dialog")
-                        .permission("allow-e2e-request-close"),
+                        .permission("allow-e2e-request-close")
+                        .permission("allow-e2e-open-ssh-window"),
                 )?;
                 profile
             };
@@ -458,6 +569,7 @@ pub fn run() {
                         .map(|asset| (asset.bytes, asset.mime_type))
                 }),
             ));
+            app.manage(ssh::Ssh::default());
             let updates = Updates::new(app.handle());
             app.manage(Arc::clone(&updates));
             create_window(app, &host)?;
@@ -480,6 +592,9 @@ pub fn run() {
             api.prevent_exit();
         }
         RunEvent::Exit => {
+            if let Some(ssh) = app.try_state::<ssh::Ssh>() {
+                ssh.disconnect();
+            }
             if let Some(host) = app.try_state::<Arc<Host>>() {
                 host.stop_all();
             }

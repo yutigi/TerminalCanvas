@@ -111,7 +111,7 @@ temporary profiles, pass `-S` to every subprocess, ignore user tmux configuratio
 only their own server/profile. They are explicitly ignored in normal workspace tests and run
 separately in macOS/Linux CI, against current tmux and checksum-pinned 3.3a. The API accepts a
 configured binary path and otherwise searches PATH, common macOS installation directories, and on
-Windows MSYS2's `C:\msys64\usr\bin`. WSL and SSH are later work.
+Windows MSYS2's `C:\msys64\usr\bin`. The tmux transport only supports local sockets.
 
 Windows support uses MSYS2 tmux and is experimental. A control client normally passes its stdin and
 stdout to the server as descriptors; MSYS2's emulated `AF_UNIX` cannot, and the server log shows

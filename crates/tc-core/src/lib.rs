@@ -51,6 +51,7 @@ pub mod pointers;
 pub mod recovery;
 pub mod session;
 pub mod skills;
+pub mod ssh_pair;
 pub mod styles;
 pub mod titles;
 pub mod workspace;

@@ -64,6 +64,24 @@ test('loopback controller manages and types in shared terminals while the viewer
     }, 'Browser access did not start.');
     await h.page.locator('#remote-done').click();
 
+    // The SSH window must authenticate using the same-account grant and open its WebSocket.
+    await h.page.evaluate(() => window.__TAURI__.core.invoke('e2e_open_ssh_window'));
+    await until(async () => (await h.page.evaluate(() => invoke('remote-status'))).clients === 1,
+        'The SSH window did not connect without a token.');
+    await h.page.waitForFunction(id => window.__e2eEvents.some(event =>
+        event.type === 'remote-capture' && event.scrollback === true && event.ids.includes(id)), card.id);
+    await h.page.evaluate(() => window.__TAURI__.core.invoke('ssh_disconnect'));
+    await until(async () => (await h.page.evaluate(() => invoke('remote-status'))).clients === 0,
+        'The SSH window did not release its controller session.');
+    assert.ok((await fs.stat(path.join(h.profile, 'ssh-webview'))).isDirectory());
+    await h.page.evaluate(() => window.__TAURI__.core.invoke('e2e_focus'));
+
+    // Discovery supplies the Browser access port before the connect form needs a tunnel.
+    await h.page.locator('#ssh-remote').click();
+    assert.equal(await h.page.locator('#ssh-form input').count(), 2);
+    assert.equal((await h.page.evaluate(() => invoke('ssh-status'))).running, false);
+    await h.page.locator('#ssh-done').click();
+
     const browser = await chromium.launch({ channel: 'msedge', headless: true,
         args: ['--disable-background-networking', '--disable-component-update', '--no-first-run'] });
     t.after(() => browser.close());
@@ -89,6 +107,8 @@ test('loopback controller manages and types in shared terminals while the viewer
     }
     await controller.waitForFunction(id => sessions.get(id)?.status === 'running', card.id);
     assert.equal(await controller.evaluate(() => window.terminalCanvas.role), 'control');
+    assert.equal(await controller.locator('#ssh-remote').isVisible(), false);
+    assert.match((await controller.evaluate(() => window.terminalCanvas.invoke('ssh-open'))).error, /desktop app/);
     await until(() => visibleTerminalLine(controller, card.id, 'REMOTE_BEFORE_START'),
         'The controller did not render the desktop screen present before Browser access started.');
     assert.equal(await controller.evaluate(id => {

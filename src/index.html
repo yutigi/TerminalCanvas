@@ -63,11 +63,31 @@
         <div class="sidebar-bottom">
             <button class="nav-item" id="remote-settings" hidden>Browser access · Off</button>
             <small id="remote-address" hidden></small>
+            <button class="nav-item" id="ssh-remote" aria-haspopup="dialog" aria-controls="ssh-dialog" hidden>Connect over SSH</button>
             <button id="plugins" class="plugin-card"><span class="plugin-symbol" data-icon="puzzle"></span><span>Room to grow<small>WebCanvas integration planned</small></span><span data-icon="arrow-up-right"></span></button>
             <button class="nav-item" id="help"><span data-icon="help"></span>Guide & shortcuts<span data-icon="arrow-up-right"></span></button>
             <div class="local-label"><i class="status-dot"></i>No cloud workspace sync<span id="app-version">v0.2.0</span></div>
         </div>
     </aside>
+    <dialog id="ssh-dialog" aria-labelledby="ssh-title">
+        <h2 id="ssh-title">Connect over SSH</h2>
+        <p class="dialog-description">Open a live canvas from another computer using your existing OpenSSH login.</p>
+        <form id="ssh-form">
+            <label class="field-label" for="ssh-host">SSH host</label>
+            <input id="ssh-host" placeholder="workstation or user@host" maxlength="255" autocomplete="off" spellcheck="false" required autofocus>
+            <label class="field-label" for="ssh-port">SSH port (optional)</label>
+            <input id="ssh-port" type="number" min="1" max="65535" placeholder="From SSH config, usually 22">
+            <p class="field-hint">On the target, start Browser access in <strong>This computer</strong> mode.</p>
+            <p id="ssh-state" class="info-copy" role="status"></p>
+            <p id="ssh-error" class="form-error" role="alert"></p>
+            <div class="dialog-footer">
+                <button id="ssh-open" class="button primary" type="button" hidden>Open canvas</button>
+                <button id="ssh-connect" class="button primary" type="submit">Connect</button>
+                <button id="ssh-disconnect" class="button" type="button" hidden>Disconnect</button>
+                <button id="ssh-done" class="button" type="button">Done</button>
+            </div>
+        </form>
+    </dialog>
     <main>
         <header class="topbar">
             <div class="board-heading"><button id="sidebar-toggle" class="board-icon" data-icon="canvas" title="Hide sidebar (Ctrl+Shift+B)" aria-label="Hide sidebar" aria-expanded="true" aria-controls="sidebar" aria-keyshortcuts="Control+Shift+B Meta+Shift+B"></button><div><div class="breadcrumb">Workspace <span>/</span> Canvas</div><input id="workspace-name" maxlength="100" aria-label="Workspace name" value="My AI workspace"></div></div>

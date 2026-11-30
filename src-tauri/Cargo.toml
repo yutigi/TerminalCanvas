@@ -26,13 +26,14 @@ tc-core.workspace = true
 tc-pty.workspace = true
 tc-tmux.workspace = true
 time = "=0.3.55"
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
 uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.39.1"
 windows = "=0.62.2"
+windows-sys = { workspace = true, features = ["Win32_Security_Authorization", "Win32_System_Threading"] }
 
 [build-dependencies]
 tauri-build.workspace = true

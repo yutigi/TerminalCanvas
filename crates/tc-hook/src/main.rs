@@ -13,6 +13,7 @@
 //! tc-hook trigger [name]                     send an explicit hook pointer event
 //! tc-hook lifecycle <provider>               process an AI lifecycle hook for a pointer
 //! tc-hook launch-prompt <request id>         start an AI CLI with a prompt in the current terminal
+//! tc-hook ssh-pair --port | <port>           discover or pair with the running canvas via SSH
 //! tc-hook terminal-daemon <state file>       keep terminals running after the app quits; the app
 //!                                            starts it (see `tc_pty::daemon`)
 //! ```
@@ -52,6 +53,7 @@ fn main() -> ExitCode {
         Some("trigger") => pointers::run(&args[1..], false),
         Some("lifecycle") => pointers::run(&args[1..], true),
         Some("launch-prompt") if args.len() == 2 => prompt_launch::run(&args[1]),
+        Some(tc_core::ssh_pair::COMMAND) if args.len() == 2 => ssh_pair(&args[1]),
         Some("new-terminal") => new_terminal::run(&args[1..]),
         Some("finish") => finish(&args[1..]),
         Some("send-input") => bridge::run(bridge::Command::Input, &args[1..]),
@@ -75,6 +77,48 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn ssh_pair(argument: &str) -> ExitCode {
+    let Some(data) = tc_core::dirs::app_data_dir() else {
+        eprintln!("tc-hook: the Terminal Canvas data folder is unavailable.");
+        return ExitCode::FAILURE;
+    };
+    if argument == "--port" {
+        return match tc_core::ssh_pair::discover_port(&data) {
+            Ok(port) => {
+                println!("{}{port}", tc_core::ssh_pair::PORT_PREFIX);
+                ExitCode::SUCCESS
+            }
+            Err(_) => {
+                eprintln!("tc-hook: start Browser access in This computer mode on this account.");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let Some(port) = argument.parse::<u16>().ok().filter(|port| *port != 0) else {
+        return ExitCode::from(2);
+    };
+    let grant = match tc_core::ssh_pair::request_grant(&data, port) {
+        Ok(grant) => grant,
+        Err(_) => {
+            eprintln!(
+                "tc-hook: Browser access changed or a controller is already connected. Check the target app and reconnect."
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut stdout = io::stdout().lock();
+    if writeln!(stdout, "{}{grant}", tc_core::ssh_pair::GRANT_PREFIX)
+        .and_then(|()| stdout.flush())
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    drop(stdout);
+    // The SSH client keeps stdin open for the lifetime of the port forward.
+    let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+    ExitCode::SUCCESS
 }
 
 fn finish(args: &[String]) -> ExitCode {

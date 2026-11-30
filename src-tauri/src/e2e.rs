@@ -175,6 +175,37 @@ pub fn e2e_request_close(webview: Webview, _run: State<'_, TestRun>) -> Result<(
 }
 
 #[tauri::command]
+pub async fn e2e_open_ssh_window(
+    webview: Webview,
+    remote: State<'_, crate::remote::Remote>,
+    host: State<'_, Arc<Host>>,
+) -> Result<(), String> {
+    crate::authorized(&webview)?;
+    // Exercise the real window builder against the isolated app's own pairing page.
+    let status = remote.command("remote-status", None).await?;
+    let url = status["url"]
+        .as_str()
+        .and_then(|url| tauri::Url::parse(url).ok())
+        .filter(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
+        .ok_or("Start loopback Browser access first.")?;
+    let port = url.port_or_known_default().expect("loopback HTTP port");
+    let data = host.data_folder().to_owned();
+    let grant = tokio::task::spawn_blocking(move || {
+        let discovered = tc_core::ssh_pair::discover_port(&data)?;
+        if discovered != port {
+            return Err(std::io::Error::other(
+                "SSH discovery returned the wrong Browser access port",
+            ));
+        }
+        tc_core::ssh_pair::request_grant(&data, discovered)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    crate::open_ssh_window(webview.app_handle(), url, "Loopback test", &grant)
+}
+
+#[tauri::command]
 pub fn e2e_focus(webview: Webview, _run: State<'_, TestRun>) -> Result<(), String> {
     crate::authorized(&webview)?;
     let window = webview

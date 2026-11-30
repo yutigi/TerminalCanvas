@@ -102,14 +102,39 @@ Network mode binds one private IPv4 interface with HTTPS and secure session cook
 Tailscale interface when you supply its `100.64.0.0/10` address. Both modes check the exact browser
 address and origin. When you start Browser access, it shares the current screen of each running terminal, including
 any text already on that screen. Earlier scrollback stays on the desktop. The screens and subsequent
-output share a 2 MiB, memory-only replay buffer. Slow clients disconnect and can reload to replay
-recent output. They never acknowledge or stall the desktop's PTY output. Full-screen programs may
-need a redraw after attachment, especially once older output has dropped out of the buffer. Treat
+output share a 2 MiB, memory-only replay buffer. If the buffer drops output, a new connection
+requests fresh terminal screens from the desktop. Slow clients disconnect and can reload.
+Browser clients never acknowledge or stall the desktop's PTY output. Full-screen programs may
+need a redraw if the desktop cannot supply a fresh screen. Treat
 controller tokens like access to your shells, and viewer tokens like access to terminal output and
 the workspace.
 
 Physical iPhone/iPad Safari validation, QR pairing, and a mobile extra-keys bar are tracked in
 [issue #39](https://github.com/yutigi/TerminalCanvas/issues/39).
+
+### Connect over SSH
+
+Use an existing OpenSSH connection to work in the live Terminal Canvas workspace on another
+computer. The target app must be running.
+
+1. In Terminal Canvas on the target, start **Browser access** with **This computer** selected.
+2. In Terminal Canvas on your computer, choose **Connect over SSH** in the sidebar. Enter an SSH
+   config alias, hostname, or `user@host`. Enter an SSH port only to override your OpenSSH config.
+3. Click **Connect**. Terminal Canvas discovers the active Browser access port over SSH and opens
+   the remote canvas with controller access. You can switch
+   canvases, type in the target's running terminals, start or stop terminals, and edit the workspace.
+   Scroll over a terminal to read its recent output. On connect, SSH restores up to 1,000 lines
+   of existing scrollback per running terminal within a shared 2 MiB output snapshot.
+4. Choose **Disconnect** in the local SSH dialog to close the tunnel and its remote window.
+   Quitting the local app also disconnects. The target workspace and its terminals continue running.
+
+Use an updated app on both computers. The target's SSH login must be the account running Terminal
+Canvas, and its SSH command environment must be able to run the bundled `tc-hook` on PATH. The app
+uses non-interactive OpenSSH authentication, including configured keys and agents. Trust the
+destination's host key before connecting and allow local TCP forwarding to the target port.
+The helper obtains a controller session over an account-restricted local endpoint. Browser
+connections continue to use the Browser access tokens. If the discovered port is busy locally,
+restart Browser access on the target with port `0` to choose another available port.
 
 Paste accepts plain text up to 1 MB (1,048,576 UTF-16 code units), the same limit as copying, and uses xterm to normalize line endings and respect bracketed-paste mode. Long pastes are sent in ordered pieces, and keys pressed afterward, Ctrl + C included, follow the whole paste. The limit keeps that wait bounded when a program reads its input slowly; the card's stop control ends a program that stops reading. The shell or running program must enable bracketed paste; without it, pasted newlines can execute commands immediately. Oversized text and OS clipboard failures appear as a notification. Copying an empty selection does not erase existing clipboard text.
 
@@ -536,7 +561,7 @@ phase. The app uses the crate only to detect and install tmux, and it never cont
 | --- | --- |
 | macOS / Linux | Native tmux protocol probes on an explicit private socket |
 | Windows (MSYS2 tmux) | Experimental; probes pass locally against MSYS2 tmux 3.8, not in CI |
-| Windows via WSL / SSH hosts | Deferred; no transport or path translation implemented |
+| Remote tmux over WSL / SSH | Deferred |
 
 The minimum is **tmux 3.3+**, because 3.2 lacks per-window control-client sizing. Discovery checks
 `PATH`, then `/opt/homebrew/bin`, `/usr/local/bin`, and `/usr/bin`, or `C:\msys64\usr\bin` on
