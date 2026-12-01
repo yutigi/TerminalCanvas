@@ -273,8 +273,9 @@ is remembered on this device, separately from workspace files.
 
 ### Hook pointers
 
-An arrow between two terminals can submit work when its source finishes. Select the arrow and
-choose **Add automation**. Pick **When** it should run and what to **Do**, then enter the prompt or
+An arrow between two terminals can submit work when its source finishes. Agent-launched cards open
+with a parent-child arrow. To configure an optional AI Workflow trigger, select the arrow and choose
+**Add automation**. Pick **When** it should run and what to **Do**, then enter the prompt or
 command. **Save disabled** saves the rule for later. **Save & enable** lets it run when its trigger
 fires. **Check setup** reports what the host knows about both terminals without sending input.
 For a manual trigger, choose the source shell and use **Copy command**. Remove the automation
@@ -366,7 +367,7 @@ without it; a program whose new terminal started that way is told so.
 
 ```bash
 # Inside a terminal: Bash, zsh, or Git Bash (Claude Code's Bash tool on Windows)
-"$TC_HOOK" new-terminal --profile codex --title "Review" --command 'codex "Review this branch"'
+"$TC_HOOK" new-terminal --profile codex --title "Review" --cwd . --command "codex 'Acknowledge the branch review with the TC_HOOK send-message --parent command, then review this branch.'" --json
 ```
 
 ```powershell
@@ -377,6 +378,10 @@ without it; a program whose new terminal started that way is told so.
 Running cards can exchange messages with `tc-hook send-message` and `receive-messages`. A linked
 child can reply with `send-message --parent`. Use `send-input --to <card ID>` to type into the
 foreground program of a running terminal.
+
+When Claude Code with Opus delegates to Codex, the bundled skill calls for one linked, interactive
+Codex card per worker. Check the returned card and parent IDs, then wait for each worker to
+acknowledge its task. See [skill setup and the Windows walkthrough](docs/agent-launch.md#delegate-from-claude-code-with-opus-on-windows).
 
 Every terminal, including Command Prompt, has `TC_HOOK`, `TC_LAUNCH_DIR`, and `TC_CARD_ID` set,
 except that a terminal started without integration (see above) has only `TC_CARD_ID`. See

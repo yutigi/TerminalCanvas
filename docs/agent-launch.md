@@ -15,7 +15,9 @@ The caller learns the new card's ID, or why nothing opened, and can follow the n
 through a log file.
 
 The arrow is an ordinary board connector: move, restyle, delete, or undo it like any other. Undo
-never closes the terminal.
+never closes the terminal. To set up an optional AI Workflow trigger, select an arrow and choose
+**Add automation**, then choose when it should run and what it should do. Opening a worker creates
+the parent-child arrow automatically. See [Hook pointers](../README.md#hook-pointers) for automation.
 
 ## Environment
 
@@ -234,12 +236,14 @@ its shell leave the terminal running.
 
 ```bash
 # Bash, zsh, or Git Bash (the shell Claude Code's Bash tool uses on Windows)
-"$TC_HOOK" new-terminal --profile codex --title "Review" --command 'codex "Review the diff on this branch"'
+"$TC_HOOK" new-terminal --profile codex --title "API review" --cwd ../api --command "codex 'Acknowledge the API review with the TC_HOOK send-message --parent command, then review API error handling.'" --json
+"$TC_HOOK" new-terminal --profile codex --title "UI review" --cwd ../web --command "codex 'Acknowledge the UI review with the TC_HOOK send-message --parent command, then review form validation.'" --json
+"$TC_HOOK" receive-messages --wait 30 --json
 ```
 
 ```powershell
-# PowerShell
-& $env:TC_HOOK new-terminal --title "API tests" --cwd ..\api --command "npm test" --log --json
+# PowerShell, for a requested background test with an output log
+& $env:TC_HOOK new-terminal --title "API tests" --cwd ..\api --command 'npm test; & $env:TC_HOOK finish $LASTEXITCODE' --log --json
 ```
 
 ```bat
@@ -272,8 +276,14 @@ opened: tell the user the `error`, which says what to do next, and the folder an
 `request` so they can open the terminal themselves. If `TC_HOOK` is unset, this terminal has no
 Terminal Canvas integration (the app showed why) or your harness dropped the variable: say so, and
 give the folder and command the same way.
-To follow its output, add `--log` and read the file named by `log`. To explicitly end your own
-terminal, use `"$TC_HOOK" finish [exit-code]` when asked. The log's final line starts with
+When delegating to Codex, open one linked, interactive card per worker with
+`--profile codex --cwd "<folder>" --command "codex 'P'" --json`, where `P` is that worker's first
+prompt. Verify each returned `card` is distinct and its `parent` is your `TC_CARD_ID`. Ask each
+worker to acknowledge its task with `send-message --parent` and match its reply to the returned ID.
+Report an unavailable or unconfirmed launch and check for an existing card before retrying. Use a
+background job or watcher only when explicitly requested. For a script's output, add `--log` and
+read the file named by `log`. To explicitly end your own terminal, use `"$TC_HOOK" finish [exit-code]`
+when asked. The log's final line starts with
 `[Terminal Canvas: the process exited`. Never open more terminals than the task needs.
 Use `"$TC_HOOK" send-message --to <card ID> --text "<message>" --json` for agent messages,
 `send-message --parent` to reply to the terminal that opened yours, and
@@ -298,6 +308,28 @@ skill. It writes `terminal-canvas/SKILL.md`, and nothing else, into:
 Agents load it in sessions started afterward. To install it by hand instead, copy the
 `skills/terminal-canvas` folder into those folders. The app ships the skill built in, so a change
 to `SKILL.md` reaches users with the next release.
+
+## Delegate from Claude Code with Opus on Windows
+
+1. Install or refresh the bundled skill using **Settings → Set up AI agents**. Start a fresh Claude
+   Code session in a Terminal Canvas card and select **Opus**. Claude can load the skill when it sees
+   a matching request, or you can invoke it directly with `/terminal-canvas`.
+   [Claude Code skills](https://code.claude.com/docs/en/skills)
+2. Give Claude a request in normal language with two independent tasks and their folders. For example,
+   “Delegate two tasks to Codex. In `D:\projects\api`, review error handling. In `D:\projects\web`,
+   review form validation.” The skill uses one `tc-hook new-terminal --profile codex` call per worker,
+   with an interactive `codex` command and separate first prompt. Background jobs and watcher cards
+   require an explicit request.
+3. On the canvas, verify two distinct Codex cards with arrows from the lead. Switch to each card,
+   confirm it shows the live Codex CLI, and send a follow-up to check that the CLI accepts input.
+   Match the returned `card` and `parent` IDs to the launch and match each worker's task-specific
+   acknowledgement to its `card` ID. An `opened` response confirms terminal startup. A reply from
+   the worker confirms it received its task.
+4. If launch is unavailable or unconfirmed, the lead should report the reason, requested folder,
+   and intended interactive command. Check for an existing card before retrying. See
+   [When no terminal opens](#when-no-terminal-opens).
+
+See [the bundled skill's delegation instructions](../skills/terminal-canvas/SKILL.md#4-delegate-to-parallel-workers).
 
 ## Sandboxes
 
