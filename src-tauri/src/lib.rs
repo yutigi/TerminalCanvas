@@ -238,6 +238,13 @@ fn open_ssh_window(app: &tauri::AppHandle, url: Url, destination: &str, grant: &
     // WebView2 requires environments sharing a data directory to use the same options.
     #[cfg(windows)]
     let builder = builder.data_directory(app.state::<Arc<Host>>().ssh_webview_folder());
+    #[cfg(all(windows, feature = "e2e"))]
+    // The isolated SSH profile runs in a separate WebView2 browser process.
+    let builder = if let Ok(port) = std::env::var("TC_E2E_SSH_CDP_PORT").unwrap_or_default().parse::<u16>() {
+        builder.additional_browser_args(&browser_arguments(Some(&format!("--remote-debugging-port={port}"))))
+    } else {
+        builder
+    };
     let window = builder
         .build()
         .map_err(|error| format!("Could not open the remote canvas: {error}"))?;
@@ -365,7 +372,7 @@ fn create_window(app: &tauri::App, host: &Arc<Host>) -> tauri::Result<()> {
         // WebView2 150+ ignores environment overrides in an elevated host. The explicit API is
         // honored, so tests pass theirs here; this forwarding is absent from normal builds.
         #[cfg(feature = "e2e")]
-        let test = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+        let test = std::env::var("TC_E2E_WEBVIEW_ARGUMENTS").ok();
         #[cfg(not(feature = "e2e"))]
         let test: Option<String> = None;
         builder.additional_browser_args(&browser_arguments(test.as_deref()))
@@ -385,11 +392,7 @@ fn create_window(app: &tauri::App, host: &Arc<Host>) -> tauri::Result<()> {
     let work_area = monitor.map(|monitor| monitor.work_area().size.to_logical::<f64>(scale));
     let outer = initial_outer_size(work_area);
     #[cfg(all(windows, feature = "e2e"))]
-    let outer = e2e::outer_for_emulated_dpi(
-        outer,
-        scale,
-        std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok().as_deref(),
-    );
+    let outer = e2e::outer_for_emulated_dpi(outer, scale, std::env::var("TC_E2E_WEBVIEW_ARGUMENTS").ok().as_deref());
     window.set_min_size(Some(content_size_for_outer(LogicalSize::new(1000.0, 680.0), frame)))?;
     window.set_size(content_size_for_outer(outer, frame))?;
     window.show()?;

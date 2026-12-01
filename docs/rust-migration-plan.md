@@ -253,7 +253,7 @@ Done when:
 
 The E2E suite runs in the Windows CI job; it cannot run on the Mac.
 
-- **Harness.** Rebuild the smoke and restoration suites in `tests/e2e/`, with Playwright connected to WebView2 over CDP. Test runs set `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=…`; normal launches never do.
+- **Harness.** Rebuild the smoke and restoration suites in `tests/e2e/`, with Playwright connected to WebView2 over CDP. The Windows test build forwards its child-only debugging arguments through the WebView2 API and uses a separate port for the isolated SSH webview.
     - `executeJavaScript` becomes `page.evaluate`.
     - `sendInputEvent` becomes `page.mouse` and `page.keyboard`, which send trusted input through CDP.
     - `capturePage` becomes `page.screenshot`.

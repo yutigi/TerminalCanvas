@@ -449,7 +449,7 @@ function movingElements() {
     const elements = [...ids].map(findElement).filter(Boolean);
     return { rects: elements.filter(e => e.type !== 'line'), lines: elements.filter(e => e.type === 'line') };
 }
-function startMove(event, id, handle) {
+function startMove(event, id, handle, onMoved) {
     if (bridge?.remote && (!remoteController() || remoteLayoutSave)) return;
     if (event.button !== 0 || focused || event.shiftKey) return;
     if (!selection.has(id)) select(id);
@@ -470,6 +470,7 @@ function startMove(event, id, handle) {
         if (docking) { drop = dockDropTarget(e, docking); if (drop?.canvas) drop = null; showDockDrop(drop); }
     }, moved => {
         showDockDrop(null);
+        if (moved) onMoved?.();
         if (moved && drop) {
             // The drag's undo step only moved the terminal: put it back, drop the step, and pin it.
             for (const o of origins) { Object.assign(o.e, { x: o.x, y: o.y }); placeElement(o.e); }
@@ -1309,10 +1310,12 @@ function mount(card, canvas = activeCanvas) {
     el.style.zIndex = String(++topCardZIndex);
     el.innerHTML = `<div class="card-header"><button type="button" class="card-title" title="Rename terminal"></button><span class="card-status"><i></i><span class="status-text">Ready</span></span><div class="card-actions"><button class="card-account-icon" data-action="account" title="Claude account: Default" aria-label="Claude account: Default">${icon('user')}</button><button class="icon-button" data-action="duplicate" title="Duplicate: new shell in current directory (Ctrl+Shift+D)" aria-label="Duplicate terminal (Ctrl+Shift+D)">${icon('copy')}</button><button class="icon-button" data-action="toggle" title="Start terminal" aria-label="Start terminal">${icon('play')}</button><button class="icon-button" data-action="fresh-shell" title="Start fresh shell" aria-label="Start fresh shell">${icon('terminal')}</button><button class="icon-button" data-action="pin" title="Pin beside the canvas" aria-label="Pin beside the canvas" aria-pressed="false">${icon('pin')}</button><button class="icon-button" data-action="focus" title="Focus terminal" aria-label="Focus terminal">${icon('maximize')}</button><button class="icon-button" data-action="close" title="Close terminal" aria-label="Close terminal">${icon('x')}</button></div></div><div class="card-directory">${icon('folder')}<span></span><button class="card-account" data-action="account"></button></div><div class="terminal-body"><div class="terminal-placeholder"><span class="placeholder-icon">${icon('terminal')}</span><p class="placeholder-copy"></p><button class="button" data-action="start">${icon('play')}Start terminal</button><button class="button" data-action="fresh">Start fresh shell</button></div></div><div class="card-resize" title="Drag to resize"></div>`;
     el.querySelector('.card-header').prepend(mark(profile));
-    el.querySelector('.card-title').textContent = terminalDisplayTitle(card);
-    el.querySelector('.card-title').setAttribute('aria-label', 'Rename terminal: ' + terminalDisplayTitle(card));
-    el.querySelector('.card-title').onclick = () => openTitleDialog(card);
-    el.querySelector('.card-title').disabled = !!bridge?.remote && !remoteController();
+    const title = el.querySelector('.card-title');
+    let titleDragged = false;
+    title.textContent = terminalDisplayTitle(card);
+    title.setAttribute('aria-label', 'Rename terminal: ' + terminalDisplayTitle(card));
+    title.onclick = event => { if (!event?.detail || !titleDragged) openTitleDialog(card); };
+    title.disabled = !!bridge?.remote && !remoteController();
     const s = { element: el, canvas, card, status: 'idle', generation: 0, terminal: null, fit: null, metadataRevision: 0, placeholder: el.querySelector('.terminal-placeholder') };
     el.hidden = canvas !== activeCanvas;
     sessions.set(card.id, s); world.append(el); renderGeometry(card);
@@ -1392,13 +1395,20 @@ function mount(card, canvas = activeCanvas) {
             const copy = modified && key === 'c' && (event.shiftKey || event.metaKey || s.terminal.hasSelection());
             const paste = modified && key === 'v';
             if (!copy && !paste) return true; // Selection-free Ctrl+C remains xterm's shell interrupt.
+            event.stopPropagation();
+            // In a browser, xterm receives clipboard text through the native paste event.
+            // This works in the SSH webview, where programmatic clipboard reads are denied.
+            if (paste && remoteController() && s.status === 'running') return false;
             // Returning false only bypasses xterm; cancel Chromium's native clipboard action too.
             event.preventDefault();
-            event.stopPropagation();
             if (event.type === 'keydown') {
                 const text = copy ? s.terminal.getSelection() : '';
-                if (copy && text) run(() => invoke('clipboard-write', text));
-                if (paste && s.status === 'running') {
+                if (text) {
+                    // Let xterm put its selection in the native copy event within this key gesture.
+                    if (bridge?.remote && event.isTrusted && text.length <= 1048576 && document.execCommand?.('copy')) return false;
+                    invoke('clipboard-write', text).catch(error => toast(error.message));
+                }
+                if (paste && !bridge?.remote && s.status === 'running') {
                     // Capture at keydown: restart can happen before the queued clipboard read begins.
                     const generation = s.generation;
                     run(async () => {
@@ -1446,9 +1456,14 @@ function mount(card, canvas = activeCanvas) {
     }));
     const header = el.querySelector('.card-header');
     header.addEventListener('pointerdown', event => {
-        if (event.target.closest('button')) return;
-        if (isPinned(card.id)) dragPinned(event, card.id, header);
-        else startMove(event, card.id, header);
+        const button = event.target.closest('button');
+        if (button === title) {
+            titleDragged = false;
+            if (!isPinned(card.id)) startMove(event, card.id, title, () => { titleDragged = true; });
+        } else if (!button) {
+            if (isPinned(card.id)) dragPinned(event, card.id, header);
+            else startMove(event, card.id, header);
+        }
     });
     const limits = { min: { w: 400, h: 280 }, max: { w: 2400, h: 1800 } };
     const clampCard = (value, size) => Math.max(limits.min[size], Math.min(limits.max[size], value));
