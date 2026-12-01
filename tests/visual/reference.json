@@ -6,9 +6,13 @@
     "engineTolerance": 0.5,
     "intended": {
         "common": {
-            "reason": "The 76px canvas manager follows Your canvas and moves the remaining sidebar controls down. Canvas actions and the workspace theme selector are new controls, measured identically in current Chromium and WebKit. Find terminal adds an independent sidebar action without moving existing controls. The snapping toggle adds a 1px divider with 5px margins, a 31px button, and its 64px grid size menu, each after a 4px gap, to the centered canvas toolbar: it widens by 118px, and it and its other buttons move 59px left. Snapping starts on, so the menu shows.",
+            "reason": "The 76px canvas manager follows Your canvas and moves the remaining sidebar controls down. The labeled sidebar button is 75px wider at the tested widths and moves the workspace name and breadcrumb by 75px. Canvas actions and the workspace theme selector are new controls, measured identically in current Chromium and WebKit. Find terminal adds an independent sidebar action without moving existing controls. The snapping toggle adds a 1px divider with 5px margins, a 31px button, and its 64px grid size menu, each after a 4px gap, to the centered canvas toolbar: it widens by 118px, and it and its other buttons move 59px left. Snapping starts on, so the menu shows.",
             "added": [".canvas-manager[0]", "#canvas-list[0]", "#canvas-add[0]", "#canvas-rename[0]", "#canvas-earlier[0]", "#canvas-later[0]", "#canvas-delete[0]", "#workspace-theme[0]", "#find-terminal[0]", ".canvas-toolbar button[8]", "#canvas-tabs[0]", "#canvas-tab-add[0]", "#canvas-tile[0]"],
             "resized": {
+                ".board-heading[0]": [0, 0, 75, 0],
+                ".board-heading > .board-icon[0]": [0, 0, 75, 0],
+                ".breadcrumb[0]": [75, 0, 0, 0],
+                "#workspace-name[0]": [75, 0, 0, 0],
                 ".section-label[1]": [0, 76, 0, 0],
                 ".section-label[2]": [0, 76, 0, 0],
                 ".nav-item[1]": [0, 76, 0, 0],

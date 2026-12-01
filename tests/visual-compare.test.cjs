@@ -98,6 +98,21 @@ test('shared intended movement translates icons but preserves strict engine and 
     assert.match(compare(original, moved, 1.5, { intended: changes }).join('\n'), /icon 0/);
 });
 
+test('the wider sidebar toggle still checks the board icon geometry', () => {
+    const selector = '.board-heading > .board-icon[0]';
+    const legacy = report({ [selector]: { ...control([244, 19.5, 39, 39]), icons: [[255, 30.5, 17, 17]] } });
+    const current = report({ [selector]: { ...control([244, 19.5, 114, 39]), icons: [[256, 30.5, 17, 17]] } });
+    const changes = { common: { resized: { [selector]: config.intended.common.resized[selector] } } };
+    assert.deepEqual(compare(legacy, current, config.legacyTolerance, { intended: changes }), []);
+
+    const scene = structuredClone(current);
+    const icon = scene.scenes['1000x680-card'].elements[selector].icons;
+    icon[0][0] += 2;
+    assert.match(compare(current, scene, config.engineTolerance).join('\n'), /board-icon.*icon 0/);
+    icon.pop();
+    assert.throws(() => compare(current, scene, config.engineTolerance), /board-icon.*icons/);
+});
+
 test('every scene requires Find terminal and still checks existing controls and engine parity', () => {
     for (const scene of config.scenes) {
         const key = `1000x680-${scene}`;

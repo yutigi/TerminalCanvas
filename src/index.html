@@ -91,7 +91,12 @@
     </dialog>
     <main>
         <header class="topbar">
-            <div class="board-heading"><button id="sidebar-toggle" class="board-icon" data-icon="canvas" title="Hide sidebar (Ctrl+Shift+B)" aria-label="Hide sidebar" aria-expanded="true" aria-controls="sidebar" aria-keyshortcuts="Control+Shift+B Meta+Shift+B"></button><div><div class="breadcrumb">Workspace <span>/</span> Canvas</div><input id="workspace-name" maxlength="100" aria-label="Workspace name" value="My AI workspace"></div></div>
+            <div class="board-heading">
+                <button id="sidebar-toggle" class="board-icon" title="Hide sidebar (Ctrl/Cmd+Shift+B)" aria-label="Hide sidebar" aria-expanded="true" aria-controls="sidebar" aria-keyshortcuts="Control+Shift+B Meta+Shift+B">
+                    <span data-icon="sidebar"></span><span id="sidebar-toggle-label">Hide sidebar</span>
+                </button>
+                <div><div class="breadcrumb">Workspace <span>/</span> Canvas</div><input id="workspace-name" maxlength="100" aria-label="Workspace name" value="My AI workspace"></div>
+            </div>
             <div class="top-actions"><span id="save-state" class="save-state"><i class="status-dot"></i>Saved locally</span><button class="button update" id="update" hidden></button><button class="button" id="save"><span data-icon="save"></span>Save workspace</button><button class="button primary" id="add-terminal"><span data-icon="plus"></span>New terminal</button></div>
         </header>
         <div class="canvas-bar">
