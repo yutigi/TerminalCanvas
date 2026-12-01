@@ -45,7 +45,7 @@ async function connectRenderer(port, prefix) {
         return { browser, page, errors, readyAt: Date.now() };
     } catch (error) { await browser.close().catch(() => {}); throw error; }
 }
-async function launch({ phase, clean = false, env = {}, scale } = {}) {
+async function launch({ phase, clean = false, env = {}, scale, ssh = false } = {}) {
     assert.equal(process.platform, 'win32', 'The E2E harness requires Windows WebView2.');
     const profile = path.join(root, '.cache', phase ? 'tauri-restoration-profile' : 'tauri-smoke-profile');
     if (clean) await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -53,11 +53,13 @@ async function launch({ phase, clean = false, env = {}, scale } = {}) {
     const executable = path.resolve(root, target, 'debug/terminal-canvas.exe');
     await fs.access(executable);
     const port = await freePort();
+    const sshPort = ssh ? await freePort() : null;
     const args = [`--remote-debugging-port=${port}`, '--disable-background-timer-throttling', '--disable-renderer-backgrounding'];
     if (scale) args.push(`--force-device-scale-factor=${scale}`);
     const startedAt = Date.now();
     const child = spawn(executable, [phase ? `--restoration-smoke=${phase}` : '--smoke-test'], {
-        cwd: root, env: { ...process.env, ...env, TC_E2E_ROOT: root, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: args.join(' ') },
+        cwd: root, env: { ...process.env, ...env, TC_E2E_ROOT: root, TC_E2E_WEBVIEW_ARGUMENTS: args.join(' '),
+            TC_E2E_SSH_CDP_PORT: sshPort ? String(sshPort) : '' },
         stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false
     });
     let logs = '', terminal = false, spawnError;
@@ -84,6 +86,11 @@ async function launch({ phase, clean = false, env = {}, scale } = {}) {
         return {
             page, child, profile, errors, startupMs: connection.readyAt - startedAt,
             logs: () => logs,
+            async connectSshRenderer() {
+                assert.ok(sshPort, 'Launch with SSH debugging enabled.');
+                await until(() => probeCdp(sshPort), 'The SSH webview did not expose CDP.');
+                return connectRenderer(sshPort, 'http://127.0.0.1:');
+            },
             state: () => page.evaluate(() => window.__TAURI__.core.invoke('e2e_state')),
             output: id => page.evaluate(id => window.__e2eEvents.filter(event => event.type === 'data' && (!id || event.id === id))
                 .map(event => event.data).join(''), id),
