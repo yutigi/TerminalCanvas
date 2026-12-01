@@ -4,9 +4,9 @@ description: >-
   Open terminals on the Terminal Canvas board, each joined by an arrow to the terminal you run in,
   and exchange messages, send input, or hand work over between AI agents (Claude Code, Codex,
   Gemini, opencode, others) through those linked terminals. Use when TERMINAL_CANVAS=1 and the
-  user asks to open, launch, or spawn a
-  terminal, start a helper or dev server beside this one, run tasks in parallel, hand over work to
-  another session, or communicate with a running card.
+  user asks to open, launch, or spawn a terminal, start a helper or dev server beside this one,
+  delegate work to Codex or another agent, run tasks in parallel, hand over work to another
+  session, or communicate with a running card.
   Works from any harness that can run a shell command.
 ---
 
@@ -198,22 +198,45 @@ its card once the successor is running.
 
 ## 4. Delegate to parallel workers
 
-When the user wants parts of a task done side by side, open one card per independent part, never
-more than the task needs; ask before opening more than three. Each worker gets a task file,
-`.handover/<stamp>-<slug>.md`, written as in 3b but scoped to its part: goal, inputs, the exact
-files it may change, what not to touch, and how to report. Its pointer ends with
-`then write your result to .handover/<stamp>-<slug>.result.md and stop`.
+When the user asks you to delegate to Codex from a Terminal Canvas card, including from Claude
+Code with Opus, open **one visible, linked interactive Codex card per worker**. Launch each worker
+with `tc-hook new-terminal --profile codex --cwd "<requested folder>" --command "codex 'P'" --json`.
+The worker runs the actual Codex CLI in its own card, where the user can follow live output and
+type directly. Use a background job, `codex exec`, or a watcher only when the user explicitly
+asks for that mode. The parent-child arrow is created by the launch. An AI Workflow trigger is
+optional automation you configure separately on an arrow.
 
-Interactive workers (as in 3a) let the user watch and step in. For a worker whose output you will
-read, use a non-interactive form such as `claude -p 'P'`, `codex exec 'P'`, or `gemini -p 'P'`.
-Launch it with `--log` and have it call the finish hook from section 2 when done. They cannot
-ask the user anything and may be refused actions that need approval, so give them self-contained,
-low-risk work.
+1. Check the lead card ID and find the hook as in section 1. Check that `codex` is available in the
+   card shell as in section 3a. In PowerShell, `Get-Command codex -CommandType Application,ExternalScript`
+   checks for the installed CLI behind the integration wrapper. Give each worker a distinct title
+   and pass its requested folder with `--cwd`. For other agents, use the interactive command from
+   section 3a. Open only as many cards as the task needs and ask before opening more than three.
+2. Give each worker its own first prompt. For a longer task, write a task file as in section 3b,
+   scoped to that worker's goal, inputs, allowed changes, and expected result. Use a pointer relative
+   to the worker's `--cwd`. Ask the worker to acknowledge its specific assignment via
+   `tc-hook send-message --parent` (section 5) as soon as it reads it, and to report back when done.
+   Give workers disjoint files or separate worktrees if they will make edits.
+3. Read each launch response. Check that `status` is `opened`, each `card` ID is distinct, and each
+   top-level `parent` matches the lead's `TC_CARD_ID`. Report those IDs and pass on any `warning`.
+   Call `receive-messages --wait 30 --json` from the lead and match each acknowledgement's `from`
+   ID and task to the launch. The launch response confirms the terminal started. The worker's
+   acknowledgement confirms it received the task. Report any missing acknowledgement as unconfirmed.
+4. If interactive launch is unavailable or unconfirmed, report the reason and the intended folder
+   and command. Check whether the named card already exists before retrying. If you cannot inspect
+   the board, ask the user to check. Apply the same check if a card opened with a missing or wrong
+   `parent`. Keep the user informed while you wait for acknowledgements or results.
 
-For interactive workers, include the reply command from section 5 in the task file and receive the
-replies from your card. Wait for each reply, `.result.md`, or log exit line, then give the user a short
-summary per worker. Workers editing the same files conflict: split by file or folder, or give each
-its own git worktree (`--cwd` into it).
+From Claude Code's Bash tool on Windows, with the automatic parent routing from section 1:
+
+```bash
+"$TC_HOOK" new-terminal --profile codex --title "API review" --cwd ../api --command "codex 'Acknowledge the API review with the TC_HOOK send-message --parent command, then review API error handling.'" --json
+"$TC_HOOK" new-terminal --profile codex --title "UI review" --cwd ../web --command "codex 'Acknowledge the UI review with the TC_HOOK send-message --parent command, then review form validation.'" --json
+"$TC_HOOK" receive-messages --wait 30 --json
+```
+
+For explicitly requested non-interactive workers, use the appropriate CLI mode (for example,
+`codex exec 'P'`), `--log`, and the finish hook from section 2 if the worker should exit. Give those
+workers self-contained tasks they can finish without user input.
 
 ## 5. Communicate with a running card
 

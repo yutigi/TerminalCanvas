@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { launch, until, hasOutputLine, psQuote, screenshot, root } = require('./harness.cjs');
+const { launch, until, hasOutputLine, ensureFocus, psQuote, screenshot, root } = require('./harness.cjs');
 const { input, startTerminal } = require('./support.cjs');
 const windows = { skip: process.platform !== 'win32', timeout: 180000 };
 const directory = (page, card) => page.evaluate(card => invoke('duplicate-directory', card), card);
@@ -72,6 +72,76 @@ test('a program in a terminal opens a started terminal beside it, joined by an a
     await input(h.page, parent.id, `& $env:TC_HOOK new-terminal --cwd ${psQuote('missing folder')}; Write-Output "REFUSED_EXIT=$LASTEXITCODE"\r`);
     await until(async () => hasOutputLine(await h.output(parent.id), 'REFUSED_EXIT=2'), 'A missing folder was not refused.');
     assert.equal(await h.page.evaluate(() => workspace.cards.length), 3);
+});
+
+test('two linked Codex cards receive their own tasks and accept terminal input', windows, async t => {
+    const cache = path.join(root, '.cache');
+    await fs.mkdir(cache, { recursive: true });
+    const project = await fs.mkdtemp(path.join(cache, 'tauri-codex-workers-'));
+    const tools = path.join(project, 'tools');
+    await fs.mkdir(tools);
+    const workers = [
+        { title: 'API reviewer', folder: 'api worker', task: 'Review API error handling' },
+        { title: 'UI reviewer', folder: 'ui worker', task: 'Review form validation' }
+    ];
+    await Promise.all(workers.map(worker => fs.mkdir(path.join(project, worker.folder))));
+    // The stand-in uses the actual terminal and mailbox, but never loads a user's CLI config.
+    await fs.writeFile(path.join(tools, 'codex.cmd'), '@echo off\r\n"%TC_E2E_NODE%" "%~dp0worker.cjs" %*\r\n');
+    await fs.writeFile(path.join(tools, 'worker.cjs'), `
+const { execFileSync } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const args = process.argv.slice(2);
+while (args[0] === '-c') args.splice(0, 2);
+if (args.length !== 1) throw new Error('Expected an interactive launch with one prompt');
+const message = execFileSync(process.env.TC_HOOK, ['send-message', '--parent', '--text', args[0], '--json'], { encoding: 'utf8' });
+if (JSON.parse(message).status !== 'delivered') throw new Error(message);
+console.log('READY ' + args[0]);
+createInterface({ input: process.stdin }).on('line', line => console.log('REPLY ' + line));
+`);
+    const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'Path';
+    const h = await launch({ clean: true, env: { [pathKey]: tools + path.delimiter + process.env[pathKey], TC_E2E_NODE: process.execPath } });
+    t.after(() => h.dispose());
+    await h.page.evaluate(async () => loadWorkspace((await invoke('new')).workspace));
+    const lead = await startTerminal(h.page, { title: 'Lead', cwd: project });
+    await until(async () => !(await directory(h.page, lead)).warning, 'The lead shell did not become idle.');
+
+    const ids = [];
+    for (const [index, { title, folder, task }] of workers.entries()) {
+        const report = path.join(project, `launch-${index}.json`);
+        const command = psQuote(`codex ${psQuote(task)}`);
+        await input(h.page, lead.id, `& $env:TC_HOOK new-terminal --profile codex --title ${psQuote(title)} --cwd ${psQuote(folder)} --command ${command} --json | Set-Content -LiteralPath ${psQuote(report)}\r`);
+        const answer = await until(async () => JSON.parse(await fs.readFile(report, 'utf8')), `No launch response for ${title}.`);
+        assert.equal(answer.status, 'opened', JSON.stringify(answer));
+        assert.equal(answer.parent, lead.id);
+        assert.ok(answer.card);
+        assert.equal(answer.log, undefined);
+        ids.push(answer.card);
+        await until(async () => hasOutputLine(await h.output(answer.card), `READY ${task}`), `Codex stand-in did not start for ${title}.`);
+    }
+    assert.equal(new Set(ids).size, workers.length);
+    const { cards, items } = await h.page.evaluate(() => workspace);
+    assert.deepEqual(cards.slice(1).map(({ id, title, cwd, profile }) => ({ id, title, cwd, profile })),
+        workers.map(({ title, folder }, index) => ({ id: ids[index], title, cwd: path.join(project, folder), profile: 'codex' })));
+    assert.deepEqual(items.filter(item => item.type === 'line').map(({ start, end, arrow, hook }) => ({ start, end, arrow, hook })),
+        ids.map(id => ({ start: { id: lead.id }, end: { id }, arrow: true, hook: undefined })));
+
+    const mailbox = path.join(project, 'mailbox.json');
+    await input(h.page, lead.id, `& $env:TC_HOOK receive-messages --wait 10 --json | Set-Content -LiteralPath ${psQuote(mailbox)}\r`);
+    const received = await until(async () => JSON.parse(await fs.readFile(mailbox, 'utf8')), 'The lead did not receive worker messages.');
+    assert.equal(received.status, 'received');
+    assert.deepEqual(received.messages.map(({ from, text }) => ({ from, text })),
+        workers.map(({ task }, index) => ({ from: ids[index], text: task })));
+
+    await ensureFocus(h.page);
+    for (const [index, id] of ids.entries()) {
+        await h.page.evaluate(id => setFocus(id), id);
+        await until(() => h.page.evaluate(id => sessions.get(id).element.contains(document.activeElement), id), 'The worker did not take keyboard focus.');
+        await h.page.keyboard.type(`followup-${index}`);
+        await h.page.keyboard.press('Enter');
+        await until(async () => hasOutputLine(await h.output(id), `REPLY followup-${index}`), 'The foreground worker did not accept keyboard input.');
+    }
+    await h.page.evaluate(() => { setFocus(null); fitCanvas(); });
+    await screenshot(h.page, 'interactive-codex-workers');
 });
 
 const target = process.env.CARGO_TARGET_DIR || path.join(root, 'target');
