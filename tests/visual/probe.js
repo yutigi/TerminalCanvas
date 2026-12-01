@@ -52,10 +52,11 @@ window.captureLayout = async function (scene) {
     document.activeElement?.blur();
     await document.fonts.ready;
     await new Promise(resolve => setTimeout(resolve, 100));
+    const boardIcon = '.board-heading > .board-icon';
     const selectors = [
         '.sidebar', '.brand', '.workspace-badge', '.section-label', '.nav-item',
         '#profile-list', '.profile-button', '.search', '#search', '#outline',
-        '.sidebar-bottom', '.plugin-card', '.local-label', '.topbar', '.board-heading',
+        '.sidebar-bottom', '.plugin-card', '.local-label', '.topbar', '.board-heading', boardIcon,
         '.breadcrumb', '#workspace-name', '.top-actions', '#save-state', '#save',
         '#add-terminal', '.canvas-bar', '.bar-actions button', '#viewport',
         '.empty-eyebrow', '.empty-state h1', '.empty-state > p', '#empty-add',
@@ -86,6 +87,8 @@ window.captureLayout = async function (scene) {
             elements[`${selector}[${index++}]`] = {
                 rect: rect(box), background: style.backgroundColor, color: style.color,
                 icons: Array.from(element.children).flatMap(child => {
+                    // The historical board icon and current toggle are measured as their own control.
+                    if (child.matches(boardIcon)) return [];
                     const svg = child.matches('svg') ? child : child.querySelector(':scope > svg');
                     return svg ? [rect(svg.getBoundingClientRect())] : [];
                 }),
@@ -93,6 +96,7 @@ window.captureLayout = async function (scene) {
         });
     }
     const count = selector => Object.keys(elements).filter(key => key.startsWith(selector + '[')).length;
+    if (elements[`${boardIcon}[0]`]?.icons.length !== 1) throw new Error('The board icon was not captured');
     if (count('.create-toolbar button') !== 8) throw new Error('The eight creation controls were not captured');
     if (['board', 'style'].includes(scene) && count('.style-toolbar .swatch') !== 8) {
         throw new Error('The eight visible style colors were not captured');

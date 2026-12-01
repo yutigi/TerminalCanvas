@@ -10,6 +10,7 @@
             "added": [".canvas-manager[0]", "#canvas-list[0]", "#canvas-add[0]", "#canvas-rename[0]", "#canvas-earlier[0]", "#canvas-later[0]", "#canvas-delete[0]", "#workspace-theme[0]", "#find-terminal[0]", ".canvas-toolbar button[8]", "#canvas-tabs[0]", "#canvas-tab-add[0]", "#canvas-tile[0]"],
             "resized": {
                 ".board-heading[0]": [0, 0, 75, 0],
+                ".board-heading > .board-icon[0]": [0, 0, 75, 0],
                 ".breadcrumb[0]": [75, 0, 0, 0],
                 "#workspace-name[0]": [75, 0, 0, 0],
                 ".section-label[1]": [0, 76, 0, 0],
