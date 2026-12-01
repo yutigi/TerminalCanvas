@@ -3,6 +3,7 @@
 const $ = selector => document.querySelector(selector);
 const paths = {
     canvas: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18M9 9v12"/>',
+    sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
     terminal: '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 4 3-4 3m7 0h5"/>',
     folder: '<path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>',
     copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>',
@@ -79,12 +80,14 @@ function saveSidebarPreferences() {
 function renderSidebar({ preserveCenter = true } = {}) {
     const width = viewport.clientWidth, height = viewport.clientHeight;
     const sidebar = $('#sidebar'), toggle = $('#sidebar-toggle');
-    const collapsed = sidebarPreferences.collapsed || (!!focused && !focusSidebarRevealed);
+    const collapsed = focused ? !focusSidebarRevealed : sidebarPreferences.collapsed;
+    const label = collapsed ? 'Show sidebar' : 'Hide sidebar';
     if (collapsed && sidebar.contains(document.activeElement)) toggle.focus();
     sidebar.hidden = collapsed;
     toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.setAttribute('aria-label', collapsed ? 'Show sidebar' : 'Hide sidebar');
-    toggle.title = `${collapsed ? 'Show' : 'Hide'} sidebar (Ctrl/Cmd+Shift+B)`;
+    toggle.setAttribute('aria-label', label);
+    toggle.title = `${label} (Ctrl/Cmd+Shift+B)`;
+    $('#sidebar-toggle-label').textContent = label;
     for (const [name, selector] of Object.entries(sidebarSections)) {
         const content = $(selector), disclosure = $(`#${name}-toggle`);
         const hidden = sidebarPreferences[name];
@@ -107,9 +110,12 @@ function renderSidebar({ preserveCenter = true } = {}) {
     renderDock();
 }
 function setSidebarCollapsed(collapsed) {
-    sidebarPreferences.collapsed = collapsed;
     if (focused) focusSidebarRevealed = !collapsed;
-    renderSidebar(); saveSidebarPreferences();
+    else {
+        sidebarPreferences.collapsed = collapsed;
+        saveSidebarPreferences();
+    }
+    renderSidebar();
 }
 $('#sidebar-toggle').onclick = () => setSidebarCollapsed(!$('#sidebar').hidden);
 for (const name of Object.keys(sidebarSections)) {
@@ -2811,7 +2817,10 @@ document.addEventListener('keydown', event => {
     if (event.altKey || event.target.closest('input,textarea,select,.xterm,[contenteditable="true"]')) return;
     if (event.key === '/') {
         event.preventDefault();
-        sidebarPreferences.outline = false;
+        if (sidebarPreferences.outline) {
+            sidebarPreferences.outline = false;
+            if (focused) saveSidebarPreferences();
+        }
         setSidebarCollapsed(false);
         $('#search').focus(); return;
     }

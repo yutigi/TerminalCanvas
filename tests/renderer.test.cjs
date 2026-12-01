@@ -3260,11 +3260,13 @@ test('sidebar toggling preserves the world center, refreshes minimap and dimensi
     assert.equal(elements.get('#sidebar').hidden, true);
     assert.equal(elements.get('#sidebar-toggle').attributes.get('aria-expanded'), 'false');
     assert.equal(elements.get('#sidebar-toggle').attributes.get('aria-label'), 'Show sidebar');
+    assert.equal(elements.get('#sidebar-toggle-label').textContent, 'Show sidebar');
     assert.deepEqual(center(), before);
     assert.ok(json(context, 'minimapLayout.viewport.w') > miniBefore);
     for (const callback of frames.splice(0)) callback();
     assert.equal(json(context, 'resizes.at(-1).cols'), 100);
     elements.get('#sidebar-toggle').click();
+    assert.equal(elements.get('#sidebar-toggle-label').textContent, 'Hide sidebar');
     for (const callback of frames.splice(0)) callback();
     assert.deepEqual(center(), before);
     assert.equal(json(context, 'resizes.at(-1).cols'), 80);
@@ -3348,8 +3350,18 @@ test('Focus hides the sidebar temporarily, restores manual state, and keeps its 
     assert.equal(elements.get('#sidebar').hidden, false, 'the toggle reveals the sidebar during Focus');
     vm.runInContext('setFocus(workspace.cards[1].id)', context);
     assert.equal(elements.get('#sidebar').hidden, false, 'switching focused terminals preserves the override');
-    vm.runInContext('setFocus(null); setFocus(workspace.cards[0].id)', context);
+    assert.equal(JSON.parse(storage.getItem('terminal-canvas.sidebar.v1')).collapsed, true);
+    vm.runInContext('setFocus(null)', context);
+    assert.equal(elements.get('#sidebar').hidden, true, 'leaving Focus restores the saved hidden preference');
+    vm.runInContext('setFocus(workspace.cards[0].id)', context);
     assert.equal(elements.get('#sidebar').hidden, true, 'a new Focus visit hides it again');
+    vm.runInContext('setFocus(null)', context);
+    elements.get('#sidebar-toggle').click();
+    vm.runInContext('setFocus(workspace.cards[0].id)', context);
+    elements.get('#sidebar-toggle').click();
+    elements.get('#sidebar-toggle').click();
+    vm.runInContext('setFocus(null)', context);
+    assert.equal(elements.get('#sidebar').hidden, false, 'leaving Focus restores the saved visible preference');
 });
 
 test('Ctrl/Cmd Shift B bypasses xterm and toggles once, while composing, Alt, and dialogs stay untouched', async () => {
