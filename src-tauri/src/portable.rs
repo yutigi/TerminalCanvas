@@ -334,6 +334,32 @@ mod tests {
         assert_eq!(running.layout.installed(), ["0.2.0", "0.3.0"]);
     }
 
+    /// Feeds a portable zip from `cargo xtask package` through the update path:
+    /// `TC_PORTABLE_ZIP=release/<zip> cargo test -p terminal-canvas --lib -- --ignored built_portable_zip`
+    #[test]
+    #[ignore = "needs a zip built by cargo xtask package"]
+    fn a_built_portable_zip_stages_as_an_update() {
+        let zip = std::env::var_os("TC_PORTABLE_ZIP").expect("set TC_PORTABLE_ZIP");
+        let bytes = fs::read(zip).unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        let folder = Folder::new();
+        let running = folder.install("0.0.1");
+        let _lock = running.stage(version, &bytes).unwrap();
+        let layout = &running.layout;
+        assert!(layout.complete(version));
+        assert_eq!(
+            fs::read(layout.launcher()).unwrap(),
+            b"launcher",
+            "the launcher is kept"
+        );
+        let mut entries: Vec<String> = fs::read_dir(layout.folder(version))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, [APP, HOOK]);
+    }
+
     #[test]
     fn a_copy_started_from_another_version_folder_leaves_the_state_alone() {
         let folder = Folder::new();

@@ -67,3 +67,7 @@ terminal-canvas/e2e`, copy `tc-launcher.exe` to `<folder>\Terminal Canvas.exe`, 
 `<folder>\versions\<version>\`, set `TC_E2E_ROOT=<folder>`, and start the launcher. A version on
 trial is confirmed once the window loads; `Terminal Canvas.exe --activate <version>` waits for
 `versions\.lock` before switching; a version whose app exits at once is rolled back.
+
+To check a portable ZIP from `cargo xtask package` against the app's update checks and
+extraction, run `TC_PORTABLE_ZIP=release/<zip> cargo test -p terminal-canvas --lib -- --ignored
+built_portable_zip`.
