@@ -8,11 +8,17 @@
 //! An installed copy (the Windows NSIS install, a macOS `.app` bundle, a Linux AppImage or Debian
 //! package) downloads and verifies the update in the background, then the UI offers to restart.
 //! Restarting goes through the normal close handshake, so the workspace is saved and every
-//! terminal is stopped first. Copies that cannot be replaced in place, such as the portable
-//! Windows zip, only link to the release page.
+//! terminal is stopped first.
+//!
+//! The portable Windows folder (see [`crate::portable`]) reads its own manifest entry, the signed
+//! portable zip. It extracts the verified app and hook into a new version folder beside the
+//! running one, and at exit asks the folder's launcher to switch to it. Copies that cannot be
+//! replaced in place, such as a read-only portable folder or the portable zip from before the
+//! launcher, only link to the release page.
 //!
 //! Development, test, and E2E builds never contact the network.
 
+use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,6 +31,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use tc_core::Platform as Os;
 
 use crate::host::Host;
+use crate::portable::Portable;
 
 /// Release pages; the updater endpoint itself is in `tauri.conf.json`.
 pub const RELEASES: &str = "https://github.com/yutigi/TerminalCanvas/releases";
@@ -41,22 +48,27 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub enum Package {
     /// The per-user NSIS install on Windows.
     WindowsInstaller,
+    /// The portable Windows folder, started from its launcher.
+    WindowsPortable,
     /// An `.app` bundle on macOS.
     MacBundle,
     /// A Linux AppImage.
     AppImage,
     /// The Linux Debian package. Installing asks for an administrator password.
     Debian,
-    /// The portable Windows zip, a binary run from `target/`, or a package format we don't ship.
+    /// The portable Windows zip from before the launcher, a binary run from `target/`, or a
+    /// package format we don't ship.
     Unpackaged,
 }
 
 impl Package {
     /// Identifies the running copy. `bundle` is the type the bundler recorded in the binary;
-    /// copies outside a bundle (like the portable zip) have none.
-    pub fn detect(os: Os, bundle: Option<BundleType>, exe: Option<&Path>, appimage: bool) -> Package {
+    /// copies outside a bundle (like the portable zip) have none. `portable` says whether the
+    /// binary sits in a portable folder's version folder, beside its launcher.
+    pub fn detect(os: Os, bundle: Option<BundleType>, exe: Option<&Path>, appimage: bool, portable: bool) -> Package {
         match (os, bundle) {
             (Os::Windows, Some(BundleType::Nsis)) => Package::WindowsInstaller,
+            (Os::Windows, None) if portable => Package::WindowsPortable,
             // macOS binaries are never patched, so only the location identifies a bundle.
             (Os::MacOs, _) if exe.is_some_and(|exe| in_app_bundle(exe) && !translocated(exe)) => Package::MacBundle,
             (Os::Linux, Some(BundleType::AppImage)) if appimage => Package::AppImage,
@@ -65,7 +77,7 @@ impl Package {
         }
     }
 
-    fn current(app: &AppHandle) -> Package {
+    fn current(app: &AppHandle, portable: Option<&Portable>) -> Package {
         #[cfg(target_os = "linux")]
         let appimage = app.env().appimage.is_some();
         #[cfg(not(target_os = "linux"))]
@@ -79,6 +91,7 @@ impl Package {
             tauri::utils::platform::bundle_type(),
             exe.as_deref(),
             appimage,
+            portable.is_some(),
         )
     }
 }
@@ -120,10 +133,10 @@ impl Mode {
         }
     }
 
-    fn current(app: &AppHandle) -> Mode {
+    fn current(package: Package) -> Mode {
         let release_build = !cfg!(debug_assertions) && !cfg!(feature = "e2e");
         let disabled = std::env::var_os(DISABLE_VARIABLE).is_some();
-        Mode::choose(release_build, disabled, Package::current(app))
+        Mode::choose(release_build, disabled, package)
     }
 }
 
@@ -139,12 +152,12 @@ pub struct Offer {
 }
 
 impl Offer {
-    fn new(version: &str, notes: Option<String>, mode: Mode) -> Offer {
+    fn new(version: &str, notes: Option<String>, installable: bool) -> Offer {
         Offer {
             version: version.to_owned(),
             notes: notes.filter(|notes| !notes.trim().is_empty()),
             url: release_page(version),
-            installable: mode == Mode::Install,
+            installable,
         }
     }
 }
@@ -171,14 +184,27 @@ pub fn event(current: &str, offer: Option<&Offer>) -> Value {
 /// A verified update package.
 type Downloaded = (Update, Arc<[u8]>);
 
+/// A version extracted into the portable folder, and the folder's lock, held until exit.
+struct Staged {
+    version: String,
+    _lock: File,
+}
+
 pub struct Updates {
     mode: Mode,
     current: String,
+    /// The portable folder this copy runs from.
+    portable: Option<Portable>,
     offer: Mutex<Option<Offer>>,
     /// The verified package, kept until it is installed.
     package: Mutex<Option<Downloaded>>,
-    /// Restart into the update when the app exits. On Windows the installer runs at exit.
+    /// The portable update, ready for the launcher.
+    staged: Mutex<Option<Staged>>,
+    /// Restart into the update when the app exits. On Windows the installer, or the portable
+    /// folder's launcher, runs at exit.
     armed: AtomicBool,
+    /// Whether this start was confirmed to the portable folder.
+    confirmed: AtomicBool,
 }
 
 fn text(error: impl std::fmt::Display) -> String {
@@ -187,12 +213,21 @@ fn text(error: impl std::fmt::Display) -> String {
 
 impl Updates {
     pub fn new(app: &AppHandle) -> Arc<Updates> {
+        let portable = if cfg!(windows) {
+            std::env::current_exe().ok().and_then(|exe| Portable::detect(&exe))
+        } else {
+            None
+        };
+        let package = Package::current(app, portable.as_ref());
         Arc::new(Updates {
-            mode: Mode::current(app),
+            mode: Mode::current(package),
             current: app.package_info().version.to_string(),
+            portable: portable.filter(|_| package == Package::WindowsPortable),
             offer: Mutex::new(None),
             package: Mutex::new(None),
+            staged: Mutex::new(None),
             armed: AtomicBool::new(false),
+            confirmed: AtomicBool::new(false),
         })
     }
 
@@ -209,6 +244,33 @@ impl Updates {
 
     fn armed(&self) -> bool {
         self.armed.load(Ordering::SeqCst)
+    }
+
+    fn staged(&self) -> Option<String> {
+        self.staged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|staged| staged.version.clone())
+    }
+
+    /// The window has loaded the workspace: a portable copy tells its launcher that this version
+    /// starts, so it is kept rather than rolled back. This happens even with update checks off.
+    pub fn started(&self) {
+        let Some(portable) = self.portable.clone() else {
+            return;
+        };
+        if self.confirmed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = portable.confirm_start() {
+                eprintln!(
+                    "Could not record a successful start in {}: {error}",
+                    portable.layout.root().display()
+                );
+            }
+        });
     }
 
     /// Checks in the background until an update is found, then tells the renderer.
@@ -236,18 +298,50 @@ impl Updates {
 
     /// Whether an update was found. An installable update is downloaded and verified first.
     async fn check(&self, app: &AppHandle) -> Result<bool, String> {
-        let updater = app.updater_builder().timeout(CHECK_TIMEOUT).build().map_err(text)?;
-        let Some(mut update) = updater.check().await.map_err(text)? else {
+        let mut builder = app.updater_builder().timeout(CHECK_TIMEOUT);
+        if self.portable.is_some() {
+            builder = builder.target(tc_core::portable::UPDATER_TARGET);
+        }
+        let Some(mut update) = builder.build().map_err(text)?.check().await.map_err(text)? else {
             return Ok(false);
         };
-        if self.mode == Mode::Install {
+        // A version that failed to start in this portable folder is only linked to.
+        let failed = self
+            .portable
+            .as_ref()
+            .is_some_and(|portable| portable.failed(&update.version));
+        let mut installable = self.mode == Mode::Install && !failed;
+        if installable {
             update.timeout = Some(DOWNLOAD_TIMEOUT);
             // `download` verifies the signature and the signed version before returning.
             let bytes = update.download(|_, _| {}, || {}).await.map_err(text)?;
-            *self.package.lock().unwrap_or_else(|e| e.into_inner()) = Some((update.clone(), Arc::from(bytes)));
+            match self.portable.clone() {
+                Some(portable) => {
+                    let version = update.version.clone();
+                    let staged = tauri::async_runtime::spawn_blocking(move || {
+                        portable
+                            .stage(&version, &bytes)
+                            .map(|lock| Staged { version, _lock: lock })
+                    })
+                    .await
+                    .map_err(text)?;
+                    match staged {
+                        Ok(staged) => *self.staged.lock().unwrap_or_else(|e| e.into_inner()) = Some(staged),
+                        Err(error) => {
+                            eprintln!(
+                                "Could not prepare the update in this folder; offering its release page: {error}"
+                            );
+                            installable = false;
+                        }
+                    }
+                }
+                None => {
+                    *self.package.lock().unwrap_or_else(|e| e.into_inner()) = Some((update.clone(), Arc::from(bytes)));
+                }
+            }
         }
         *self.offer.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(Offer::new(&update.version, update.body, self.mode));
+            Some(Offer::new(&update.version, update.body, installable));
         Ok(true)
     }
 
@@ -256,9 +350,21 @@ impl Updates {
     ///
     /// macOS and Linux replace the app on disk now, so a failure is reported while the app is
     /// still open. The running copy keeps working until the restart. Windows can't replace the
-    /// running executable, so its installer starts at exit.
+    /// running executable, so its installer, or the portable folder's launcher, starts at exit.
     pub async fn install(&self) -> Result<Value, String> {
         if self.armed() {
+            return Ok(json!({ "ok": true }));
+        }
+        if let Some(portable) = &self.portable {
+            let version = self.staged().ok_or("No downloaded update is ready to install.")?;
+            if !portable.ready(&version) {
+                return Err(format!(
+                    "Terminal Canvas {version} is no longer complete in {}. Download it from {}.",
+                    portable.layout.root().display(),
+                    release_page(&version)
+                ));
+            }
+            self.armed.store(true, Ordering::SeqCst);
             return Ok(json!({ "ok": true }));
         }
         let (update, bytes) = self.package().ok_or("No downloaded update is ready to install.")?;
@@ -285,7 +391,9 @@ pub fn exit(app: &AppHandle) {
 }
 
 /// `RunEvent::Exit`: on Windows, starts the installer of an accepted update. The installer
-/// replaces the app once this process ends, then starts it again.
+/// replaces the app once this process ends, then starts it again. A portable copy starts its
+/// launcher instead, which waits for this process to end, switches to the staged version, and
+/// starts it.
 pub fn apply_at_exit(app: &AppHandle) {
     if !cfg!(windows) {
         return;
@@ -294,6 +402,12 @@ pub fn apply_at_exit(app: &AppHandle) {
         return;
     };
     if !updates.armed() {
+        return;
+    }
+    if let (Some(portable), Some(version)) = (&updates.portable, updates.staged()) {
+        if let Err(error) = portable.hand_over(&version) {
+            eprintln!("Could not start the launcher to apply the update: {error}");
+        }
         return;
     }
     if let Some((update, bytes)) = updates.package() {
@@ -322,26 +436,66 @@ mod tests {
                 Some(BundleType::Nsis),
                 None,
                 false,
+                false,
                 Package::WindowsInstaller,
             ),
-            // The portable zip carries the binary from before the bundler patched it.
-            (Os::Windows, None, None, false, Package::Unpackaged),
-            (Os::Windows, Some(BundleType::Msi), None, false, Package::Unpackaged),
-            (Os::MacOs, None, Some(&bundle_exe), false, Package::MacBundle),
-            (Os::MacOs, None, Some(&target_exe), false, Package::Unpackaged),
-            (Os::MacOs, None, Some(&translocated_exe), false, Package::Unpackaged),
-            (Os::Linux, Some(BundleType::AppImage), None, true, Package::AppImage),
+            // The portable zip carries the binary from before the bundler patched it, in a
+            // version folder beside the launcher.
+            (Os::Windows, None, None, false, true, Package::WindowsPortable),
+            // The portable zip from before the launcher: the app and hook at the top.
+            (Os::Windows, None, None, false, false, Package::Unpackaged),
+            (
+                Os::Windows,
+                Some(BundleType::Msi),
+                None,
+                false,
+                false,
+                Package::Unpackaged,
+            ),
+            (Os::MacOs, None, Some(&bundle_exe), false, false, Package::MacBundle),
+            (Os::MacOs, None, Some(&target_exe), false, false, Package::Unpackaged),
+            (
+                Os::MacOs,
+                None,
+                Some(&translocated_exe),
+                false,
+                false,
+                Package::Unpackaged,
+            ),
+            (
+                Os::Linux,
+                Some(BundleType::AppImage),
+                None,
+                true,
+                false,
+                Package::AppImage,
+            ),
             // A binary extracted from an AppImage can't replace the AppImage.
-            (Os::Linux, Some(BundleType::AppImage), None, false, Package::Unpackaged),
-            (Os::Linux, Some(BundleType::Deb), None, false, Package::Debian),
-            (Os::Linux, Some(BundleType::Rpm), None, false, Package::Unpackaged),
-            (Os::Linux, None, None, false, Package::Unpackaged),
+            (
+                Os::Linux,
+                Some(BundleType::AppImage),
+                None,
+                false,
+                false,
+                Package::Unpackaged,
+            ),
+            (Os::Linux, Some(BundleType::Deb), None, false, false, Package::Debian),
+            (
+                Os::Linux,
+                Some(BundleType::Rpm),
+                None,
+                false,
+                false,
+                Package::Unpackaged,
+            ),
+            (Os::Linux, None, None, false, false, Package::Unpackaged),
+            (Os::Linux, None, None, false, true, Package::Unpackaged),
         ];
-        for (os, bundle, exe, appimage, expected) in cases {
+        for (os, bundle, exe, appimage, portable, expected) in cases {
             assert_eq!(
-                Package::detect(os, bundle.clone(), exe.map(PathBuf::as_path), appimage),
+                Package::detect(os, bundle.clone(), exe.map(PathBuf::as_path), appimage, portable),
                 expected,
-                "{os:?} {bundle:?} {exe:?}"
+                "{os:?} {bundle:?} {exe:?} {portable}"
             );
         }
     }
@@ -366,6 +520,8 @@ mod tests {
         assert_eq!(Mode::choose(true, true, Package::MacBundle), Mode::Off);
         assert_eq!(Mode::choose(true, false, Package::AppImage), Mode::Install);
         assert_eq!(Mode::choose(true, false, Package::Debian), Mode::Install);
+        assert_eq!(Mode::choose(true, false, Package::WindowsPortable), Mode::Install);
+        assert_eq!(Mode::choose(false, false, Package::WindowsPortable), Mode::Off);
         assert_eq!(Mode::choose(true, false, Package::Unpackaged), Mode::Notify);
     }
 
@@ -375,7 +531,7 @@ mod tests {
             event("0.1.0", None),
             json!({ "type": "update", "current": "0.1.0", "update": null })
         );
-        let offer = Offer::new("0.2.0", Some("  ".into()), Mode::Notify);
+        let offer = Offer::new("0.2.0", Some("  ".into()), false);
         assert_eq!(
             event("0.1.0", Some(&offer)),
             json!({
@@ -389,7 +545,7 @@ mod tests {
                 },
             })
         );
-        let offer = Offer::new("0.2.0", Some("Fixes".into()), Mode::Install);
+        let offer = Offer::new("0.2.0", Some("Fixes".into()), true);
         assert_eq!(event("0.1.0", Some(&offer))["update"]["installable"], true);
         assert_eq!(event("0.1.0", Some(&offer))["update"]["notes"], "Fixes");
     }
@@ -424,9 +580,11 @@ mod tests {
             serde_json::from_str(include_str!("../../xtask/tests/fixtures/latest.json")).unwrap();
         assert_eq!(release.version.to_string(), "9.9.9");
         assert!(release.pub_date.is_some());
-        // Bundled copies look up `<os>-<arch>-<bundle type>`; the others `<os>-<arch>`.
+        // Bundled copies look up `<os>-<arch>-<bundle type>`; the others `<os>-<arch>`. The
+        // portable folder names its own target.
         for target in [
             "windows-x86_64-nsis",
+            tc_core::portable::UPDATER_TARGET,
             "windows-x86_64",
             "darwin-aarch64-app",
             "darwin-x86_64-app",

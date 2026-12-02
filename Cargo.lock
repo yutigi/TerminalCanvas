@@ -4641,6 +4641,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tc-launcher"
+version = "0.2.0"
+dependencies = [
+ "tauri-winres",
+ "tc-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tc-pty"
 version = "0.2.0"
 dependencies = [
@@ -4715,6 +4724,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -5977,6 +5987,8 @@ dependencies = [
  "resvg",
  "serde_json",
  "sha2 0.11.1",
+ "tc-core",
+ "zip",
 ]
 
 [[package]]
@@ -6184,6 +6196,7 @@ checksum = "e3476fd497ac8af5b1ec7b51acab7bef380f7e8dd8e0487595bafd839417a302"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
  "indexmap 2.14.2",
  "libc",

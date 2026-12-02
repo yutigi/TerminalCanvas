@@ -9,6 +9,8 @@ passed; keep unverified Windows and manual results explicit.
 - `crates/tc-core/`: pure validation, recovery, session/OSC parsing, assets, and directories.
 - `crates/tc-pty/`: PTYs, shell integration, process cleanup, backpressure, and cwd polling.
 - `crates/tc-hook/`: standalone native hook shipped next to the desktop executable.
+- `crates/tc-launcher/`: the portable Windows folder's `Terminal Canvas.exe`; it starts
+  `versions/<version>/` and applies staged updates (layout and sequence in `tc_core::portable`).
 - `src-tauri/`: commands, platform services, protocol, window/lifecycle, and one host actor.
 - `xtask/`: syntax/check/icon/Windows packaging tasks.
 - `skills/terminal-canvas/`: agent-neutral skill for linked terminals and agent handover via

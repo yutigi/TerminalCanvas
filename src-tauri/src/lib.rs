@@ -9,6 +9,7 @@ pub mod host;
 pub mod launches;
 pub mod platform;
 pub mod pointers;
+pub mod portable;
 pub mod protocol;
 pub mod remote;
 mod remote_mirror;
@@ -128,7 +129,10 @@ async fn initialize(
         let _ = events.send(event);
     }));
     host.emit(updates.event());
-    host.command("initialize", None).await
+    let restored = host.command("initialize", None).await?;
+    // The window is up and the workspace loaded: a portable update has started successfully.
+    updates.started();
+    Ok(restored)
 }
 
 /// The user agreed to restart into the downloaded update; the renderer closes the app next.

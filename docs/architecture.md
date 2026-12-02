@@ -165,6 +165,11 @@ UI unit tests read JSON defaults. Windows E2E uses Playwright over child-only CD
 controlled tools, focus/event-dispatch waits, clipboard preservation, and process-tree checks.
 The `e2e` feature cannot compile in release builds. Packaging produces Windows NSIS/portable
 artifacts with the app and hook together; CI artifacts do not imply clean-machine validation.
+The portable ZIP puts a small launcher (`tc-launcher`) at the top and the app and hook in
+`versions/<version>/`. A portable update extracts the signed ZIP's app and hook into a new version
+folder under the folder lock; at exit, the launcher waits for the lock, switches
+`versions/active.json`, and starts the new version on trial, returning to the previous one if it
+closes before confirming its start (`tc_core::portable`, `src-tauri/src/portable.rs`).
 
 This is the Rust architecture after the cutover. The migration plan tracks the remaining Windows,
 manual, baseline, packaging, and compatibility gates. WebCanvas integration, other-platform
