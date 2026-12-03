@@ -135,6 +135,14 @@ async fn initialize(
     Ok(restored)
 }
 
+/// The user asked to check for updates now. Returns at once; progress and the result follow as
+/// `update` events.
+#[tauri::command]
+async fn update_check(webview: Webview, updates: State<'_, Arc<Updates>>) -> Result<Value, String> {
+    authorized(&webview)?;
+    Ok(updates.check_now())
+}
+
 /// The user agreed to restart into the downloaded update; the renderer closes the app next.
 #[tauri::command]
 async fn update_install(webview: Webview, updates: State<'_, Arc<Updates>>) -> Result<Value, String> {
@@ -488,6 +496,7 @@ pub fn run() {
             input,
             resize,
             ack,
+            update_check,
             update_install,
             remote_start,
             remote_certificate,
@@ -577,10 +586,10 @@ pub fn run() {
                 }),
             ));
             app.manage(ssh::Ssh::default());
-            let updates = Updates::new(app.handle());
+            let updates = Updates::new(app.handle(), Arc::clone(&host));
             app.manage(Arc::clone(&updates));
             create_window(app, &host)?;
-            updates.start(app.handle().clone(), host);
+            updates.start();
             Ok(())
         })
         .build(tauri::generate_context!());

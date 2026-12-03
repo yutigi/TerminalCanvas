@@ -2989,6 +2989,7 @@ test('the host version replaces the static label, and no update keeps the button
     event({ type: 'update', current: '0.3.1', update: null });
     assert.equal(elements.get('#app-version').textContent, 'v0.3.1');
     assert.equal(elements.get('#update').hidden, true);
+    assert.equal(elements.get('#update-check').hidden, true, 'a host without update status offers no check');
     assert.deepEqual(calls.map(c => c.action), ['initialize']);
 });
 
@@ -3035,6 +3036,91 @@ test('a failed install is reported and the app stays open', async () => {
     assert.deepEqual(calls.map(c => c.action), ['initialize', 'update-install']);
     assert.equal(elements.get('#toast').textContent, 'Could not install the update: read-only volume');
     assert.equal(elements.get('#update').disabled, false);
+});
+
+const updateStatus = (state, extra = {}) => ({ type: 'update', current: '0.1.0', status: { state, ...extra }, update: null });
+
+test('checking for updates from Settings shows that it is checking, then that the app is up to date', async () => {
+    const respond = action => action === 'update-check' ? updateStatus('checking') : undefined;
+    const { elements, event, calls } = await boot(createWorkspace(), { respond });
+    event(updateStatus('idle'));
+    const check = elements.get('#update-check');
+    assert.equal(check.hidden, false);
+    assert.equal(check.disabled, false);
+    assert.equal(elements.get('#update-check-state').textContent, 'Terminal Canvas 0.1.0');
+    check.onclick();
+    event(updateStatus('checking'));
+    await settle();
+    assert.deepEqual(calls.map(c => c.action), ['initialize', 'update-check']);
+    const button = elements.get('#update');
+    assert.equal(button.hidden, false);
+    assert.equal(button.disabled, true);
+    assert.equal(button.getAttribute('aria-busy'), 'true');
+    assert.match(button.innerHTML, /Checking for updates…/);
+    assert.equal(check.disabled, true, 'one check at a time');
+    assert.equal(elements.get('#toast').hidden, true, 'the busy answer is not a result');
+    event(updateStatus('up-to-date'));
+    assert.equal(elements.get('#toast').textContent, 'Terminal Canvas 0.1.0 is up to date.');
+    assert.equal(elements.get('#toast').hidden, false);
+    assert.equal(elements.get('#update-check-state').textContent, 'Terminal Canvas 0.1.0 is up to date.');
+    assert.equal(button.hidden, true);
+    assert.equal(check.disabled, false);
+});
+
+test('a failed check the user asked for is reported; a failed background check only updates Settings', async () => {
+    const respond = action => action === 'update-check' ? updateStatus('checking') : undefined;
+    const { elements, event } = await boot(createWorkspace(), { respond });
+    event(updateStatus('checking'));
+    event(updateStatus('failed', { message: 'Could not check for updates: offline' }));
+    assert.equal(elements.get('#toast').hidden, true, 'background checks stay quiet');
+    assert.equal(elements.get('#update-check-state').textContent, 'Could not check for updates: offline');
+    assert.equal(elements.get('#update').hidden, true);
+    elements.get('#update-check').onclick();
+    await settle();
+    event(updateStatus('checking'));
+    event(updateStatus('failed', { message: 'Could not check for updates: rate limited' }));
+    assert.equal(elements.get('#toast').textContent, 'Could not check for updates: rate limited');
+    assert.equal(elements.get('#toast').hidden, false);
+});
+
+test('the update button shows download progress, verification, and preparation, then offers the restart', async () => {
+    const respond = action => action === 'update-check' ? updateStatus('checking') : undefined;
+    const { elements, event } = await boot(createWorkspace(), { respond });
+    const button = elements.get('#update');
+    elements.get('#update-check').onclick();
+    await settle();
+    event(updateStatus('downloading', { version: '0.2.0', downloaded: 0, total: null, percent: null }));
+    assert.match(button.innerHTML, /Downloading 0\.2\.0…/);
+    event(updateStatus('downloading', { version: '0.2.0', downloaded: 1572864, total: null, percent: null }));
+    assert.match(button.innerHTML, /Downloading 0\.2\.0 · 1\.5 MB/, 'bytes so far when the size is unknown');
+    event(updateStatus('downloading', { version: '0.2.0', downloaded: 42, total: 100, percent: 42 }));
+    assert.match(button.innerHTML, /Downloading 0\.2\.0 · 42%/);
+    assert.equal(elements.get('#update-check-state').textContent, 'Downloading 0.2.0 · 42%');
+    event(updateStatus('verifying', { version: '0.2.0' }));
+    assert.match(button.innerHTML, /Verifying 0\.2\.0…/);
+    event(updateStatus('preparing', { version: '0.2.0' }));
+    assert.match(button.innerHTML, /Preparing 0\.2\.0…/);
+    assert.equal(button.disabled, true);
+    assert.equal(elements.get('#toast').hidden, true);
+    event({ ...offer(), status: { state: 'found' } });
+    assert.match(button.innerHTML, /Restart to update/);
+    assert.equal(button.disabled, false);
+    assert.equal(button.getAttribute('aria-busy'), 'false');
+    assert.equal(elements.get('#toast').textContent, 'Terminal Canvas 0.2.0 is ready. Restart to update.');
+    assert.equal(elements.get('#update-check-state').textContent, 'Terminal Canvas 0.2.0 is ready. Restart to update.');
+});
+
+test('an immediate answer is shown at once, and a build without update checks says why', async () => {
+    const reason = "Development and test builds don't check for updates.";
+    const off = updateStatus('off', { message: reason });
+    const respond = action => action === 'update-check' ? off : undefined;
+    const { elements, event } = await boot(createWorkspace(), { respond });
+    event(off);
+    assert.equal(elements.get('#update-check').disabled, true);
+    assert.equal(elements.get('#update-check-state').textContent, reason);
+    elements.get('#update-check').onclick();
+    await settle();
+    assert.equal(elements.get('#toast').textContent, reason);
 });
 
 test('a copy that cannot update itself links to the release instead of closing', async () => {

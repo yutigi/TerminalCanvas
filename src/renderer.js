@@ -32,6 +32,7 @@ const paths = {
     frame: '<path d="M7 3v18M17 3v18M3 7h18M3 17h18"/>',
     image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
     package: '<path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="M3 8v8l9 5 9-5V8m-9 5v8"/>',
+    refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
     redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
     trash: '<path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
@@ -2857,19 +2858,60 @@ document.addEventListener('keydown', event => {
     const shortcut = { v: 'select', h: 'hand', t: 'text', n: 'note', r: 'rect', o: 'ellipse', l: 'line', a: 'arrow' }[event.key.toLowerCase()];
     if (shortcut && !event.shiftKey) { event.preventDefault(); setTool(shortcut); }
 });
-// The Rust host reports its version and any update it found in the GitHub releases; Electron sends none.
+// The Rust host reports its version, where its update check is, and any update it found in the
+// GitHub releases. Electron and browser clients get no update events, so the Settings item stays hidden.
 let offeredUpdate = null;
+// Set while a check the user asked for runs, so its result is shown once it arrives.
+let updateCheckWatched = false;
+const UPDATE_BUSY = new Set(['checking', 'downloading', 'verifying', 'preparing']);
+function updateProgress(status) {
+    const version = status.version ? ` ${status.version}` : '';
+    if (status.state === 'checking') return 'Checking for updates…';
+    if (status.state === 'verifying') return `Verifying${version}…`;
+    if (status.state === 'preparing') return `Preparing${version}…`;
+    if (status.percent != null) return `Downloading${version} · ${status.percent}%`;
+    return status.downloaded ? `Downloading${version} · ${(status.downloaded / 1048576).toFixed(1)} MB` : `Downloading${version}…`;
+}
+function updateResult({ current, status = {}, update }) {
+    if (update) return update.installable ? `Terminal Canvas ${update.version} is ready. Restart to update.` : `Terminal Canvas ${update.version} is available. Open its release page to download it.`;
+    if (UPDATE_BUSY.has(status.state)) return updateProgress(status);
+    if (status.state === 'up-to-date') return `Terminal Canvas ${current} is up to date.`;
+    if (status.message) return status.message;
+    return `Terminal Canvas ${current}`;
+}
 function showUpdate(event) {
     if (event.current) $('#app-version').textContent = `v${event.current}`;
     offeredUpdate = event.update || null;
+    const status = event.status;
+    const busy = UPDATE_BUSY.has(status?.state);
+    const check = $('#update-check');
+    check.hidden = !status;
+    check.disabled = busy || status?.state === 'off';
+    $('#update-check-state').textContent = status ? updateResult(event) : '';
+    if (updateCheckWatched && !busy) { updateCheckWatched = false; toast(updateResult(event)); }
     const button = $('#update');
-    button.hidden = !offeredUpdate;
+    button.hidden = !offeredUpdate && !busy;
+    button.setAttribute('aria-busy', String(busy && !offeredUpdate));
+    if (busy && !offeredUpdate) {
+        button.disabled = true;
+        button.innerHTML = `${icon('refresh')}${updateProgress(status)}`;
+        button.title = 'Terminal Canvas is getting the update ready. You can keep working.';
+    }
     if (!offeredUpdate) return;
     const { version, notes, installable } = offeredUpdate;
     button.disabled = false;
     button.innerHTML = `${icon(installable ? 'package' : 'arrow-up-right')}${installable ? 'Restart to update' : 'Update available'}`;
     button.title = (installable ? `Terminal Canvas ${version} is ready. Restart to install it.` : `Terminal Canvas ${version} is available. Open its release page to download it.`) + (notes ? `\n\n${notes.slice(0, 500)}` : '');
 }
+// The host answers at once and reports progress and the result as events. An answer that is
+// already final (checks off, or an update already found) is shown straight away.
+async function checkForUpdates() {
+    updateCheckWatched = true;
+    let event;
+    try { event = await invoke('update-check'); } catch (error) { updateCheckWatched = false; throw error; }
+    if (event?.type === 'update' && !UPDATE_BUSY.has(event.status?.state)) showUpdate(event);
+}
+$('#update-check').onclick = () => { setSettingsMenu(false); run(checkForUpdates); };
 $('#update').onclick = () => run(async () => {
     const update = offeredUpdate;
     if (!update || !ready) return;

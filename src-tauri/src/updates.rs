@@ -1,9 +1,12 @@
 //! Automatic updates from the project's GitHub releases.
 //!
 //! A release build reads `latest.json` from the latest published GitHub release shortly after
-//! startup, and again every few hours until it finds an update. The publish workflow signs every
-//! package, and the updater accepts only packages signed by the key in `tauri.conf.json` for the
-//! version the manifest names.
+//! startup, and again every few hours until it finds an update. The user can also check at once
+//! from the Settings menu. Each `update` event carries the check's [`Status`], so the UI shows
+//! checking, download progress, verification, and preparation as they happen, and the result.
+//!
+//! The publish workflow signs every package, and the updater accepts only packages signed by the
+//! key in `tauri.conf.json` for the version the manifest names.
 //!
 //! An installed copy (the Windows NSIS install, a macOS `.app` bundle, a Linux AppImage or Debian
 //! package) downloads and verifies the update in the background, then the UI offers to restart.
@@ -132,11 +135,95 @@ impl Mode {
             Mode::Install
         }
     }
+}
 
-    fn current(package: Package) -> Mode {
-        let release_build = !cfg!(debug_assertions) && !cfg!(feature = "e2e");
-        let disabled = std::env::var_os(DISABLE_VARIABLE).is_some();
-        Mode::choose(release_build, disabled, package)
+/// Why a copy with [`Mode::Off`] never checks, as the UI shows it.
+pub fn off_reason(release_build: bool) -> &'static str {
+    if release_build {
+        "Update checks are turned off by TERMINAL_CANVAS_DISABLE_UPDATES."
+    } else {
+        "Development and test builds don't check for updates."
+    }
+}
+
+/// Where the update check is, for the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    /// This copy never checks, for the given reason.
+    Off(&'static str),
+    /// No check has finished yet.
+    Idle,
+    Checking,
+    /// The last check found no newer release.
+    UpToDate,
+    /// `total` is the size the server reported, if any.
+    Downloading {
+        version: String,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    /// Checking the package's signature.
+    Verifying {
+        version: String,
+    },
+    /// Extracting the update into the portable folder.
+    Preparing {
+        version: String,
+    },
+    /// An update is on offer: see [`Offer`].
+    Found,
+    /// The last check or download failed; the message says why.
+    Failed(String),
+}
+
+impl Status {
+    pub fn json(&self) -> Value {
+        match self {
+            Status::Off(reason) => json!({ "state": "off", "message": reason }),
+            Status::Idle => json!({ "state": "idle" }),
+            Status::Checking => json!({ "state": "checking" }),
+            Status::UpToDate => json!({ "state": "up-to-date" }),
+            Status::Downloading {
+                version,
+                downloaded,
+                total,
+            } => json!({
+                "state": "downloading",
+                "version": version,
+                "downloaded": downloaded,
+                "total": total,
+                "percent": percent(*downloaded, *total),
+            }),
+            Status::Verifying { version } => json!({ "state": "verifying", "version": version }),
+            Status::Preparing { version } => json!({ "state": "preparing", "version": version }),
+            Status::Found => json!({ "state": "found" }),
+            Status::Failed(message) => json!({ "state": "failed", "message": message }),
+        }
+    }
+}
+
+/// The whole percent downloaded, when the size is known.
+pub fn percent(downloaded: u64, total: Option<u64>) -> Option<u64> {
+    total
+        .filter(|total| *total > 0)
+        .map(|total| downloaded.min(total) * 100 / total)
+}
+
+/// Counts downloaded bytes and says which chunks are worth an event: each new whole percent, or
+/// each MiB when the server doesn't report the size.
+#[derive(Debug, Default)]
+struct Progress {
+    downloaded: u64,
+    reported: Option<u64>,
+}
+
+impl Progress {
+    fn add(&mut self, chunk: usize, total: Option<u64>) -> bool {
+        self.downloaded += chunk as u64;
+        let mark = percent(self.downloaded, total).unwrap_or(self.downloaded >> 20);
+        let report = self.reported != Some(mark);
+        self.reported = Some(mark);
+        report
     }
 }
 
@@ -167,11 +254,13 @@ pub fn release_page(version: &str) -> String {
     format!("{RELEASES}/tag/v{version}")
 }
 
-/// The renderer's `update` event: the running version and the update on offer, if any.
-pub fn event(current: &str, offer: Option<&Offer>) -> Value {
+/// The renderer's `update` event: the running version, where the check is, and the update on
+/// offer, if any.
+pub fn event(current: &str, status: &Status, offer: Option<&Offer>) -> Value {
     json!({
         "type": "update",
         "current": current,
+        "status": status.json(),
         "update": offer.map(|offer| json!({
             "version": offer.version,
             "notes": offer.notes,
@@ -191,8 +280,13 @@ struct Staged {
 }
 
 pub struct Updates {
+    app: AppHandle,
+    host: Arc<Host>,
     mode: Mode,
     current: String,
+    status: Mutex<Status>,
+    /// A check, with its download, is running.
+    busy: AtomicBool,
     /// The portable folder this copy runs from.
     portable: Option<Portable>,
     offer: Mutex<Option<Offer>>,
@@ -212,16 +306,27 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 impl Updates {
-    pub fn new(app: &AppHandle) -> Arc<Updates> {
+    pub fn new(app: &AppHandle, host: Arc<Host>) -> Arc<Updates> {
         let portable = if cfg!(windows) {
             std::env::current_exe().ok().and_then(|exe| Portable::detect(&exe))
         } else {
             None
         };
         let package = Package::current(app, portable.as_ref());
+        let release_build = !cfg!(debug_assertions) && !cfg!(feature = "e2e");
+        let disabled = std::env::var_os(DISABLE_VARIABLE).is_some();
+        let mode = Mode::choose(release_build, disabled, package);
+        let status = match mode {
+            Mode::Off => Status::Off(off_reason(release_build)),
+            _ => Status::Idle,
+        };
         Arc::new(Updates {
-            mode: Mode::current(package),
+            app: app.clone(),
+            host,
+            mode,
             current: app.package_info().version.to_string(),
+            status: Mutex::new(status),
+            busy: AtomicBool::new(false),
             portable: portable.filter(|_| package == Package::WindowsPortable),
             offer: Mutex::new(None),
             package: Mutex::new(None),
@@ -232,10 +337,22 @@ impl Updates {
     }
 
     pub fn event(&self) -> Value {
+        let status = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         event(
             &self.current,
+            &status,
             self.offer.lock().unwrap_or_else(|e| e.into_inner()).as_ref(),
         )
+    }
+
+    /// Records where the check is and tells the renderer.
+    fn set(&self, status: Status) {
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status;
+        self.host.emit(self.event());
+    }
+
+    fn offered(&self) -> bool {
+        self.offer.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     fn package(&self) -> Option<Downloaded> {
@@ -273,36 +390,65 @@ impl Updates {
         });
     }
 
-    /// Checks in the background until an update is found, then tells the renderer.
-    pub fn start(self: &Arc<Self>, app: AppHandle, host: Arc<Host>) {
+    /// Checks in the background until an update is found.
+    pub fn start(self: &Arc<Self>) {
         if self.mode == Mode::Off {
             return;
         }
         let updates = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(FIRST_CHECK).await;
-            loop {
-                match updates.check(&app).await {
-                    Ok(true) => {
-                        host.emit(updates.event());
-                        break;
-                    }
-                    Ok(false) => {}
-                    // Offline, rate-limited, or no release with a manifest yet: try again later.
-                    Err(error) => eprintln!("Could not check for updates: {error}"),
-                }
+            // Offline, rate-limited, or no release with a manifest yet: try again later.
+            while !updates.offered() {
+                updates.spawn_check();
                 tokio::time::sleep(CHECK_INTERVAL).await;
             }
         });
     }
 
+    /// The renderer's `update-check`: the user asked to check now. Returns the event at once;
+    /// progress and the result follow as `update` events. A check already running, or an update
+    /// already on offer, is reported rather than started again.
+    pub fn check_now(self: &Arc<Self>) -> Value {
+        if self.mode != Mode::Off {
+            self.spawn_check();
+        }
+        self.event()
+    }
+
+    /// Starts a check unless one is running or an update is already on offer.
+    fn spawn_check(self: &Arc<Self>) {
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if self.offered() {
+            self.busy.store(false, Ordering::SeqCst);
+            return;
+        }
+        self.set(Status::Checking);
+        let updates = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let status = match updates.check().await {
+                Ok(true) => Status::Found,
+                Ok(false) => Status::UpToDate,
+                Err(error) => {
+                    eprintln!("{error}");
+                    Status::Failed(error)
+                }
+            };
+            updates.set(status);
+            updates.busy.store(false, Ordering::SeqCst);
+        });
+    }
+
     /// Whether an update was found. An installable update is downloaded and verified first.
-    async fn check(&self, app: &AppHandle) -> Result<bool, String> {
-        let mut builder = app.updater_builder().timeout(CHECK_TIMEOUT);
+    async fn check(&self) -> Result<bool, String> {
+        let checking = |error: tauri_plugin_updater::Error| format!("Could not check for updates: {error}");
+        let mut builder = self.app.updater_builder().timeout(CHECK_TIMEOUT);
         if self.portable.is_some() {
             builder = builder.target(tc_core::portable::UPDATER_TARGET);
         }
-        let Some(mut update) = builder.build().map_err(text)?.check().await.map_err(text)? else {
+        let Some(mut update) = builder.build().map_err(checking)?.check().await.map_err(checking)? else {
             return Ok(false);
         };
         // A version that failed to start in this portable folder is only linked to.
@@ -313,11 +459,38 @@ impl Updates {
         let mut installable = self.mode == Mode::Install && !failed;
         if installable {
             update.timeout = Some(DOWNLOAD_TIMEOUT);
+            let version = update.version.clone();
+            self.set(Status::Downloading {
+                version: version.clone(),
+                downloaded: 0,
+                total: None,
+            });
+            let mut progress = Progress::default();
             // `download` verifies the signature and the signed version before returning.
-            let bytes = update.download(|_, _| {}, || {}).await.map_err(text)?;
+            let bytes = update
+                .download(
+                    |chunk, total| {
+                        if progress.add(chunk, total) {
+                            self.set(Status::Downloading {
+                                version: version.clone(),
+                                downloaded: progress.downloaded,
+                                total,
+                            });
+                        }
+                    },
+                    || {
+                        self.set(Status::Verifying {
+                            version: version.clone(),
+                        })
+                    },
+                )
+                .await
+                .map_err(|error| format!("Could not download Terminal Canvas {version}: {error}"))?;
             match self.portable.clone() {
                 Some(portable) => {
-                    let version = update.version.clone();
+                    self.set(Status::Preparing {
+                        version: version.clone(),
+                    });
                     let staged = tauri::async_runtime::spawn_blocking(move || {
                         portable
                             .stage(&version, &bytes)
@@ -528,15 +701,16 @@ mod tests {
     #[test]
     fn the_event_names_the_running_version_and_the_offer() {
         assert_eq!(
-            event("0.1.0", None),
-            json!({ "type": "update", "current": "0.1.0", "update": null })
+            event("0.1.0", &Status::Idle, None),
+            json!({ "type": "update", "current": "0.1.0", "status": { "state": "idle" }, "update": null })
         );
         let offer = Offer::new("0.2.0", Some("  ".into()), false);
         assert_eq!(
-            event("0.1.0", Some(&offer)),
+            event("0.1.0", &Status::Found, Some(&offer)),
             json!({
                 "type": "update",
                 "current": "0.1.0",
+                "status": { "state": "found" },
                 "update": {
                     "version": "0.2.0",
                     "notes": null,
@@ -546,8 +720,69 @@ mod tests {
             })
         );
         let offer = Offer::new("0.2.0", Some("Fixes".into()), true);
-        assert_eq!(event("0.1.0", Some(&offer))["update"]["installable"], true);
-        assert_eq!(event("0.1.0", Some(&offer))["update"]["notes"], "Fixes");
+        let found = event("0.1.0", &Status::Found, Some(&offer));
+        assert_eq!(found["update"]["installable"], true);
+        assert_eq!(found["update"]["notes"], "Fixes");
+    }
+
+    #[test]
+    fn the_status_reports_each_step_and_the_download_percentage() {
+        let downloading = |downloaded, total| Status::Downloading {
+            version: "0.2.0".into(),
+            downloaded,
+            total,
+        };
+        assert_eq!(
+            downloading(512, Some(2048)).json(),
+            json!({ "state": "downloading", "version": "0.2.0", "downloaded": 512, "total": 2048, "percent": 25 })
+        );
+        // Without a reported size there is no percentage, only the bytes so far.
+        assert_eq!(downloading(512, None).json()["percent"], Value::Null);
+        assert_eq!(downloading(512, Some(0)).json()["percent"], Value::Null);
+        assert_eq!(downloading(4096, Some(2048)).json()["percent"], 100);
+        assert_eq!(
+            Status::Verifying {
+                version: "0.2.0".into()
+            }
+            .json(),
+            json!({ "state": "verifying", "version": "0.2.0" })
+        );
+        assert_eq!(
+            Status::Preparing {
+                version: "0.2.0".into()
+            }
+            .json(),
+            json!({ "state": "preparing", "version": "0.2.0" })
+        );
+        assert_eq!(Status::UpToDate.json(), json!({ "state": "up-to-date" }));
+        assert_eq!(Status::Checking.json(), json!({ "state": "checking" }));
+        assert_eq!(
+            Status::Failed("Could not check for updates: offline".into()).json(),
+            json!({ "state": "failed", "message": "Could not check for updates: offline" })
+        );
+        assert_eq!(
+            Status::Off(off_reason(false)).json(),
+            json!({ "state": "off", "message": "Development and test builds don't check for updates." })
+        );
+        assert!(off_reason(true).contains(DISABLE_VARIABLE));
+    }
+
+    #[test]
+    fn download_progress_is_reported_once_per_percent_or_mebibyte() {
+        let mut progress = Progress::default();
+        let total = Some(1000);
+        assert!(progress.add(5, total), "the first chunk is reported");
+        assert!(!progress.add(4, total), "still 0%");
+        assert!(progress.add(1, total), "1%");
+        assert!(!progress.add(9, total));
+        assert!(progress.add(981, total), "100%");
+        assert_eq!(progress.downloaded, 1000);
+
+        let mut progress = Progress::default();
+        assert!(progress.add(1000, None));
+        assert!(!progress.add((1 << 20) - 1001, None), "under one MiB");
+        assert!(progress.add(1, None), "one MiB");
+        assert!(!progress.add(1000, None));
     }
 
     #[test]

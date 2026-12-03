@@ -19,6 +19,18 @@ with an image, a note, and two plain shells, and leave one shell running.
 4. `B` starts on its own. Check the sidebar version, the layout, the image, and the settings.
 5. Start a shell, run `tc-hook new-terminal` (see `docs/agent-launch.md`), and check that a linked
    terminal opens.
+6. In `B`, choose **Check for updates** in the Settings menu. The top bar briefly shows
+   **Checking for updates…**, then a message says `B` is up to date. Disconnect from the network
+   and check again: the message says the check failed and why, and the Settings item keeps it.
+
+## Manual check and progress
+
+1. With `B` published, start a fresh install of `A` and, before the automatic check at 20 seconds,
+   choose **Check for updates** in the Settings menu.
+2. The top bar shows
+   **Checking for updates…**, then **Downloading B · N%** counting up, **Verifying B…**, and for
+   the portable folder **Preparing B…**, then **Restart to update**, with a message that `B` is
+   ready. The Settings item shows the same step while it runs and cannot start a second check.
 
 ## Relocated portable folder
 
