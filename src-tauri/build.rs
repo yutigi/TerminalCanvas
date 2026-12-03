@@ -43,6 +43,7 @@ const COMMANDS: &[&str] = &[
     "input",
     "resize",
     "ack",
+    "update_check",
     "update_install",
     "remote_start",
     "remote_certificate",

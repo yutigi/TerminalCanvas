@@ -9,6 +9,7 @@ pub mod host;
 pub mod launches;
 pub mod platform;
 pub mod pointers;
+pub mod portable;
 pub mod protocol;
 pub mod remote;
 mod remote_mirror;
@@ -128,7 +129,18 @@ async fn initialize(
         let _ = events.send(event);
     }));
     host.emit(updates.event());
-    host.command("initialize", None).await
+    let restored = host.command("initialize", None).await?;
+    // The window is up and the workspace loaded: a portable update has started successfully.
+    updates.started();
+    Ok(restored)
+}
+
+/// The user asked to check for updates now. Returns at once; progress and the result follow as
+/// `update` events.
+#[tauri::command]
+async fn update_check(webview: Webview, updates: State<'_, Arc<Updates>>) -> Result<Value, String> {
+    authorized(&webview)?;
+    Ok(updates.check_now())
 }
 
 /// The user agreed to restart into the downloaded update; the renderer closes the app next.
@@ -484,6 +496,7 @@ pub fn run() {
             input,
             resize,
             ack,
+            update_check,
             update_install,
             remote_start,
             remote_certificate,
@@ -573,10 +586,10 @@ pub fn run() {
                 }),
             ));
             app.manage(ssh::Ssh::default());
-            let updates = Updates::new(app.handle());
+            let updates = Updates::new(app.handle(), Arc::clone(&host));
             app.manage(Arc::clone(&updates));
             create_window(app, &host)?;
-            updates.start(app.handle().clone(), host);
+            updates.start();
             Ok(())
         })
         .build(tauri::generate_context!());

@@ -1,15 +1,21 @@
 //! Build the desktop packages for the current platform, each with the `tc-hook` sidecar:
 //!
-//! - Windows: the NSIS installer and a portable zip containing just the app and its hook.
+//! - Windows: the NSIS installer and a portable zip: the launcher at the top, and the app and its
+//!   hook in `versions/<version>/` (see `tc_core::portable`).
 //! - macOS: the app bundle, as a disk image for first installs.
 //! - Linux: an AppImage and a Debian package.
 //!
 //! With `--updater`, the Tauri CLI also signs every package the auto-updater installs (the
-//! Windows installer, a `.app.tar.gz` of the macOS bundle, the AppImage, and the Debian package).
+//! Windows installer and portable zip, a `.app.tar.gz` of the macOS bundle, the AppImage, and the
+//! Debian package).
 //! That needs `TAURI_SIGNING_PRIVATE_KEY`, plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key
 //! has one. Packages land in `release/`, named as `release` expects them.
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+use tc_core::portable::{self, Active};
+use zip::write::SimpleFileOptions;
 
 pub const CLI_VERSION: &str = "2.12.4";
 pub const PRODUCT: &str = "Terminal Canvas";
@@ -130,10 +136,6 @@ fn signature(package: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', "''"))
-}
-
 /// What a package is called in `release/`: `Terminal Canvas_<version>_<arch><suffix>`.
 pub fn package_name(version: &str, arch: &str, suffix: &str) -> String {
     format!("{PRODUCT}_{version}_{arch}{suffix}")
@@ -172,7 +174,8 @@ pub fn package(root: &Path, cargo: &str, options: &Options) -> Result<(), String
     let mut hook_build = Command::new(cargo);
     hook_build.args(["build", "--locked", "-p", "tc-hook", "--release", "--target", triple]);
     if options.os == Os::Windows {
-        hook_build.arg("--config").arg(format!(
+        // The portable zip's launcher is built with the same static runtime.
+        hook_build.args(["-p", "tc-launcher", "--config"]).arg(format!(
             "target.{triple}.rustflags=[\"-C\",\"target-feature=+crt-static\"]"
         ));
     }
@@ -202,7 +205,7 @@ pub fn package(root: &Path, cargo: &str, options: &Options) -> Result<(), String
     let release = root.join("release");
     std::fs::create_dir_all(&release).map_err(|error| error.to_string())?;
     match options.os {
-        Os::Windows => windows(root, &built, &hook, &release, options),
+        Os::Windows => windows(root, cargo, &built, &hook, &release, options),
         Os::Mac => macos(&built, &release, options),
         Os::Linux => linux(&built, &release, options),
     }?;
@@ -210,10 +213,18 @@ pub fn package(root: &Path, cargo: &str, options: &Options) -> Result<(), String
     Ok(())
 }
 
-fn windows(root: &Path, built: &Path, hook: &Path, release: &Path, options: &Options) -> Result<(), String> {
+fn windows(
+    root: &Path,
+    cargo: &str,
+    built: &Path,
+    hook: &Path,
+    release: &Path,
+    options: &Options,
+) -> Result<(), String> {
+    let launcher = hook.with_file_name("tc-launcher.exe");
     // CI has the MSVC redistributable installed. Inspect the actual shipping
     // binaries so a sidecar cannot silently depend on that developer machine.
-    for binary in [built.join("Terminal Canvas.exe"), hook.to_path_buf()] {
+    for binary in [built.join("Terminal Canvas.exe"), hook.to_path_buf(), launcher.clone()] {
         run(
             root,
             Command::new("node")
@@ -230,33 +241,106 @@ fn windows(root: &Path, built: &Path, hook: &Path, release: &Path, options: &Opt
         &release.join(&installer),
         options.updater,
     )?;
-    let nonce = std::time::SystemTime::now()
+    // The bundler restores the unpatched binary after building the installer, so the portable
+    // app reports no bundle type and finds its portable folder instead.
+    let zip = release.join(package_name(VERSION, options.arch, "_portable.zip"));
+    let folder = format!("{}/{VERSION}", portable::VERSIONS);
+    let files = [
+        (portable::APP.to_owned(), launcher),
+        (format!("{folder}/{}", portable::APP), built.join("Terminal Canvas.exe")),
+        (format!("{folder}/{}", portable::HOOK), hook.to_path_buf()),
+    ];
+    portable_zip(&zip, VERSION, &files)?;
+    if options.updater {
+        sign(root, cargo, &zip)?;
+    }
+    Ok(())
+}
+
+/// Writes the portable zip: `versions/active.json` naming `version`, then `files`, which maps
+/// entry names to the files to store: the launcher and that version's app and hook.
+fn portable_zip(zip: &Path, version: &str, files: &[(String, PathBuf)]) -> Result<(), String> {
+    let error = |error: &dyn std::fmt::Display| format!("{}: {error}", zip.display());
+    let file = std::fs::File::create(zip).map_err(|e| error(&e))?;
+    let mut writer = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .last_modified_time(now());
+    let active = serde_json::to_string_pretty(&Active::confirmed(version)).map_err(|e| error(&e))?;
+    let mut entries: Vec<(String, Option<Vec<u8>>)> = vec![
+        (format!("{}/", portable::VERSIONS), None),
+        (
+            format!("{}/{}", portable::VERSIONS, portable::ACTIVE),
+            Some(format!("{active}\n").into_bytes()),
+        ),
+        (format!("{}/{version}/", portable::VERSIONS), None),
+    ];
+    for (name, source) in files {
+        let bytes = std::fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
+        entries.push((name.clone(), Some(bytes)));
+    }
+    for (name, contents) in entries {
+        match contents {
+            None => writer.add_directory(name, options),
+            Some(bytes) => writer
+                .start_file(name, options)
+                .and_then(|()| writer.write_all(&bytes).map_err(Into::into)),
+        }
+        .map_err(|e| error(&e))?;
+    }
+    writer.finish().map_err(|e| error(&e))?;
+    Ok(())
+}
+
+/// The current UTC time for zip entries, which store calendar fields without a time zone.
+fn now() -> zip::DateTime {
+    let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_nanos();
-    let stage = std::env::temp_dir().join(format!("tc-portable-{}-{nonce}", std::process::id()));
-    std::fs::create_dir(&stage).map_err(|error| error.to_string())?;
-    let result = (|| {
-        // The bundler restores the unpatched binary after building the installer, so the
-        // portable copy reports no bundle type and only links to updates.
-        let app = stage.join("Terminal Canvas.exe");
-        let sidecar = stage.join("tc-hook.exe");
-        copy(&built.join("Terminal Canvas.exe"), &app)?;
-        copy(hook, &sidecar)?;
-        let zip = release.join(package_name(VERSION, options.arch, "_portable.zip"));
-        let script = format!(
-            "$ErrorActionPreference='Stop'; Compress-Archive -LiteralPath @({}, {}) -DestinationPath {} -Force",
-            quote(&app),
-            quote(&sidecar),
-            quote(&zip)
-        );
-        run(
-            root,
-            Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]),
-        )
-    })();
-    let cleanup = std::fs::remove_dir_all(&stage).map_err(|error| error.to_string());
-    result.and(cleanup)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    let (days, time) = ((seconds / 86_400) as i64, seconds % 86_400);
+    // The civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    zip::DateTime::from_date_and_time(
+        u16::try_from(year).unwrap_or(1980),
+        month as u8,
+        day as u8,
+        (time / 3600) as u8,
+        (time / 60 % 60) as u8,
+        (time % 60) as u8,
+    )
+    .unwrap_or_default()
+}
+
+/// Signs a package the bundler didn't make the way the bundler signs its own: with
+/// `TAURI_SIGNING_PRIVATE_KEY`, for the version the updater requires (`requireSignedVersion`).
+fn sign(root: &Path, cargo: &str, package: &Path) -> Result<(), String> {
+    let mut command = Command::new(cargo);
+    command
+        .args(["tauri", "signer", "sign", "--app-version", VERSION])
+        .stdin(Stdio::null());
+    if std::env::var_os("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").is_none() {
+        // A key without a password; the CLI would otherwise ask for one.
+        command.args(["--password", ""]);
+    }
+    run(root, command.arg(package))?;
+    if signature(package).is_file() {
+        Ok(())
+    } else {
+        Err(format!("Signing did not write {}", signature(package).display()))
+    }
 }
 
 fn macos(built: &Path, release: &Path, options: &Options) -> Result<(), String> {
@@ -300,11 +384,53 @@ mod tests {
     }
 
     #[test]
-    fn powershell_paths_are_literal_and_escape_apostrophes() {
+    fn the_portable_zip_is_the_folder_layout_an_update_accepts() {
+        let folder = std::env::temp_dir().join(format!("tc-package-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut files = Vec::new();
+        for (name, contents) in [
+            ("Terminal Canvas.exe", "MZ launcher"),
+            ("versions/9.9.9/Terminal Canvas.exe", "MZ app"),
+            ("versions/9.9.9/tc-hook.exe", "MZ hook"),
+        ] {
+            let source = folder.join(format!("source-{}", files.len()));
+            std::fs::write(&source, contents).unwrap();
+            files.push((name.to_owned(), source));
+        }
+        let zip = folder.join("portable.zip");
+        portable_zip(&zip, "9.9.9", &files).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+        let mut names = Vec::new();
+        for index in 0..archive.len() {
+            let name = archive.by_index(index).unwrap().name().unwrap().into_owned();
+            // The app accepts exactly these entries in an update.
+            portable::archive_entry(&name, "9.9.9").unwrap();
+            names.push(name);
+        }
         assert_eq!(
-            quote(Path::new("C:/project's files/tc-hook.exe")),
-            "'C:/project''s files/tc-hook.exe'"
+            names,
+            [
+                "versions/",
+                "versions/active.json",
+                "versions/9.9.9/",
+                "Terminal Canvas.exe",
+                "versions/9.9.9/Terminal Canvas.exe",
+                "versions/9.9.9/tc-hook.exe",
+            ]
         );
+        let mut active = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("versions/active.json").unwrap(), &mut active).unwrap();
+        let active: Active = serde_json::from_str(&active).unwrap();
+        assert_eq!(active, Active::confirmed("9.9.9"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn zip_times_are_valid_calendar_dates() {
+        let time = now();
+        assert!(time.year() >= 2026, "{time:?}");
+        assert!((1..=12).contains(&time.month()) && (1..=31).contains(&time.day()));
     }
 
     #[test]

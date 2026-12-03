@@ -29,6 +29,7 @@ time = "=0.3.55"
 tokio = { workspace = true, features = ["io-util", "process"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
 uuid.workspace = true
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.39.1"

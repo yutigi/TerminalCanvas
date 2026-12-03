@@ -38,6 +38,7 @@
     "allow-input",
     "allow-resize",
     "allow-ack",
+    "allow-update-check",
     "allow-update-install",
     "allow-remote-start",
     "allow-remote-certificate",

@@ -670,8 +670,11 @@ Rust builds have not been published as a GitHub release yet. CI builds an NSIS i
 portable ZIP for each validated change and keeps them as workflow artifacts.
 
 - **Installer:** installs the WebView2 Runtime if it is missing.
-- **Portable ZIP:** keep `Terminal Canvas.exe` and `tc-hook.exe` in the same folder. It needs the
-  WebView2 Runtime, which Windows 11 already includes.
+- **Portable ZIP:** extract the whole ZIP into a folder you can write to and start
+  `Terminal Canvas.exe` at its top. That file is a small launcher; each version's app and its
+  `tc-hook.exe` live together in `versions/<version>/`, and `versions/active.json` names the one
+  that starts. Move or copy the folder as a whole. It needs the WebView2 Runtime, which Windows 11
+  already includes.
 
 Neither package is code-signed, so Windows SmartScreen may warn on first launch.
 
@@ -683,10 +686,13 @@ ten consecutive Windows E2E runs before uploading; it does not publish a release
 
 ## Releases and automatic updates
 
-The Rust app updates itself from this repository's GitHub releases. A release build reads `latest.json` from the latest published release 20 seconds after it starts, and again every 6 hours until it finds a newer version. Then:
+The Rust app updates itself from this repository's GitHub releases. A release build reads `latest.json` from the latest published release 20 seconds after it starts, and again every 6 hours until it finds a newer version. **Check for updates** in the Settings menu (the gear at the bottom right) checks at once and reports the result: up to date, the update found, or why the check failed. While a check runs, the top bar shows each step: checking, downloading (with a percentage when the server reports the size), verifying the signature, and preparing a portable update. Development and test builds, and copies started with `TERMINAL_CANVAS_DISABLE_UPDATES` set, never check; the Settings item says so. Then:
 
-- **Installed copies download the update in the background and verify its signature**, then show **Restart to update** in the top bar. This covers the Windows NSIS install, the macOS app bundle, and the Linux AppImage or `.deb`. Restarting first saves the layout and stops the terminals; it asks before stopping any that are running. On Windows, the per-user installer runs without an administrator prompt and reopens the app. macOS and Linux replace the app before closing, so a failed install is reported while the app is still open; installing a `.deb` asks for an administrator password.
-- **Copies that can't replace themselves** show **Update available**, which opens the release page. This covers the portable Windows zip, binaries run from `target/`, and a macOS app opened straight from its downloaded disk image without being moved to Applications.
+- **Installed copies download the update in the background and verify its signature**, then show **Restart to update** in the top bar. This covers the Windows NSIS install, the portable Windows folder, the macOS app bundle, and the Linux AppImage or `.deb`. Restarting first saves the layout and stops the terminals; it asks before stopping any that are running. On Windows, the per-user installer runs without an administrator prompt and reopens the app. macOS and Linux replace the app before closing, so a failed install is reported while the app is still open; installing a `.deb` asks for an administrator password.
+- **The portable Windows folder updates itself in place.** It reads its own entry in `latest.json`, the signed portable ZIP. After verifying the signature, the app checks that the ZIP holds only the expected files for that version, then extracts the new `Terminal Canvas.exe` and `tc-hook.exe` together into a new `versions/<version>/` folder; the launcher and any other files stay as they are. One copy at a time can update a folder. On restart, once the old app has exited, the launcher switches `versions/active.json` to the new version and starts it. The previous version stays until the new one has opened its window and loaded the workspace. If the new version closes before that, the launcher switches back, starts the previous version, and says so; that version is then only offered as a download. The version before the current one is kept afterwards, because terminals kept running across the restart still use its hook; older ones are deleted.
+- **Copies that can't replace themselves** show **Update available**, which opens the release page. This covers a portable folder that can't be written to, a portable ZIP from before the launcher (the app and hook at the top of the folder), binaries run from `target/`, and a macOS app opened straight from its downloaded disk image without being moved to Applications.
+
+**Moving to the self-updating portable folder.** Portable copies from before the launcher can't update themselves. Download the portable ZIP of the first release that has the launcher once, and extract it into a new folder; later updates use **Restart to update**. Your layout, settings, and images are in the app's data folder, not the portable folder, so they carry over. A shortcut or taskbar pin should point to the launcher at the folder's top rather than to a version folder, which an update replaces.
 
 Debug, test, and E2E builds never check for updates. To turn checks off in a release build, set `TERMINAL_CANVAS_DISABLE_UPDATES=1`. The sidebar shows the running version.
 
@@ -698,11 +704,11 @@ To publish a release:
 2. Tag that commit `vX.Y.Z` and push the tag. `.github/workflows/publish.yml` then:
    - checks that the tag matches the version, CI passed for the commit, and the signing secret exists;
    - builds Windows x64, macOS Apple silicon and Intel, and Linux x64 packages with `cargo xtask package --updater`;
-   - runs `cargo xtask release`, which requires every package, verifies each signature against the committed public key, and writes `latest.json` and `SHA256SUMS.txt`;
+   - runs `cargo xtask release`, which requires every package, verifies each signature (including the portable zip's) against the committed public key, and writes `latest.json` and `SHA256SUMS.txt`. `windows-x86_64-portable` points to the portable zip; `windows-x86_64` stays on the installer for copies that predate it;
    - creates a **draft** release. Re-running the workflow refreshes the draft's files.
 3. Review the draft, then publish it as the latest release. Apps look for updates at `releases/latest/download/latest.json`, so they only see releases that are published and marked latest; the `electron-final` rollback release has no manifest.
 
-To build this platform's packages locally, run `cargo xtask package [--target <triple>] [--updater]`. Supported targets are `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `x86_64-apple-darwin` (also built on Apple silicon), and `x86_64-unknown-linux-gnu`. Packages go to `release/`: the Windows installer and portable zip; a macOS `.dmg` (plus `.app.tar.gz` with `--updater`); or a Linux `.AppImage` and `.deb`. With `--updater`, each updatable package also gets a `.sig`. macOS packages are ad-hoc signed, not notarized. The first launch from a downloaded disk image needs Control-click → **Open**, or approval under System Settings → Privacy & Security; updates the app downloads itself are not quarantined. Windows packages are not Authenticode-signed, so SmartScreen may warn on the first install.
+To build this platform's packages locally, run `cargo xtask package [--target <triple>] [--updater]`. Supported targets are `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `x86_64-apple-darwin` (also built on Apple silicon), and `x86_64-unknown-linux-gnu`. Packages go to `release/`: the Windows installer and portable zip; a macOS `.dmg` (plus `.app.tar.gz` with `--updater`); or a Linux `.AppImage` and `.deb`. With `--updater`, each updatable package also gets a `.sig`; the Tauri CLI signs the portable zip with `cargo tauri signer sign --app-version`, since the bundler doesn't make it. macOS packages are ad-hoc signed, not notarized. The first launch from a downloaded disk image needs Control-click → **Open**, or approval under System Settings → Privacy & Security; updates the app downloads itself are not quarantined. Windows packages are not Authenticode-signed, so SmartScreen may warn on the first install.
 
 ## Upgrading from the Electron build
 
@@ -740,6 +746,8 @@ Still open before the cutover merges:
 
 - the [Windows 11 checklist](tests/manual/windows11-checklist.md): installer and portable app on a
   clean machine, opening an Electron autosave with images, and the 22-case suite
+- the [portable update checks](tests/manual/portable-updates.md): signed upgrades of an installed and
+  a relocated portable copy, and recovery from interrupted or failed updates
 - selecting and cancelling the native folder picker on macOS
 
 Linux desktop behavior has not been validated. Details, measurements, and limits are in the

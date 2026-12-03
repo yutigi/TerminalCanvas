@@ -48,6 +48,7 @@ pub mod node;
 pub mod osc;
 pub mod plain;
 pub mod pointers;
+pub mod portable;
 pub mod recovery;
 pub mod session;
 pub mod skills;
