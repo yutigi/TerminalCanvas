@@ -6,7 +6,8 @@ description: >-
   Gemini, opencode, others) through those linked terminals. Use when TERMINAL_CANVAS=1 and the
   user asks to open, launch, or spawn a terminal, start a helper or dev server beside this one,
   delegate work to Codex or another agent, run tasks in parallel, hand over work to another
-  session, or communicate with a running card.
+  session, or communicate with a running card. Also use it for "start watcher" (optionally with a
+  card ID and a command): open one separate shell card that watches a terminal's background work.
   Works from any harness that can run a shell command.
 ---
 
@@ -268,6 +269,58 @@ or `& $HOOK send-input --to $childCardId --text '<text>' --enter --json` in Powe
 `--enter` appends Enter to the supplied text. Use terminal input only when you know what program is
 waiting for it. At a shell prompt, Enter can run a command. Both send commands accept UTF-8 on
 `--stdin` for multiline text. If a send returns `unconfirmed`, check the target before retrying.
+
+## 6. Start a watcher
+
+Only when the user asks for a watcher, for example:
+
+```text
+start watcher
+start watcher: npm test -- --watch
+start watcher <card id>: tail -f logs/server.log
+```
+
+A watcher is **one** separate shell card, linked by an arrow from the terminal it watches, that runs
+a command keeping an eye on that terminal's background work (a log, a build, a test run, a server).
+It never types into the watched terminal, so that terminal and its jobs keep running and stay usable.
+It does not replace the interactive cards of section 4.
+
+1. **Target.** With no card ID, the target is the card you run in (`TC_CARD_ID`), reached with
+   `PARENT` as in section 1. With a card ID, pass `--parent <card id>` instead. If the
+   user names the target any other way, or you are not in a card (`TERMINAL_CANVAS` empty) and no
+   card ID was given, ask for the card ID rather than guess.
+2. **Command.** Use the user's command as given, written for the new card's shell (section 2). Without
+   one, open the watcher with no `--command` and tell the user to type what to watch in it. Do not
+   add commands of your own, and never one that writes to, stops, or restarts the watched work.
+3. **Launch once**, from the folder the command expects (or with `--cwd`), naming the card after
+   the target so it is easy to find:
+
+   ```bash
+   "$HOOK" new-terminal --profile shell --title "Watcher: <target>" --command '<command>' --log --json   # plus PARENT or --parent <card id>
+   ```
+
+   ```powershell
+   & $HOOK new-terminal --profile shell --title "Watcher: <target>" --command '<command>' --log --json   # plus PARENT or --parent <card id>
+   ```
+
+4. **Report** from the result as in section 2. On `opened`: the watcher's title and `card`, the card it
+   watches (the top-level `parent`), and the `log` file holding its output. If `parent` is missing or
+   is not the target, say the watcher opened unlinked; do not open another. On `unconfirmed`, ask
+   the user to check the canvas; on any other status, nothing opened: give `error` and the folder and
+   command from `request`. Never retry on your own, and never open a second watcher for the same
+   request.
+5. **Stop** only the watcher: the user presses Ctrl+C in the watcher card or closes it. When asked to
+   stop it yourself, interrupt its command, addressed by the watcher's card ID only:
+
+   ```bash
+   printf '\003' | "$HOOK" send-input --to "$WATCHER_CARD_ID" --stdin --json
+   ```
+
+   ```powershell
+   [char]3 | & $HOOK send-input --to $watcherCardId --stdin --json
+   ```
+
+   The watcher's shell and output stay on its card; the watched terminal is not touched.
 
 ## Guard rails
 

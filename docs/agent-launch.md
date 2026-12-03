@@ -294,8 +294,8 @@ to type into the target terminal's foreground program.
 For more than this snippet, install the [`terminal-canvas` skill](../skills/terminal-canvas/SKILL.md).
 It follows the open Agent Skills format, so Claude Code, Codex, Gemini CLI, opencode, and other
 harnesses that read `SKILL.md` can use it. It covers finding `tc-hook` when `TC_HOOK` is missing,
-handing work over to a fresh session of the same or another agent through a briefing file, and
-running parallel workers in linked cards.
+handing work over to a fresh session of the same or another agent through a briefing file,
+running parallel workers in linked cards, and [starting a watcher](#start-a-watcher) on request.
 
 Terminal Canvas installs it for you. The first launch offers **Set up AI agents**, and **Settings**
 (the gear at the bottom right) offers it again at any time, for example after an update changes the
@@ -330,6 +330,34 @@ to `SKILL.md` reaches users with the next release.
    [When no terminal opens](#when-no-terminal-opens).
 
 See [the bundled skill's delegation instructions](../skills/terminal-canvas/SKILL.md#4-delegate-to-parallel-workers).
+
+## Start a watcher
+
+A watcher is one separate shell card that keeps an eye on a terminal's background work (a log, a
+build, a test run) without typing into that terminal. The bundled skill starts one on a short request.
+
+1. Install or refresh the skill with **Settings → Set up AI agents**, then start a fresh agent session
+   in a Terminal Canvas card (any agent that reads Agent Skills: Claude Code, Codex, Gemini CLI,
+   opencode, and others).
+2. Ask for it in one line. Without a card ID the watcher watches the agent's own card; with one, that
+   card. The command after the colon is typed into the watcher's shell, so write it for that shell
+   (PowerShell on Windows):
+
+   ```text
+   start watcher: Get-Content -Wait logs\server.log
+   start watcher <card id>: npm test -- --watch
+   ```
+
+3. The agent runs `tc-hook new-terminal --profile shell --title "Watcher: <target>" --command '<command>' --log --json`
+   once (with `--parent <card id>` for another card) and reports the watcher's card ID, the card it
+   watches, and the `log` file with its output. On `unconfirmed` or a failure it reports that instead
+   of opening another. With no command, the watcher opens as a plain shell for you to type into.
+4. Stop the watcher with Ctrl+C in its card, or close the card. An agent asked to stop it sends
+   Ctrl+C with `send-input --to <watcher card id> --stdin`. Either way the watched terminal and its
+   job keep running.
+
+Watchers open only on an explicit request; delegation still opens interactive cards as above. See
+[the bundled skill's watcher instructions](../skills/terminal-canvas/SKILL.md#6-start-a-watcher).
 
 ## Sandboxes
 
