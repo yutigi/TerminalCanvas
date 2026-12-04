@@ -2409,6 +2409,93 @@ test('a Mac trackpad pan exits fullscreen Focus and moves the canvas through mom
     assert.deepEqual(json(h.context, 'workspace.camera'), { ...before, x: before.x - 3, y: before.y - 47 });
 });
 
+test('The scroll toggle and Option scroll Mac terminal output directly on the canvas and in Focus', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const h = await bootSizedTerminals(board, { platform: 'darwin' }), wheel = canvasWheel(h);
+    const session = vm.runInContext('sessions.get(workspace.cards[0].id)', h.context);
+    const card = wheelSurface('.terminal-card', session.element);
+    const toggle = session.element.querySelector('.terminal-scroll-mode');
+    toggle.click();
+    assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+    session.terminal.buffer = { active: { type: 'normal' } };
+    session.terminal.modes = { mouseTrackingMode: 'none' };
+    const scrolled = [];
+    session.terminal.scrollLines = lines => scrolled.push(lines);
+    let nativeWheels = 0;
+    card.addEventListener('wheel', () => { nativeWheels++; });
+    for (const inFocus of [false, true]) {
+        if (inFocus) vm.runInContext('setFocus(workspace.cards[0].id)', h.context);
+        const before = json(h.context, 'workspace.camera');
+        const halfRow = session.terminal.options.fontSize / 2;
+        assert.equal(wheel({ target: card, deltaY: -halfRow }).defaultPrevented, true);
+        assert.equal(wheel({ target: card, deltaY: -halfRow }).defaultPrevented, true);
+        assert.equal(wheel({ target: card, deltaY: 2, deltaMode: 1 }).defaultPrevented, true);
+        assert.deepEqual(json(h.context, 'workspace.camera'), before);
+        assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), inFocus);
+    }
+    assert.deepEqual(scrolled, [-1, 2, -1, 2]);
+    assert.equal(nativeWheels, 0);
+    toggle.click();
+    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+    assert.equal(wheel({ target: card, deltaY: -2, deltaMode: 1, altKey: true }).defaultPrevented, true);
+    assert.equal(scrolled.at(-1), -2);
+    assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), true);
+    assert.equal(wheel({ target: card, deltaY: 7 }).defaultPrevented, true);
+    assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), false);
+});
+
+test('Option and the scroll toggle forward wheel reports only to programs that request them', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const h = await bootSizedTerminals(board, { platform: 'darwin' }), wheel = canvasWheel(h);
+    const session = vm.runInContext('sessions.get(workspace.cards[0].id)', h.context);
+    const card = wheelSurface('.terminal-card', session.element);
+    session.terminal.buffer = { active: { type: 'alternate' } };
+    session.terminal.modes = { mouseTrackingMode: 'none' };
+    const reports = [];
+    card.addEventListener('wheel', event => {
+        reports.push({ deltaY: event.deltaY, altKey: event.altKey });
+        event.preventDefault(); event.stopPropagation();
+    });
+    vm.runInContext('setFocus(workspace.cards[0].id)', h.context);
+    const before = json(h.context, 'workspace.camera');
+    assert.equal(wheel({ target: card, deltaY: -7, altKey: true }).defaultPrevented, true);
+    session.element.querySelector('.terminal-scroll-mode').click();
+    assert.equal(wheel({ target: card, deltaY: 7, altKey: false }).defaultPrevented, true);
+    assert.deepEqual(reports, [], 'xterm never turns this gesture into shell arrow keys');
+    session.terminal.modes.mouseTrackingMode = 'vt200';
+    wheel({ target: card, deltaY: -7, altKey: true });
+    wheel({ target: card, deltaY: 7, altKey: false });
+    session.terminal.buffer.active.type = 'normal';
+    wheel({ target: card, deltaY: -9, altKey: true });
+    assert.deepEqual(reports, [
+        { deltaY: -7, altKey: false }, { deltaY: 7, altKey: false }, { deltaY: -9, altKey: false }
+    ]);
+    assert.deepEqual(json(h.context, 'workspace.camera'), before);
+    assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), true);
+});
+
+test('Option scrolls the tmux history of a kept Mac terminal without forwarding wheel events', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const h = await bootSizedTerminals(board, { platform: 'darwin' }), wheel = canvasWheel(h);
+    const session = vm.runInContext('sessions.get(workspace.cards[0].id)', h.context);
+    const card = wheelSurface('.terminal-card', session.element);
+    session.kept = true;
+    session.terminal.buffer = { active: { type: 'alternate' } };
+    session.terminal.modes = { mouseTrackingMode: 'none' };
+    vm.runInContext('setFocus(workspace.cards[0].id)', h.context);
+    let nativeWheels = 0;
+    card.addEventListener('wheel', () => { nativeWheels++; });
+    wheel({ target: card, deltaY: -3, deltaMode: 1, altKey: true });
+    wheel({ target: card, deltaY: -4, deltaMode: 1, altKey: true });
+    await new Promise(resolve => setImmediate(resolve));
+    const requests = h.calls.filter(call => call.action === 'scroll-output');
+    assert.deepEqual(structuredClone(requests), [
+        { action: 'scroll-output', payload: { id: board.cards[0].id, lines: -7 } }
+    ]);
+    assert.equal(nativeWheels, 0);
+    assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), true);
+});
+
 test('tiny trackpad deltas accumulate, discard reversals and idle remainders, and ignore horizontal-only scroll', async () => {
     const h = await boot(createWorkspace()), wheel = canvasWheel(h);
     const before = json(h.context, 'workspace.camera');

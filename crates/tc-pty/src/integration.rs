@@ -158,11 +158,14 @@ pub fn prepare(folder: &Path, hook: &Path, platform: Platform, shell: &str) -> i
     let settings = with_suffix(".settings.json");
     let hook = hook.to_string_lossy();
     let settings_text = settings.to_string_lossy();
-    let source = if windows {
+    let mut source = if windows {
         powershell_source(&settings_text)
     } else {
         bash_source(&settings_text)
     };
+    if platform == Platform::MacOs {
+        source.push_str(include_str!("../shell/codex-scroll.bash"));
+    }
     let script = with_suffix(if windows { ".ps1" } else { ".bash" });
     let files = vec![settings.clone(), script.clone()];
     write_all_private(&[
@@ -188,11 +191,18 @@ pub fn prepare(folder: &Path, hook: &Path, platform: Platform, shell: &str) -> i
         }
         return Err(at(&launch_dir)(error));
     }
-    let env = vec![
+    let mut env = vec![
         (SESSION_ENV.to_owned(), session_file.to_string_lossy().into_owned()),
         (HOOK_ENV.to_owned(), hook.into_owned()),
         launch_env,
     ];
+    if platform == Platform::MacOs {
+        // Only an addition: without it the terminal still starts, and typed `codex` is unwrapped.
+        match codex_scroll_env(folder) {
+            Ok(added) => env.extend(added),
+            Err(error) => eprintln!("Could not set up Codex scrolling: {error}"),
+        }
+    }
     Ok(Some(Integration {
         args,
         command,
@@ -201,6 +211,35 @@ pub fn prepare(folder: &Path, hook: &Path, platform: Platform, shell: &str) -> i
         env,
         files,
     }))
+}
+
+/// Writes the zsh and fish startup files that make a typed `codex` keep its scrollback, and
+/// returns the variables that load them. All terminals share these files, which kept shells may
+/// read long after they started, so they are not removed with a terminal.
+fn codex_scroll_env(folder: &Path) -> io::Result<Vec<(String, String)>> {
+    let root = folder.join("codex-scroll");
+    let zsh = root.join("zsh");
+    let fish = root.join("fish").join("vendor_conf.d");
+    create_private_dir(&zsh).map_err(at(&zsh))?;
+    create_private_dir(&fish).map_err(at(&fish))?;
+    for (path, text) in [
+        (zsh.join(".zshenv"), include_str!("../shell/codex-scroll.zshenv")),
+        (fish.join("tc-codex.fish"), include_str!("../shell/codex-scroll.fish")),
+    ] {
+        write_private(&path, text.as_bytes()).map_err(at(&path))?;
+    }
+    let data = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned());
+    let mut env = vec![
+        ("ZDOTDIR".to_owned(), zsh.to_string_lossy().into_owned()),
+        ("XDG_DATA_DIRS".to_owned(), format!("{}:{data}", root.to_string_lossy())),
+    ];
+    if let Ok(user) = std::env::var("ZDOTDIR") {
+        env.push(("TC_USER_ZDOTDIR".to_owned(), user));
+    }
+    Ok(env)
 }
 
 /// Names `path` in an error, so a failed setup says which file or folder to fix.
