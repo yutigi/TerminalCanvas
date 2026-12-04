@@ -2273,6 +2273,7 @@ test('wheel zoom updates only the active canvas and switching restores each came
 });
 
 function wheelSurface(selector, root = new Element()) {
+    if (selector === '.terminal-card') root.classList.add('terminal-card');
     const target = new Element();
     target.closest = selectors => selectors.split(',').some(value => value.trim() === selector) ? root : null;
     return target;
@@ -2382,15 +2383,117 @@ test('canvas markup keeps theme and Settings controls alongside accessible wheel
 
 test('plain wheel never zooms in Focus mode or before initialization', async () => {
     const board = createWorkspace(); board.cards.push(createCard());
-    const h = await bootSizedTerminals(board), wheel = canvasWheel(h);
+    const h = await bootSizedTerminals(board, { platform: 'darwin' }), wheel = canvasWheel(h);
     vm.runInContext('setFocus(workspace.cards[0].id)', h.context);
     const before = json(h.context, 'workspace.camera');
     for (const target of [h.elements.get('#viewport'), wheelSurface('.terminal-card')]) {
-        assert.equal(wheel({ target }).defaultPrevented, false);
+        assert.equal(wheel({ target, deltaY: 40 }).defaultPrevented, false);
         assert.deepEqual(json(h.context, 'workspace.camera'), before);
     }
     const loading = await boot(createWorkspace(), { initialized: false });
     assert.equal(canvasWheel(loading)().defaultPrevented, false);
+});
+
+test('a Mac trackpad pan exits fullscreen Focus and moves the canvas through momentum', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const h = await bootSizedTerminals(board, { platform: 'darwin' }), wheel = canvasWheel(h);
+    const card = wheelSurface('.terminal-card');
+    vm.runInContext('setFocus(workspace.cards[0].id)', h.context);
+    const before = json(h.context, 'workspace.camera');
+    let nativeWheels = 0;
+    card.addEventListener('wheel', () => { nativeWheels++; });
+    assert.equal(wheel({ target: card, deltaY: 7 }).defaultPrevented, true);
+    assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), false);
+    assert.equal(wheel({ deltaX: 3, deltaY: 40 }).defaultPrevented, true);
+    assert.equal(nativeWheels, 0);
+    assert.deepEqual(json(h.context, 'workspace.camera'), { ...before, x: before.x - 3, y: before.y - 47 });
+});
+
+test('The scroll toggle and Option scroll Mac terminal output directly on the canvas and in Focus', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const h = await bootSizedTerminals(board, { platform: 'darwin' }), wheel = canvasWheel(h);
+    const session = vm.runInContext('sessions.get(workspace.cards[0].id)', h.context);
+    const card = wheelSurface('.terminal-card', session.element);
+    const toggle = session.element.querySelector('.terminal-scroll-mode');
+    toggle.click();
+    assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+    session.terminal.buffer = { active: { type: 'normal' } };
+    session.terminal.modes = { mouseTrackingMode: 'none' };
+    const scrolled = [];
+    session.terminal.scrollLines = lines => scrolled.push(lines);
+    let nativeWheels = 0;
+    card.addEventListener('wheel', () => { nativeWheels++; });
+    for (const inFocus of [false, true]) {
+        if (inFocus) vm.runInContext('setFocus(workspace.cards[0].id)', h.context);
+        const before = json(h.context, 'workspace.camera');
+        const halfRow = session.terminal.options.fontSize / 2;
+        assert.equal(wheel({ target: card, deltaY: -halfRow }).defaultPrevented, true);
+        assert.equal(wheel({ target: card, deltaY: -halfRow }).defaultPrevented, true);
+        assert.equal(wheel({ target: card, deltaY: 2, deltaMode: 1 }).defaultPrevented, true);
+        assert.deepEqual(json(h.context, 'workspace.camera'), before);
+        assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), inFocus);
+    }
+    assert.deepEqual(scrolled, [-1, 2, -1, 2]);
+    assert.equal(nativeWheels, 0);
+    toggle.click();
+    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+    assert.equal(wheel({ target: card, deltaY: -2, deltaMode: 1, altKey: true }).defaultPrevented, true);
+    assert.equal(scrolled.at(-1), -2);
+    assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), true);
+    assert.equal(wheel({ target: card, deltaY: 7 }).defaultPrevented, true);
+    assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), false);
+});
+
+test('Option and the scroll toggle forward wheel reports only to programs that request them', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const h = await bootSizedTerminals(board, { platform: 'darwin' }), wheel = canvasWheel(h);
+    const session = vm.runInContext('sessions.get(workspace.cards[0].id)', h.context);
+    const card = wheelSurface('.terminal-card', session.element);
+    session.terminal.buffer = { active: { type: 'alternate' } };
+    session.terminal.modes = { mouseTrackingMode: 'none' };
+    const reports = [];
+    card.addEventListener('wheel', event => {
+        reports.push({ deltaY: event.deltaY, altKey: event.altKey });
+        event.preventDefault(); event.stopPropagation();
+    });
+    vm.runInContext('setFocus(workspace.cards[0].id)', h.context);
+    const before = json(h.context, 'workspace.camera');
+    assert.equal(wheel({ target: card, deltaY: -7, altKey: true }).defaultPrevented, true);
+    session.element.querySelector('.terminal-scroll-mode').click();
+    assert.equal(wheel({ target: card, deltaY: 7, altKey: false }).defaultPrevented, true);
+    assert.deepEqual(reports, [], 'xterm never turns this gesture into shell arrow keys');
+    session.terminal.modes.mouseTrackingMode = 'vt200';
+    wheel({ target: card, deltaY: -7, altKey: true });
+    wheel({ target: card, deltaY: 7, altKey: false });
+    session.terminal.buffer.active.type = 'normal';
+    wheel({ target: card, deltaY: -9, altKey: true });
+    assert.deepEqual(reports, [
+        { deltaY: -7, altKey: false }, { deltaY: 7, altKey: false }, { deltaY: -9, altKey: false }
+    ]);
+    assert.deepEqual(json(h.context, 'workspace.camera'), before);
+    assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), true);
+});
+
+test('Option scrolls the tmux history of a kept Mac terminal without forwarding wheel events', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const h = await bootSizedTerminals(board, { platform: 'darwin' }), wheel = canvasWheel(h);
+    const session = vm.runInContext('sessions.get(workspace.cards[0].id)', h.context);
+    const card = wheelSurface('.terminal-card', session.element);
+    session.kept = true;
+    session.terminal.buffer = { active: { type: 'alternate' } };
+    session.terminal.modes = { mouseTrackingMode: 'none' };
+    vm.runInContext('setFocus(workspace.cards[0].id)', h.context);
+    let nativeWheels = 0;
+    card.addEventListener('wheel', () => { nativeWheels++; });
+    wheel({ target: card, deltaY: -3, deltaMode: 1, altKey: true });
+    wheel({ target: card, deltaY: -4, deltaMode: 1, altKey: true });
+    await new Promise(resolve => setImmediate(resolve));
+    const requests = h.calls.filter(call => call.action === 'scroll-output');
+    assert.deepEqual(structuredClone(requests), [
+        { action: 'scroll-output', payload: { id: board.cards[0].id, lines: -7 } }
+    ]);
+    assert.equal(nativeWheels, 0);
+    assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), true);
 });
 
 test('tiny trackpad deltas accumulate, discard reversals and idle remainders, and ignore horizontal-only scroll', async () => {
@@ -2417,6 +2520,143 @@ test('plain wheel normalizes line and page deltas before zooming', async () => {
         wheel({ deltaY: -.1, deltaMode });
         assert.ok(Math.abs(json(h.context, 'workspace.camera.z') - .5 * Math.exp(.1 * pixels * .002)) < 1e-9);
     }
+});
+
+test('a Mac trackpad pans empty canvas on both axes without zooming, momentum and crossings included', async () => {
+    const h = await boot(createWorkspace(), { platform: 'darwin' }), wheel = canvasWheel(h), card = wheelSurface('.terminal-card');
+    let nativeWheels = 0;
+    card.addEventListener('wheel', () => { nativeWheels++; });
+    const before = json(h.context, 'workspace.camera');
+    assert.equal(wheel({ deltaX: 0, deltaY: 3 }).defaultPrevented, true);
+    wheel({ deltaX: -2, deltaY: 7 });
+    // Momentum continues with decaying deltas while a terminal slides under the pointer.
+    for (const deltaY of [12, 8, 5, 3, 2, 1]) assert.equal(wheel({ target: card, deltaY }).defaultPrevented, true);
+    assert.equal(nativeWheels, 0, 'the terminal never receives the canvas pan');
+    let camera = json(h.context, 'workspace.camera');
+    assert.equal(camera.z, before.z, 'panning never zooms');
+    assert.equal(camera.x, before.x + 2);
+    assert.equal(camera.y, before.y - 41);
+    // A horizontal-only gesture pans sideways.
+    wheel({ deltaX: 30, deltaY: 0, timeStamp: 1000 });
+    camera = json(h.context, 'workspace.camera');
+    assert.deepEqual(camera, { ...before, x: before.x - 28, y: before.y - 41 });
+    assert.equal(json(h.context, 'boardHistory.undo.length'), 0, 'panning adds no board history');
+    // A mouse wheel still scrolls the terminal after the pan ends.
+    assert.equal(wheel({ target: card, deltaY: 40, timeStamp: 2000 }).defaultPrevented, false);
+    assert.equal(nativeWheels, 1);
+    assert.deepEqual(json(h.context, 'workspace.camera'), camera);
+});
+
+test('a Mac trackpad pan can start over a terminal and continue onto empty canvas', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const h = await bootSizedTerminals(board, { platform: 'darwin' }), wheel = canvasWheel(h);
+    const card = wheelSurface('.terminal-card');
+    vm.runInContext('sessions.get(workspace.cards[0].id).terminal.focus()', h.context);
+    let nativeWheels = 0;
+    card.addEventListener('wheel', () => { nativeWheels++; });
+    const before = json(h.context, 'workspace.camera');
+    assert.equal(wheel({ target: card, deltaY: 7 }).defaultPrevented, true);
+    assert.equal(wheel({ deltaX: 3, deltaY: 40 }).defaultPrevented, true);
+    assert.equal(nativeWheels, 0);
+    assert.deepEqual(json(h.context, 'workspace.camera'), { ...before, x: before.x - 3, y: before.y - 47 });
+});
+
+test('a mouse wheel on a Mac keeps zooming empty canvas', async () => {
+    for (const deltaY of [-4.000244140625, -40, -120]) {
+        const h = await boot(createWorkspace(), { platform: 'darwin' }), wheel = canvasWheel(h);
+        const before = json(h.context, 'workspace.camera');
+        assert.equal(wheel({ deltaY }).defaultPrevented, true);
+        const after = json(h.context, 'workspace.camera');
+        assert.ok(Math.abs(after.z - before.z * Math.exp(-deltaY * .002)) < 1e-9, `deltaY ${deltaY} zooms`);
+    }
+    const lines = await boot(createWorkspace(), { platform: 'darwin' });
+    const before = json(lines.context, 'workspace.camera.z');
+    canvasWheel(lines)({ deltaY: -1, deltaMode: 1 });
+    assert.ok(json(lines.context, 'workspace.camera.z') > before, 'line deltas zoom');
+});
+
+test('a Mac wheel gesture that turns sideways pans from then on', async () => {
+    const h = await boot(createWorkspace(), { platform: 'darwin' }), wheel = canvasWheel(h);
+    wheel({ deltaY: -4.5 });
+    const zoomed = json(h.context, 'workspace.camera');
+    assert.ok(zoomed.z > 1);
+    wheel({ deltaX: 6, deltaY: -4.5 });
+    wheel({ deltaY: -4.5 });
+    assert.deepEqual(json(h.context, 'workspace.camera'), { ...zoomed, x: zoomed.x - 6, y: zoomed.y + 9 });
+});
+
+test('integer trackpad deltas still zoom outside macOS', async () => {
+    const h = await boot(createWorkspace(), { platform: 'linux' }), wheel = canvasWheel(h);
+    const before = json(h.context, 'workspace.camera');
+    wheel({ deltaY: -7 });
+    const after = json(h.context, 'workspace.camera');
+    assert.ok(after.z > before.z);
+    assert.equal(wheel({ deltaX: 30, deltaY: 0, timeStamp: 1000 }).defaultPrevented, false, 'horizontal-only scroll stays native');
+    assert.deepEqual(json(h.context, 'workspace.camera'), after);
+});
+
+function pinch(h) {
+    const viewport = h.elements.get('#viewport');
+    return (type, values = {}) => {
+        const event = { prevented: false, preventDefault() { this.prevented = true; }, ...values };
+        for (const handler of viewport.listeners.get(type)) handler(event);
+        return event;
+    };
+}
+test('a Mac pinch zooms around the pointer anywhere on the canvas and never pans', async () => {
+    const h = await boot(createWorkspace(), { platform: 'darwin' }), wheel = canvasWheel(h), gesture = pinch(h);
+    const card = wheelSurface('.terminal-card');
+    let nativeWheels = 0;
+    card.addEventListener('wheel', () => { nativeWheels++; });
+    const before = json(h.context, 'workspace.camera');
+    assert.equal(gesture('gesturestart', { scale: 1, clientX: 600, clientY: 300, timeStamp: 0, target: card }).prevented, true);
+    assert.equal(gesture('gesturechange', { scale: 1.2, clientX: 600, clientY: 300, timeStamp: 16, target: card }).prevented, true);
+    // Two-finger movement during the pinch neither pans nor reaches the terminal under the pointer.
+    assert.equal(wheel({ deltaX: 3, deltaY: 5, timeStamp: 20 }).defaultPrevented, true);
+    assert.equal(wheel({ target: card, deltaY: 5, timeStamp: 24 }).defaultPrevented, true);
+    gesture('gesturechange', { scale: 1.5, clientX: 600, clientY: 300, timeStamp: 32 });
+    gesture('gestureend', { scale: 1.5, timeStamp: 48 });
+    assert.equal(nativeWheels, 0);
+    const zoomed = json(h.context, 'workspace.camera');
+    assert.ok(Math.abs(zoomed.z - Math.min(1.5, before.z * 1.5)) < 1e-9);
+    assert.ok(Math.abs((600 - before.x) / before.z - (600 - zoomed.x) / zoomed.z) < 1e-9, 'the point under the pointer stays put');
+    assert.ok(Math.abs((300 - before.y) / before.z - (300 - zoomed.y) / zoomed.z) < 1e-9);
+    // Scrolling that trails the pinch is consumed until it pauses; then two fingers pan again.
+    assert.equal(wheel({ deltaY: 2, timeStamp: 150 }).defaultPrevented, true);
+    assert.deepEqual(json(h.context, 'workspace.camera'), zoomed);
+    wheel({ deltaY: 2, timeStamp: 400 });
+    assert.deepEqual(json(h.context, 'workspace.camera'), { ...zoomed, y: zoomed.y - 2 });
+    // Pinching out zooms out.
+    gesture('gesturestart', { scale: 1, clientX: 600, clientY: 300, timeStamp: 1000 });
+    gesture('gesturechange', { scale: .5, clientX: 600, clientY: 300, timeStamp: 1016 });
+    gesture('gestureend', { scale: .5, timeStamp: 1032 });
+    assert.ok(Math.abs(json(h.context, 'workspace.camera.z') - zoomed.z * .5) < 1e-9);
+});
+
+test('a pinch does not zoom in Focus mode or before initialization', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const h = await bootSizedTerminals(board, { platform: 'darwin' });
+    vm.runInContext('setFocus(workspace.cards[0].id)', h.context);
+    const before = json(h.context, 'workspace.camera');
+    for (const [type, scale] of [['gesturestart', 1], ['gesturechange', 1.4], ['gestureend', 1.4]]) {
+        assert.equal(pinch(h)(type, { scale, clientX: 300, clientY: 300, timeStamp: 0 }).prevented, true, 'the page never magnifies');
+    }
+    assert.deepEqual(json(h.context, 'workspace.camera'), before);
+    assert.equal(canvasWheel(h)({ target: wheelSurface('.terminal-card'), deltaY: 7, timeStamp: 20 }).defaultPrevented, true);
+    assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), true);
+    const loading = await boot(createWorkspace(), { initialized: false, platform: 'darwin' });
+    const camera = json(loading.context, 'workspace?.camera ?? null');
+    pinch(loading)('gesturestart', { scale: 1 }); pinch(loading)('gesturechange', { scale: 2 });
+    assert.deepEqual(json(loading.context, 'workspace?.camera ?? null'), camera);
+});
+
+test('macOS guidance describes trackpad panning and pinch zoom', async () => {
+    const mac = await boot(createWorkspace(), { platform: 'darwin' }), windows = await boot(createWorkspace());
+    assert.equal(mac.elements.get('#footer-hint').textContent, 'Drag or two-finger scroll to explore · Pinch to zoom');
+    assert.notEqual(windows.elements.get('#footer-hint').textContent, mac.elements.get('#footer-hint').textContent);
+    windows.elements.get('#help').onclick();
+    assert.match(windows.elements.get('#info-content').innerHTML, /two-finger scroll on a Mac trackpad.*Zoom at pointer on a Mac trackpad<\/span><kbd>Pinch/);
+    assert.match(windows.elements.get('#info-content').innerHTML, /On a Mac trackpad, two-finger scrolling over empty canvas or a terminal card pans/);
 });
 
 test('a canvas gesture consumes crossings into terminals until 200 ms without input', async () => {
