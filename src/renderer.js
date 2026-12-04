@@ -1827,7 +1827,27 @@ function zoomFromWheel(event, delta = event.deltaY) {
     zoom(Math.exp(-delta * .002), { x: point.x - rect.left, y: point.y - rect.top });
 }
 const WHEEL_GESTURE_GAP = 200, WHEEL_ZOOM_THRESHOLD = 4;
-let plainWheelGesture = null;
+let plainWheelGesture = null, pinchGesture = null, hostPlatform = '';
+const PINCH = {};
+function wheelPixels(event, delta, page) {
+    return delta * (event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? page : 1);
+}
+// On macOS a trackpad pans the canvas with two fingers and zooms with a pinch, as in Figma, while a
+// mouse wheel keeps zooming. WebKit reports both as pixel deltas, so tell them apart by their values:
+// a trackpad sends whole pixels, and a mouse wheel sends fixed-point line counts times 40, which are
+// fractional, or whole lines (multiples of 40) with acceleration turned off. Horizontal movement only
+// comes from a trackpad, or from a tilt wheel or Shift, which pan horizontally too.
+function trackpadWheel(event) {
+    if (hostPlatform !== 'darwin' || event.deltaMode !== 0) return false;
+    if (event.deltaX) return true;
+    return Number.isInteger(event.deltaY) && event.deltaY % 40 !== 0;
+}
+function panFromWheel(event) {
+    const cam = workspace.camera;
+    cam.x = clampCoordinate(cam.x - wheelPixels(event, event.deltaX, viewport.clientWidth));
+    cam.y = clampCoordinate(cam.y - wheelPixels(event, event.deltaY, viewport.clientHeight));
+    renderCamera(); changed();
+}
 function plainWheelDestination(target) {
     const control = target.closest('.terminal-card, .canvas-item, .canvas-line')
         || target.closest('.canvas-toolbar, .create-toolbar, .style-toolbar, .minimap, .exit-focus')
@@ -1836,28 +1856,64 @@ function plainWheelDestination(target) {
     // Only known background surfaces count as empty; other UI keeps its native scrolling.
     return target === viewport || target === world || target.closest('.empty-state') ? viewport : target;
 }
-window.addEventListener('blur', () => { plainWheelGesture = null; });
+window.addEventListener('blur', () => { plainWheelGesture = null; pinchGesture = null; });
 // Capture before xterm or the minimap can consume the event. Crossing destinations consumes the
 // remainder of the gesture there, so canvas zoom cannot turn into terminal scrolling or vice versa.
+// A trackpad pan that starts on empty canvas keeps panning, momentum included, as terminals and
+// items slide under the pointer.
 viewport.addEventListener('wheel', event => {
     if (!ready || focused || event.ctrlKey || event.metaKey) { plainWheelGesture = null; return; }
     const destination = plainWheelDestination(event.target), now = event.timeStamp ?? Date.now();
     if (!plainWheelGesture || now - plainWheelGesture.time >= WHEEL_GESTURE_GAP || now < plainWheelGesture.time) {
-        plainWheelGesture = { destination, time: now, delta: 0 };
+        plainWheelGesture = { destination, time: now, delta: 0, pan: destination === viewport && trackpadWheel(event) };
     }
-    plainWheelGesture.time = now;
-    if (destination !== plainWheelGesture.destination) {
+    const gesture = plainWheelGesture;
+    gesture.time = now;
+    // A gesture that moves sideways came from a trackpad after all.
+    if (gesture.destination === viewport && !gesture.pan && event.deltaX && trackpadWheel(event)) gesture.pan = true;
+    if (gesture.pan) {
+        event.preventDefault(); event.stopPropagation();
+        panFromWheel(event); return;
+    }
+    if (destination !== gesture.destination) {
         event.preventDefault(); event.stopPropagation(); return;
     }
     if (destination !== viewport || !event.deltaY) return;
     event.preventDefault(); event.stopPropagation();
-    const delta = event.deltaY * (event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? viewport.clientHeight : 1);
+    const delta = wheelPixels(event, event.deltaY, viewport.clientHeight);
     // Ignore tiny direction reversals rather than letting trackpad noise shake the camera.
     if (Math.sign(delta) !== Math.sign(plainWheelGesture.delta)) plainWheelGesture.delta = 0;
     plainWheelGesture.delta += delta;
     if (Math.abs(plainWheelGesture.delta) < WHEEL_ZOOM_THRESHOLD) return;
     zoomFromWheel(event, plainWheelGesture.delta);
     plainWheelGesture.delta = 0;
+}, { capture: true, passive: false });
+// A trackpad pinch zooms the canvas around the pointer, over terminals and items too. WebKit on macOS
+// reports it as gesture events whose `scale` grows from 1 over the gesture (other engines send Ctrl +
+// wheel, handled above). While it lasts, and until scrolling pauses after it, plain wheel events are
+// consumed, so the fingers' movement cannot also pan the canvas or scroll a terminal.
+function holdWheelForPinch(event) {
+    plainWheelGesture = { destination: PINCH, time: event.timeStamp ?? Date.now(), delta: 0, pan: false };
+}
+viewport.addEventListener('gesturestart', event => {
+    event.preventDefault();
+    pinchGesture = ready && !focused ? { scale: 1 } : null;
+    holdWheelForPinch(event);
+}, { capture: true, passive: false });
+viewport.addEventListener('gesturechange', event => {
+    event.preventDefault();
+    if (!pinchGesture) return;
+    holdWheelForPinch(event);
+    if (!ready || focused || !(event.scale > 0)) return;
+    const rect = viewport.getBoundingClientRect(), x = event.clientX, y = event.clientY;
+    const point = Number.isFinite(x) && Number.isFinite(y) ? { x: x - rect.left, y: y - rect.top } : undefined;
+    zoom(event.scale / pinchGesture.scale, point);
+    pinchGesture.scale = event.scale;
+}, { capture: true, passive: false });
+viewport.addEventListener('gestureend', event => {
+    event.preventDefault();
+    if (pinchGesture) holdWheelForPinch(event);
+    pinchGesture = null;
 }, { capture: true, passive: false });
 // Ctrl/Cmd + wheel scales a terminal's text anywhere in Focus mode, and over the selected terminal on
 // the canvas while its output is showing; everywhere else the listener below zooms the canvas. This
@@ -2771,7 +2827,7 @@ viewport.addEventListener('drop', event => {
 });
 document.querySelectorAll('[data-close]').forEach(button => button.onclick = () => button.closest('dialog').close());
 function info(title, body) { $('#info-title').textContent = title; $('#info-content').innerHTML = body; $('#info-dialog').showModal(); }
-$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Save / open workspace</span><kbd>Ctrl S / Ctrl O</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Reveal sidebar search</span><kbd>/</kbd><span>Find terminal (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll or two-finger scroll over empty canvas to zoom at the pointer. Plain scrolling over terminals, board items, and controls keeps its usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">Sidebar search and Ctrl Alt Shift + arrow keys apply to the current canvas. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
+$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Save / open workspace</span><kbd>Ctrl S / Ctrl O</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Reveal sidebar search</span><kbd>/</kbd><span>Find terminal (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag / two-finger scroll on a Mac trackpad</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll on Windows and Linux</kbd><span>Zoom at pointer on a Mac trackpad</span><kbd>Pinch</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll or two-finger scroll over empty canvas to zoom at the pointer. Plain scrolling over terminals, board items, and controls keeps its usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">On a Mac trackpad, two-finger scrolling over empty canvas pans in any direction instead, and keeps panning as terminals pass under the pointer; pinch to zoom anywhere on the canvas. A mouse wheel still zooms over empty canvas.</p><p class="info-note">Sidebar search and Ctrl Alt Shift + arrow keys apply to the current canvas. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
 $('#plugins').onclick = () => info('One canvas. More possibilities.', '<p class="info-copy">Terminal Canvas starts with a terminal card type and a desktop host API. This is the foundation for bringing other tools into the workspace.</p><p class="info-note"><strong>WebCanvas · Planned</strong><br>Browser cards alongside AI terminals, using isolated browser views. Plugin loading and browser integration are not implemented in this version.</p>');
 document.addEventListener('keydown', event => {
     if (!ready || event.isComposing || document.querySelector('dialog[open]')) return;
@@ -3055,7 +3111,12 @@ if (bridge) {
     });
     run(async () => {
         const initial = await invoke('initialize'); profiles = initial.profiles;
-        pointerPlatform = initial.platform;
+        pointerPlatform = hostPlatform = initial.platform;
+        if (hostPlatform === 'darwin') {
+            $('#footer-hint').textContent = 'Drag or two-finger scroll to explore · Pinch to zoom';
+            const label = viewport.getAttribute('aria-label');
+            if (label) viewport.setAttribute('aria-label', label.replace('Scroll empty space to zoom;', 'Scroll with two fingers on a trackpad to pan, and pinch to zoom; Scroll a mouse wheel over empty space to zoom;'));
+        }
         $('#platform-chrome').media = initial.platform === 'darwin' ? 'all' : 'not all';
         for (const p of profiles) {
             const option = document.createElement('option'); option.value = p.id; option.textContent = p.name; $('#profile').append(option);
