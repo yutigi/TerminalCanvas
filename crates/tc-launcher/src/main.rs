@@ -253,7 +253,8 @@ mod tests {
 
     impl Folder {
         fn new() -> Folder {
-            let root = std::env::temp_dir().join(format!("tc-launcher-{}-{}", std::process::id(), unique()));
+            // Tests run in parallel, so each needs its own folder: a clock reading is not unique enough.
+            let root = std::env::temp_dir().join(format!("tc-launcher-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(root.join(VERSIONS)).unwrap();
             fs::write(root.join(APP), "launcher").unwrap();
             Folder(root)
@@ -275,13 +276,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
-    }
-
-    fn unique() -> u128 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
     }
 
     /// A started app: `confirm` writes the confirmation the real app writes once its window has

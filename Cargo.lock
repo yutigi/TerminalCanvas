@@ -4646,6 +4646,7 @@ version = "0.2.1"
 dependencies = [
  "tauri-winres",
  "tc-core",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 
