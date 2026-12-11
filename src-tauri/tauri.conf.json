@@ -25,7 +25,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEyNTI2NUVFNUNFRDYzN0YKUldSL1krMWM3bVZTb3BJcGdQSFlBTzBoMGVBUVlqWEdRQmVuUGNrTFRIclZRZldtczlCYytKVEoK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAwRTQwOTZCNDdBNEE5REQKUldUZHFhUkhhd25rQUhPYkdqa3RNYm1mTWphZ1RmcmtTd2svNlptcWh0QXlXM01zOVZkQkpleWIK",
       "endpoints": ["https://github.com/yutigi/TerminalCanvas/releases/latest/download/latest.json"],
       "requireSignedVersion": true,
       "windows": { "installMode": "passive" }
