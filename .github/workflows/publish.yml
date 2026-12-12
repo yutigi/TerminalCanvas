@@ -66,7 +66,8 @@ jobs:
     needs: verify
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: true
+      # Finish every platform, so one failure does not hide another.
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
@@ -96,9 +97,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - name: Install Linux webview and AppImage libraries
+      - name: Install Linux webview and AppImage libraries, and GCC 12
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+        run: |
+          sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils g++-12
+          # ada-url needs a constexpr std::string (GCC 12); Ubuntu 22.04 defaults to GCC 11.
+          echo "CXX=g++-12" >> "$GITHUB_ENV"
       - name: Install development dependencies
         run: npm ci
       - name: Install the pinned stable Tauri 2 CLI
