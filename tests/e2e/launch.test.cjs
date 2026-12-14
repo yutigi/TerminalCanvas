@@ -144,6 +144,52 @@ createInterface({ input: process.stdin }).on('line', line => console.log('REPLY 
     await screenshot(h.page, 'interactive-codex-workers');
 });
 
+test('a requested watcher opens one linked shell, logs its output, and stops without the watched terminal', windows, async t => {
+    const h = await launch({ clean: true }); t.after(() => h.dispose());
+    const project = await fs.mkdtemp(path.join(root, '.cache', 'tauri-watcher-'));
+    await h.page.evaluate(async () => loadWorkspace((await invoke('new')).workspace));
+    const source = await startTerminal(h.page, { title: 'Source', cwd: project });
+    await until(async () => !(await directory(h.page, source)).warning, 'The source shell did not become idle.');
+
+    // The launch the skill's section 6 prescribes, with a harmless watch command.
+    const report = path.join(project, 'watcher.json');
+    const watch = 'while ($true) { Write-Output WATCH_TICK; Start-Sleep -Milliseconds 500 }';
+    await input(h.page, source.id, `& $env:TC_HOOK new-terminal --profile shell --title 'Watcher: Source' --command ${psQuote(watch)} --log --json | Set-Content -LiteralPath ${psQuote(report)}\r`);
+    const answer = await until(async () => JSON.parse(await fs.readFile(report, 'utf8')), 'No watcher launch response.');
+    assert.equal(answer.status, 'opened', JSON.stringify(answer));
+    assert.equal(answer.parent, source.id);
+    assert.ok(answer.card && answer.card !== source.id);
+    assert.ok(answer.log);
+    const { cards, items } = await h.page.evaluate(() => workspace);
+    assert.deepEqual(cards.map(({ id, title, profile }) => ({ id, title, profile })),
+        [{ id: source.id, title: 'Source', profile: source.profile }, { id: answer.card, title: 'Watcher: Source', profile: 'shell' }]);
+    assert.deepEqual(items.filter(item => item.type === 'line').map(({ start, end, arrow }) => ({ start, end, arrow })),
+        [{ start: { id: source.id }, end: { id: answer.card }, arrow: true }]);
+    await until(async () => /^WATCH_TICK$/m.test(await fs.readFile(answer.log, 'utf8').catch(() => '')), 'The watcher log has no output.');
+
+    // The watched terminal stays usable while the watcher runs.
+    await until(async () => !(await directory(h.page, source)).warning, 'The source shell did not return to its prompt.');
+    await input(h.page, source.id, 'Write-Output (40 + 2)\r');
+    await until(async () => hasOutputLine(await h.output(source.id), '42'), 'The source shell did not accept input.');
+
+    // Ctrl+C sent to the watcher's card ends its command only.
+    const stop = path.join(project, 'stop.json');
+    await input(h.page, source.id, `[char]3 | & $env:TC_HOOK send-input --to ${psQuote(answer.card)} --stdin --json | Set-Content -LiteralPath ${psQuote(stop)}\r`);
+    const stopped = await until(async () => JSON.parse(await fs.readFile(stop, 'utf8')), 'No stop response.');
+    assert.equal(stopped.status, 'sent', JSON.stringify(stopped));
+    assert.equal(stopped.card, answer.card);
+    const watcher = cards[1];
+    await until(async () => !(await directory(h.page, watcher)).warning, 'The watcher command did not stop.');
+    const ticks = async () => ((await fs.readFile(answer.log, 'utf8')).match(/^WATCH_TICK$/gm) || []).length;
+    const before = await ticks();
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    assert.equal(await ticks(), before, 'The watcher kept printing after Ctrl+C.');
+    assert.deepEqual(await h.page.evaluate(ids => ids.map(id => sessions.get(id).status), [source.id, answer.card]), ['running', 'running']);
+    assert.equal((await h.state()).host.running, 2);
+    assert.equal(await h.page.evaluate(() => workspace.cards.length), 2);
+    await screenshot(h.page, 'shell-watcher');
+});
+
 const target = process.env.CARGO_TARGET_DIR || path.join(root, 'target');
 const hook = path.resolve(root, target, 'debug/tc-hook.exe');
 // Runs tc-hook as a program outside the canvas would, against the isolated test profile.
