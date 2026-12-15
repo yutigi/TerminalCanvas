@@ -275,3 +275,22 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 .snap-guides{position:absolute;left:0;top:0;pointer-events:none;z-index:999999999}.viewport.focus-mode .snap-guides{display:none}
 .snap-guide{position:absolute;--guide:calc(1px / var(--camera-zoom,1));border:0 solid #f472b6}.snap-guide.vertical{width:0!important;border-left-width:var(--guide);margin-left:calc(var(--guide) / -2)}.snap-guide.horizontal{height:0!important;border-top-width:var(--guide);margin-top:calc(var(--guide) / -2)}
 .snap-guide.size::before,.snap-guide.size::after{content:'';position:absolute;border:0 solid #f472b6}.snap-guide.size.horizontal::before,.snap-guide.size.horizontal::after{top:calc(var(--guide) * -4.5);height:calc(var(--guide) * 8);border-left-width:var(--guide)}.snap-guide.size.horizontal::before{left:0}.snap-guide.size.horizontal::after{right:calc(var(--guide) * -1)}.snap-guide.size.vertical::before,.snap-guide.size.vertical::after{left:calc(var(--guide) * -4.5);width:calc(var(--guide) * 8);border-top-width:var(--guide)}.snap-guide.size.vertical::before{top:0}.snap-guide.size.vertical::after{bottom:calc(var(--guide) * -1)}
+/* The footer's View menu toggles the top bar and sidebar and lists the canvases (#89). */
+.footer-menu-button{display:inline-flex;gap:5px;width:auto;padding:0 6px;margin-right:0;font-size:9px}.footer-menu-button svg{width:12px;height:12px}
+.view-menu{right:40px;display:flex;flex-direction:column;max-width:320px;max-height:calc(100vh - 60px)}
+.view-menu-separator{flex-shrink:0;height:1px;margin:6px 3px;background:var(--line)}
+.view-menu .settings-menu-label small{display:block;letter-spacing:0;margin-top:4px;font-size:8px}
+.view-canvases{display:flex;flex-direction:column;min-height:0;overflow-y:auto}
+.view-menu .view-canvas{flex-shrink:0;display:block;padding:7px 9px 7px 25px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;position:relative}
+.view-menu .view-canvas[aria-checked="true"]{color:var(--accent)}.view-menu .view-canvas[aria-checked="true"]::before{content:'';position:absolute;left:11px;top:50%;width:5px;height:5px;margin-top:-2.5px;border-radius:50%;background:var(--accent)}
+/* The top bar's own hide button leads its actions, which stay right-aligned: Save and New terminal keep their places. */
+.topbar-hide{width:35px;padding:0;color:#8f98a7}.topbar-hide svg{width:15px;height:15px}
+/* Narrow windows space the actions 7px apart instead of 10px; the margin keeps the group 45px wider at every size. */
+@media(max-width:1200px){.topbar-hide{margin-right:3px}}
+/* Hidden terminal title bars (#89): the terminal fills its card. A 6px grip over the body's top padding
+   reveals the title bar over the terminal; hovering it or focusing its controls keeps it shown. */
+.card-grip{display:none}
+.terminal-titles-hidden .card-directory{display:none}
+.terminal-titles-hidden .card-grip{display:block;position:absolute;left:0;right:0;top:0;height:6px;z-index:4;cursor:grab;touch-action:none}
+.terminal-titles-hidden .card-header{position:absolute;left:0;right:0;top:0;z-index:3;opacity:0;pointer-events:none;box-shadow:0 6px 18px #0006}
+.terminal-titles-hidden :is(.card-grip:hover + .card-header,.card-header:hover,.card-header:focus-within){opacity:1;pointer-events:auto}
