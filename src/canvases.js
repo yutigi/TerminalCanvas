@@ -3,7 +3,7 @@
 'use strict';
 let canvasStates = [], activeCanvas = null, canvasExtended = false, canvasMutation = false;
 const canvasNavigationControl = element => element?.closest?.('.canvas-manager') || element?.closest?.('.canvas-caption, .canvas-preview-activate');
-function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48, z: 1 }, cards = [], items = [], selected, focused, split = null, dock = null } = {}) {
+function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48, z: 1 }, cards = [], items = [], selected, focused, split = null, dock = null, bundles = [] } = {}) {
     // Pinned terminals stay in the dock, out of Focus and the split view, which needs its Focus
     // terminal to be one of its panes.
     dock = canvasDock(dock, cards);
@@ -12,7 +12,7 @@ function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48,
     if (split?.cardIds.some(card => pinned.has(card))) split = null;
     if (pinned.has(focused)) focused = undefined;
     if (split && !split.cardIds.includes(focused)) focused = split.cardIds[0];
-    return { id, name, board: { version: 3, name: '', camera, cards, items }, selected, focused, split, dock,
+    return { id, name, board: { version: 3, name: '', camera, cards, items }, selected, focused, split, dock, bundles: boardBundles(bundles, cards, dock),
         selection: new Set(selected ? [selected] : []), history: { undo: [], redo: [] },
         clearedRedo: { step: null, redo: [] }, sharedItemJson: new Map(), activity: '', typing: false, focusSidebarRevealed: false };
 }
@@ -34,12 +34,15 @@ function workspaceSnapshot() {
             ...(canvas.selected && [...canvas.board.cards, ...canvas.board.items].some(item => item.id === canvas.selected) ? { selected: canvas.selected } : {}),
             ...(canvas.focused && canvas.board.cards.some(card => card.id === canvas.focused) ? { focused: canvas.focused } : {}),
             ...(canvas.focused && validSplit(canvas.split, canvas.board.cards) ? { split: validSplit(canvas.split, canvas.board.cards) } : {}),
-            ...(canvasDock(canvas.dock, canvas.board.cards) ? { dock: canvasDock(canvas.dock, canvas.board.cards) } : {}) }));
+            ...(canvasDock(canvas.dock, canvas.board.cards) ? { dock: canvasDock(canvas.dock, canvas.board.cards) } : {}),
+            ...(savedBundles(canvas).length ? { bundles: savedBundles(canvas) } : {}) }));
         snapshot.activeCanvas = activeCanvas.id;
         if (canvasPaneTree) snapshot.canvasLayout = canvasPaneTreeForFile(canvasPaneTree);
     }
     return snapshot;
 }
+const savedBundles = canvas => Geometry.validBundles(canvas.bundles, canvas.board.cards.map(card => card.id),
+    Geometry.dockTerminals(canvasDock(canvas.dock, canvas.board.cards)?.layout));
 function canvasForCard(id) { return canvasStates.find(canvas => canvas.board.cards.some(card => card.id === id)); }
 function anyCard(id) { return canvasForCard(id)?.board.cards.find(card => card.id === id); }
 function workspaceItemCount() { return canvasStates.reduce((count, canvas) => count + canvas.board.items.length, 0); }
@@ -72,11 +75,13 @@ function renderCanvases() {
 }
 function markCanvasActivity(s, activity) {
     if (!s) return;
-    const pane = Geometry.dockPane((s.canvas === activeCanvas ? dock : s.canvas.dock)?.layout, s.card.id);
+    // A hidden tab, in the dock or a bundle, marks its tab.
+    const bundle = bundleOf(s.card.id, s.canvas.board);
+    const pane = Geometry.dockPane((bundle || (s.canvas === activeCanvas ? dock : s.canvas.dock))?.layout, s.card.id);
     if (pane?.tabs && pane.cardId !== s.card.id && s.tabActivity !== activity && s.tabActivity !== 'Exited'
         && !(s.tabActivity === 'Bell' && activity === 'New output')) {
         s.tabActivity = activity;
-        if (s.canvas === activeCanvas) refreshDockTabs();
+        if (s.canvas === activeCanvas) { refreshDockTabs(); refreshBundleTabs(); }
     }
     if (isCanvasVisible(s.canvas) || s.canvas.activity === 'Exited' || s.canvas.activity === activity
         || (s.canvas.activity === 'Bell' && activity === 'New output')) return;
@@ -103,7 +108,7 @@ function revealCanvas(canvas, { restoreKeyboard = true } = {}) {
     }
     focused = canvas.focused || null; split = focused ? canvas.split || null : null; dock = canvas.dock || null;
     focusSidebarRevealed = canvas.focusSidebarRevealed;
-    renderCanvasPanes(); renderDock(); renderFocus();
+    renderCanvasPanes(); renderDock(); renderBundles(); renderFocus();
     // The saved camera already belongs to this canvas's Focus/sidebar state. Reapplying
     // the chrome must not compensate it again on every trip between canvases.
     renderSidebar({ preserveCenter: false });

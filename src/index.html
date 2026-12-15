@@ -25,6 +25,7 @@
     <script src="./clipboard.js" defer></script>
     <script src="./canvases.js" defer></script>
     <script src="./canvas-panes.js" defer></script>
+    <script src="./bundles.js" defer></script>
     <script src="./renderer.js" defer></script>
     <script src="./remote-ui.js" defer></script>
 </head>
@@ -106,14 +107,14 @@
                 <button id="canvas-tab-add" class="icon-button" data-icon="plus" title="New canvas (Ctrl+Shift+K)" aria-label="New canvas"></button>
                 <button id="canvas-tile" class="icon-button" data-icon="columns" title="Arrange canvas panes" aria-label="Arrange canvas panes" aria-haspopup="dialog" disabled></button>
             </div>
-            <div class="bar-actions"><label class="theme-control" for="workspace-theme">Default theme <select id="workspace-theme"><option value="current">Current</option><option value="midnight">Midnight</option><option value="paper">Paper</option></select></label><button id="pointers-pause" hidden aria-pressed="false">Pause automations</button><button id="arrange"><span data-icon="grid"></span>Arrange</button><button id="terminal-stack" hidden><span data-icon="columns"></span>Stack tabs</button><button id="focus-toggle" disabled><span data-icon="maximize"></span>Focus</button><span class="bar-divider"></span><button id="fit"><span data-icon="scan"></span>Fit canvas</button></div>
+            <div class="bar-actions"><label class="theme-control" for="workspace-theme">Default theme <select id="workspace-theme"><option value="current">Current</option><option value="midnight">Midnight</option><option value="paper">Paper</option></select></label><button id="pointers-pause" hidden aria-pressed="false">Pause automations</button><button id="arrange"><span data-icon="grid"></span>Arrange</button><button id="terminal-bundle" hidden title="Put the selected terminals side by side in one card"><span data-icon="layout"></span>Bundle</button><button id="terminal-stack" hidden><span data-icon="columns"></span>Stack tabs</button><button id="focus-toggle" disabled><span data-icon="maximize"></span>Focus</button><span class="bar-divider"></span><button id="fit"><span data-icon="scan"></span>Fit canvas</button></div>
         </div>
         <div id="canvas-stage" class="canvas-stage">
         <div id="board-area" class="board-area" role="group">
         <div id="dock" class="dock" role="region" aria-label="Pinned terminals" hidden><div id="dock-dividers"></div><div id="dock-drop" class="dock-drop" hidden></div></div>
         <div id="dock-resize" class="dock-resize" role="separator" aria-orientation="vertical" aria-label="Resize the dock" tabindex="0" hidden></div>
         <section id="viewport" class="viewport" tabindex="0" aria-label="Terminal canvas. Drag empty space to pan; Shift and drag to select an area; Scroll empty space to zoom; Control or Command and scroll zooms elsewhere. Control Alt Shift and arrow keys move to the nearest terminal; Enter types in it; Control Shift E returns here.">
-            <div id="world" class="world"><svg id="line-layer" class="line-layer" width="1" height="1" aria-hidden="true"></svg><div id="draft" class="draft" hidden></div><div id="selection-box" class="selection-box" hidden></div><div id="snap-guides" class="snap-guides" aria-hidden="true"></div></div>
+            <div id="world" class="world"><svg id="line-layer" class="line-layer" width="1" height="1" aria-hidden="true"></svg><div id="draft" class="draft" hidden></div><div id="selection-box" class="selection-box" hidden></div><div id="bundle-drop" class="bundle-drop" hidden></div><div id="snap-guides" class="snap-guides" aria-hidden="true"></div></div>
             <div id="empty-state" class="empty-state">
                 <div class="empty-eyebrow"><span class="status-dot"></span>YOUR NEXT IDEA STARTS HERE</div>
                 <div class="terminal-art" aria-hidden="true"><div class="art-back art-left"><span>CC</span><i></i><i></i><i></i></div><div class="art-back art-right"><span>GM</span><i></i><i></i><i></i></div><div class="art-front"><div><b></b><b></b><b></b><span>terminal canvas</span></div><p><span>❯</span> <em></em></p><i></i><i></i></div></div>

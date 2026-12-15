@@ -48,6 +48,7 @@ even without command-line flags. Release builds reject the `e2e` feature.
 - **Arrange** lays out terminals joined by lines or arrows as left-to-right flows in connector direction, with branches stacked below. Separate flows stack in order, and unconnected terminals follow in a grid. Terminals keep their sizes and connectors, and the layout starts at the terminals' current top-left corner. Other board items stay put: the terminals move down until they clear notes, text, shapes, and images, but may sit over frames. Arranging again changes nothing, and one undo restores the previous layout. Press **F** to arrange only the selected terminals, notes, text, shapes, and images the same way, keeping them clear of everything else; with nothing selected, F does nothing.
 - Select two to four terminals and press **Focus** or **Ctrl + Shift + F** for a split view of them. See [Split view](#split-view).
 - Pin terminals in a dock beside the canvas and arrange them in nested splits while you keep working on the canvas. See [Dock](#dock).
+- Drop a terminal on another to **bundle** them: one card that holds several terminals in splits and tabs and moves as one. See [Bundles](#bundles).
 - Select a terminal and use the canvas style bar to color its frame/title bar. The same seven colors work across terminals and board items; **Default color** restores the original look. Profile badges keep identifying the terminal's tool. Card colors also appear in the sidebar and minimap.
 - Choose **Default theme** above the canvas for all terminals, or **Theme** in the selected terminal's style bar to override it. **Workspace default** clears an override; **Current** explicitly keeps the original theme. Current, Midnight (dark blue), and Paper (light) include complete ANSI palettes. Changes apply immediately, preserving running shells and scrollback. Themes and colors are saved in the workspace and support undo/redo. Duplicate copies the source card's color and theme override.
 - Use **Hide sidebar** or **Show sidebar** in the top bar, or press **Ctrl/Cmd + Shift + B**, including while typing in a terminal. In compact windows, the button displays a sidebar icon. Click a sidebar section heading to collapse it and keep its terminal count visible. Press **/** outside text fields and terminals to reveal the sidebar search. Your sidebar preference is remembered on this device. Focus mode hides the sidebar automatically, and toggling it or opening sidebar search there only reveals it for that Focus visit.
@@ -233,6 +234,31 @@ Each canvas saves its dock in the workspace file, so opening the workspace bring
 gives a single-canvas workspace canvas metadata, older versions ignore it, and in the browser every client keeps its
 own dock. Pinning and arranging are not undo steps; unpinning a terminal onto a spot of the canvas moves it there as
 one.
+
+### Bundles
+
+A bundle is one card on the canvas that holds several terminals, in nested splits and tabs like the dock's. It is
+separate from groups (**Ctrl + G**), which only select and move board elements together.
+
+- Drag a terminal by its header onto another terminal on the canvas. Near an edge, a highlight shows the half it
+  will take, side by side or stacked; in the middle, a dashed highlight means it joins that terminal as a tab.
+  Release to bundle them. Hold Alt to move the card freely instead. Or select two or more terminals and choose
+  **Bundle** to put them side by side.
+- The bundle's own header bar moves the whole card, and its lower-right corner resizes it. It snaps, joins frames,
+  arranges, and is selected as one card. Drag a divider between two terminals, or focus it with Tab and use the
+  arrow keys (Shift for larger steps), to share the room differently.
+- A terminal's own header drags that terminal alone: onto an edge or the middle of another pane, into another
+  bundle, onto the dock, or out onto the canvas, where it lands under the pointer at the size of its pane. Released
+  over its own bundle, it stays. Tabs work like the dock's, and dragging a tab moves its terminal the same way.
+- **Unbundle** in the bundle's header returns every terminal to its own card where its pane was. A bundle left with
+  one terminal, by closing, pinning, or dragging the others out, ends.
+- Each terminal keeps running, typing, and resizing its text as usual. Connectors meet each terminal's pane, and
+  Ctrl + Alt + Shift + arrow keys move between panes. Focus and the split view show bundled terminals on their own.
+
+Each canvas saves its bundles in the workspace file. Every terminal of a bundle keeps the bundle's place and size,
+so older versions show them as overlapping cards. Bundling, unbundling, moving terminals between panes, and
+dividers are undo steps; undo never starts or stops a terminal. Bundles are shared layout, so the browser shows the
+desktop's bundles. Work tracked in [#98](https://github.com/yutigi/TerminalCanvas/issues/98).
 
 ### Board items
 
