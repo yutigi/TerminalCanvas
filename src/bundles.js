@@ -123,8 +123,11 @@ function bundleTerminal(id, target, zone) {
     recordChange(() => {
         if (from && from !== into) removeFromBundle(id);
         if (into) {
+            // Read the bundle's place first: a terminal joining on the left or top becomes its first
+            // terminal, whose rectangle names the bundle's.
+            const rect = bundleRect(into);
             into.layout = layout;
-            Object.assign(card, bundleRect(into));
+            Object.assign(card, rect);
             return;
         }
         const rect = joinedRect(host, size, zone);

@@ -5407,3 +5407,27 @@ test('the Bundle button puts selected terminals side by side, and Unbundle retur
     assert.deepEqual(json(context, 'activeCanvas.bundles'), []);
     assert.deepEqual(json(context, 'ids.map(id => findCard(id).x)'), [0, 700, 2000]);
 });
+
+test('a terminal joining a bundle on its left or top side takes the bundle\'s place, not the other way round', async () => {
+    const board = splitBoard(0, 1000, 2000, 3000), [a, b, c, d] = board.cards.map(card => card.id);
+    board.camera = { x: 0, y: 0, z: 1 };
+    const { elements, context } = await boot(board);
+    bundleView(elements);
+    context.ids = [a, b, c, d];
+    vm.runInContext('bundleTerminal(ids[1], ids[0], "right")', context);
+    const rect = id => json(context, `(c => [c.x, c.y, c.w, c.h])(findCard(${JSON.stringify(id)}))`);
+    const bundle = rect(a);
+    // c becomes the bundle's first terminal; the bundle stays where it was.
+    vm.runInContext('bundleTerminal(ids[2], ids[0], "left")', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout.children.map(child => child.cardId)'), [c, a, b]);
+    for (const id of [a, b, c]) assert.deepEqual(rect(id), bundle, id);
+    const [frame] = bundleFrames(elements);
+    assert.deepEqual([frame.style.left, frame.style.width], ['0px', '1320px']);
+    assert.equal(styleBox(context, c)[0], '6px', 'c shows in the leftmost pane');
+    vm.runInContext('bundleTerminal(ids[3], ids[2], "top")', context);
+    for (const id of [a, b, c, d]) assert.deepEqual(rect(id), bundle, id);
+    assert.deepEqual(styleBox(context, d).slice(0, 2), ['6px', '30px']);
+    vm.runInContext('undo(); undo()', context);
+    assert.deepEqual([rect(c)[0], rect(d)[0]], [2000, 3000]);
+    for (const id of [a, b]) assert.deepEqual(rect(id), bundle, id);
+});
