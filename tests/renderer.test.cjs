@@ -501,6 +501,7 @@ async function boot(workspace, { initialized = true, respond, terminals = false,
     const elements = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(match => ['#' + match[1], new Element()]));
     elements.get('#toast').hidden = true;
     elements.get('#canvas-menu').hidden = true;
+    elements.get('#view-menu').hidden = true;
     elements.get('#minimap-map').clientWidth = 198;
     elements.get('#minimap-map').clientHeight = 120;
     const calls = [];
@@ -3726,6 +3727,270 @@ test('sidebar preferences tolerate invalid or blocked storage and camera compens
     assert.doesNotThrow(() => app.elements.get('#sidebar-toggle').click());
     assert.equal(app.elements.get('#sidebar').hidden, true);
     assert.equal(json(app.context, 'workspace.camera.x'), 100000);
+});
+
+function viewStorage(initial) {
+    const values = new Map(initial === undefined ? [] : [['terminal-canvas.view.v1', initial]]);
+    return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+}
+// Hiding the top bar gives its height to the canvas; hiding the sidebar gives its width.
+function chromeViewport({ elements }) {
+    const viewport = elements.get('#viewport');
+    Object.defineProperty(viewport, 'clientWidth', { get: () => elements.get('#sidebar').hidden ? 1350 : 1100 });
+    Object.defineProperty(viewport, 'clientHeight', { get: () => elements.get('#topbar').hidden ? 860 : 720 });
+}
+test('hiding the top bar grows the canvas without moving the board, refits terminals, and persists', async () => {
+    const storage = viewStorage(), board = createWorkspace(); board.cards.push(createCard()); board.camera = { x: 30, y: 50, z: .65 };
+    const app = await boot(board, { terminals: true, localStorage: storage }); chromeViewport(app);
+    const { context, elements, frames, calls, document } = app;
+    vm.runInContext(`
+        globalThis.resizes = [];
+        const session = sessions.get(workspace.cards[0].id);
+        session.status = 'running'; session.element.offsetWidth = 660; session.element.offsetHeight = 430;
+        session.fit = { proposeDimensions() { return { cols: 80, rows: viewport.clientHeight > 720 ? 30 : 24 }; } };
+        bridge.resize = (id, cols, rows) => resizes.push({ id, cols, rows });
+    `, context);
+    const center = () => json(context, '({ x: (viewport.clientWidth / 2 - workspace.camera.x) / workspace.camera.z, y: (viewport.clientHeight / 2 - workspace.camera.y) / workspace.camera.z })');
+    const before = center(), cards = json(context, 'workspace.cards');
+    const menu = elements.get('#view-menu'), button = elements.get('#view-menu-button');
+    assert.equal(menu.hidden, true);
+    assert.equal(elements.get('#topbar-toggle-label').textContent, 'Hide top bar');
+    button.click();
+    assert.equal(menu.hidden, false);
+    assert.equal(button.attributes.get('aria-expanded'), 'true');
+    assert.equal(document.activeElement, elements.get('#topbar-toggle'));
+    elements.get('#topbar-toggle').click();
+    for (const selector of ['#topbar', '#canvas-bar']) assert.equal(elements.get(selector).hidden, true, `${selector} collapses`);
+    assert.equal(menu.hidden, true, 'choosing an item closes the menu');
+    assert.equal(document.activeElement, button);
+    assert.equal(elements.get('#topbar-toggle-label').textContent, 'Show top bar');
+    assert.equal(elements.get('#topbar-toggle').attributes.get('aria-expanded'), 'false');
+    assert.equal(elements.get('#sidebar').hidden, false, 'the sidebar is independent of the top bar');
+    assert.deepEqual(center(), before);
+    assert.equal(json(context, 'workspace.camera.z'), .65);
+    for (const callback of frames.splice(0)) callback();
+    assert.equal(json(context, 'resizes.at(-1).rows'), 30, 'running terminals refit to the taller canvas');
+    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')), { topBarHidden: true, terminalTitlesHidden: false });
+
+    // Both kinds of chrome hidden: the View menu restores either one.
+    button.click(); elements.get('#view-sidebar-toggle').click();
+    assert.equal(elements.get('#sidebar').hidden, true);
+    assert.equal(elements.get('#view-sidebar-toggle-label').textContent, 'Show sidebar');
+    assert.equal(elements.get('#sidebar-toggle-label').textContent, 'Show sidebar');
+    assert.equal(elements.get('#topbar').hidden, true, 'the top bar is independent of the sidebar');
+    assert.deepEqual(center(), before);
+    button.click(); elements.get('#topbar-toggle').click();
+    assert.equal(elements.get('#topbar').hidden, false);
+    assert.equal(elements.get('#canvas-bar').hidden, false);
+    assert.equal(elements.get('#sidebar').hidden, true);
+    for (const callback of frames.splice(0)) callback();
+    assert.equal(json(context, 'resizes.at(-1).rows'), 24);
+    assert.deepEqual(center(), before);
+    assert.deepEqual(json(context, 'workspace.cards'), cards, 'toggling never changes the board layout');
+    assert.equal(json(context, 'boardHistory.undo.length'), 0, 'toggling adds no undo history');
+    assert.deepEqual(calls.map(call => call.action), ['initialize'], 'toggling neither autosaves nor stops terminals');
+
+    button.click(); elements.get('#topbar-toggle').click();
+    const restarted = await boot(createWorkspace(), { localStorage: storage });
+    for (const selector of ['#topbar', '#canvas-bar']) assert.equal(restarted.elements.get(selector).hidden, true, 'the preference survives a restart');
+    assert.equal(restarted.elements.get('#topbar-toggle-label').textContent, 'Show top bar');
+});
+test('Focus and workspace loads keep the hidden top bar, and hidden focus moves to the View button', async () => {
+    const board = createWorkspace(); board.cards.push(createCard(), createCard());
+    const app = await boot(board, { localStorage: viewStorage('{"topBarHidden":true}') }); chromeViewport(app);
+    const { context, elements, document } = app;
+    assert.equal(elements.get('#topbar').hidden, true);
+    vm.runInContext('setFocus(workspace.cards[0].id)', context);
+    assert.equal(elements.get('#topbar').hidden, true, 'Focus does not reveal the top bar');
+    vm.runInContext('setFocus(null)', context);
+    assert.equal(elements.get('#topbar').hidden, true);
+    vm.runInContext('loadWorkspace(JSON.parse(JSON.stringify(workspace)))', context);
+    assert.equal(elements.get('#topbar').hidden, true, 'the preference belongs to the app, not the workspace');
+    // Hiding the sidebar while the top bar hides its toggle sends focus to the View button instead.
+    elements.get('#sidebar').append(elements.get('#search'));
+    elements.get('#search').focus();
+    elements.get('#sidebar-toggle').click();
+    assert.equal(document.activeElement, elements.get('#view-menu-button'));
+    // Hiding the top bar while one of its controls has focus does the same.
+    elements.get('#view-menu-button').click(); elements.get('#topbar-toggle').click();
+    elements.get('#topbar').append(elements.get('#workspace-name'));
+    elements.get('#workspace-name').focus();
+    elements.get('#view-menu-button').click(); elements.get('#topbar-toggle').click();
+    assert.equal(elements.get('#topbar').hidden, true);
+    assert.equal(document.activeElement, elements.get('#view-menu-button'));
+});
+test('the View menu lists canvases, switches them with the top bar hidden, and dismisses like Settings', async () => {
+    const app = await boot(twoCanvases(), { localStorage: viewStorage('{"topBarHidden":true}') });
+    const { context, elements, document } = app;
+    const menu = elements.get('#view-menu'), button = elements.get('#view-menu-button'), list = elements.get('#view-canvases');
+    button.click();
+    assert.deepEqual(list.children.map(item => [item.textContent, item.getAttribute('role'), item.getAttribute('aria-checked')]),
+        [['Project 0', 'menuitemradio', 'true'], ['Project 1', 'menuitemradio', 'false']]);
+    // A rename while the menu is open shows at once; a closed menu does no work for background output.
+    vm.runInContext("canvasStates[1].name = 'Renamed'; renderCanvases()", context);
+    assert.equal(list.children[1].textContent, 'Renamed');
+    list.children[1].click();
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1');
+    assert.equal(menu.hidden, true);
+    assert.equal(document.activeElement, elements.get('#viewport'));
+    assert.equal(elements.get('#topbar').hidden, true, 'switching canvases keeps the top bar hidden');
+    vm.runInContext("canvasStates[0].name = 'Unseen'; renderCanvases()", context);
+    assert.equal(list.children[0].textContent, 'Project 0');
+    button.click();
+    assert.deepEqual(list.children.map(item => item.getAttribute('aria-checked')), ['false', 'true']);
+    // A locked canvas (here, an open dialog) refuses the switch and keeps the current one.
+    elements.get('#canvas-dialog').open = true;
+    list.children[0].click();
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1');
+    assert.equal(document.activeElement, button);
+    elements.get('#canvas-dialog').open = false;
+    // Escape and outside clicks dismiss; Settings and View never stay open together.
+    button.click();
+    menu.dispatch('keydown', { key: 'Escape' });
+    assert.equal(menu.hidden, true);
+    assert.equal(document.activeElement, button);
+    button.click(); elements.get('#settings').click();
+    assert.equal(menu.hidden, true);
+    assert.equal(elements.get('#settings-menu').hidden, false);
+    button.click();
+    assert.equal(elements.get('#settings-menu').hidden, true);
+    document.dispatch('pointerdown', { target: elements.get('#viewport') });
+    assert.equal(menu.hidden, true);
+    assert.equal(button.attributes.get('aria-expanded'), 'false');
+});
+test('the top bar hide button collapses it and Ctrl/Cmd Shift H toggles it once, also from a terminal', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const app = await boot(board, { terminals: true, localStorage: viewStorage() }); chromeViewport(app);
+    const { context, elements, document } = app;
+    context.viewport = elements.get('#viewport');
+    const hide = elements.get('#topbar-hide');
+    elements.get('#topbar').append(hide);
+    hide.focus(); hide.click();
+    assert.equal(elements.get('#topbar').hidden, true);
+    assert.equal(elements.get('#canvas-bar').hidden, true);
+    assert.equal(document.activeElement, elements.get('#view-menu-button'), 'focus leaves the hidden button for the View button');
+    const terminal = vm.runInContext('sessions.get(workspace.cards[0].id).terminal', context);
+    for (const modifier of ['ctrlKey', 'metaKey']) {
+        const key = { type: 'keydown', key: 'H', shiftKey: true, [modifier]: true, target: insideTerminal(board.cards[0].id) };
+        assert.equal(terminal.keyHandler(key), false, 'xterm leaves the shortcut to the app');
+        const before = elements.get('#topbar').hidden;
+        assert.equal(navigationKey(context, 'H', key).prevented, true);
+        assert.equal(elements.get('#topbar').hidden, !before);
+        assert.equal(elements.get('#canvas-bar').hidden, !before);
+        navigationKey(context, 'H', { ...key, repeat: true });
+        assert.equal(elements.get('#topbar').hidden, !before, 'a held key toggles once');
+        for (const extra of [{ isComposing: true }, { altKey: true }]) {
+            assert.equal(terminal.keyHandler({ ...key, ...extra }), true);
+            navigationKey(context, 'H', { ...key, ...extra });
+            assert.equal(elements.get('#topbar').hidden, !before);
+        }
+        elements.get('#info-dialog').showModal(); navigationKey(context, 'H', key);
+        assert.equal(elements.get('#topbar').hidden, !before, 'dialogs keep the shortcut');
+        elements.get('#info-dialog').close();
+    }
+    assert.equal(elements.get('#sidebar').hidden, false, 'the shortcut leaves the sidebar alone');
+});
+test('terminal title bars hide from the footer or View menu, refit terminals, persist, and keep a drag grip', async () => {
+    const storage = viewStorage(), board = createWorkspace(); board.cards.push(createCard()); board.camera = { x: 30, y: 50, z: .65 };
+    const app = await boot(board, { terminals: true, localStorage: storage });
+    const { context, elements, frames, calls, document } = app;
+    vm.runInContext(`
+        globalThis.resizes = [];
+        const session = sessions.get(workspace.cards[0].id);
+        session.status = 'running'; session.element.offsetWidth = 660; session.element.offsetHeight = 430;
+        session.fit = { proposeDimensions() { return { cols: 80, rows: document.body.classList.contains('terminal-titles-hidden') ? 28 : 24 }; } };
+        bridge.resize = (id, cols, rows) => resizes.push({ id, cols, rows });
+    `, context);
+    const button = elements.get('#titlebars-toggle'), camera = json(context, 'workspace.camera'), cards = json(context, 'workspace.cards');
+    assert.equal(elements.get('#titlebars-toggle-label').textContent, 'Hide title bars');
+    assert.equal(document.body.classList.contains('terminal-titles-hidden'), false);
+    button.click();
+    assert.equal(document.body.classList.contains('terminal-titles-hidden'), true);
+    assert.equal(elements.get('#titlebars-toggle-label').textContent, 'Show title bars');
+    assert.equal(button.title, 'Show terminal title bars (Ctrl/Cmd+Shift+T)');
+    assert.equal(button.attributes.get('aria-label'), 'Show terminal title bars');
+    assert.equal(elements.get('#titlebars-menu').attributes.get('aria-checked'), 'true');
+    assert.equal(elements.get('#titlebars-menu-label').textContent, 'Show terminal title bars');
+    for (const callback of frames.splice(0)) callback();
+    assert.equal(json(context, 'resizes.at(-1).rows'), 28, 'running terminals take the rows the title bars gave up');
+    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')), { topBarHidden: false, terminalTitlesHidden: true });
+    // The View menu restores them too, and neither control touches the top bar or the board.
+    elements.get('#view-menu-button').click(); elements.get('#titlebars-menu').click();
+    assert.equal(document.body.classList.contains('terminal-titles-hidden'), false);
+    assert.equal(elements.get('#view-menu').hidden, true);
+    for (const callback of frames.splice(0)) callback();
+    assert.equal(json(context, 'resizes.at(-1).rows'), 24);
+    assert.equal(elements.get('#topbar').hidden, false);
+    assert.deepEqual(json(context, 'workspace.camera'), camera);
+    assert.deepEqual(json(context, 'workspace.cards'), cards);
+    assert.deepEqual(calls.map(call => call.action), ['initialize'], 'toggling neither autosaves nor stops terminals');
+    // Every card carries the grip that moves it while its title bar is hidden.
+    assert.match(fs.readFileSync(path.join(__dirname, '../src/renderer.js'), 'utf8'), /el\.innerHTML = `<div class="card-grip" aria-hidden="true"><\/div><div class="card-header">/);
+    button.click();
+    const restarted = await boot(createWorkspace(), { localStorage: storage });
+    assert.equal(restarted.document.body.classList.contains('terminal-titles-hidden'), true, 'the preference survives a restart');
+    assert.equal(restarted.elements.get('#titlebars-toggle-label').textContent, 'Show title bars');
+});
+test('Ctrl/Cmd Shift T toggles terminal title bars once, also from a terminal, and leaves the other bars alone', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const storage = viewStorage();
+    const { context, elements, document } = await boot(board, { terminals: true, localStorage: storage });
+    context.viewport = elements.get('#viewport');
+    const terminal = vm.runInContext('sessions.get(workspace.cards[0].id).terminal', context);
+    const hidden = () => document.body.classList.contains('terminal-titles-hidden');
+    for (const modifier of ['ctrlKey', 'metaKey']) {
+        const key = { type: 'keydown', key: 'T', shiftKey: true, [modifier]: true, target: insideTerminal(board.cards[0].id) };
+        assert.equal(terminal.keyHandler(key), false, 'xterm leaves the shortcut to the app');
+        const before = hidden();
+        assert.equal(navigationKey(context, 'T', key).prevented, true);
+        assert.equal(hidden(), !before);
+        assert.equal(elements.get('#titlebars-toggle-label').textContent, before ? 'Hide title bars' : 'Show title bars');
+        assert.equal(JSON.parse(storage.getItem('terminal-canvas.view.v1')).terminalTitlesHidden, !before);
+        navigationKey(context, 'T', { ...key, repeat: true });
+        assert.equal(hidden(), !before, 'a held key toggles once');
+        for (const extra of [{ isComposing: true }, { altKey: true }]) {
+            assert.equal(terminal.keyHandler({ ...key, ...extra }), true);
+            navigationKey(context, 'T', { ...key, ...extra });
+            assert.equal(hidden(), !before);
+        }
+        elements.get('#info-dialog').showModal(); navigationKey(context, 'T', key);
+        assert.equal(hidden(), !before, 'dialogs keep the shortcut');
+        elements.get('#info-dialog').close();
+    }
+    assert.equal(elements.get('#topbar').hidden, false);
+    assert.equal(elements.get('#sidebar').hidden, false);
+    // Plain T still picks the text tool on the board.
+    navigationKey(context, 't', { key: 't', target: elements.get('#viewport') });
+    assert.equal(json(context, 'activeTool'), 'text');
+});
+test('top bar preferences tolerate invalid or blocked storage', async () => {
+    for (const value of ['not JSON', 'null', '[]', '{"topBarHidden":"true"}', '{"topBarHidden":1}']) {
+        const { elements } = await boot(createWorkspace(), { localStorage: viewStorage(value) });
+        assert.equal(elements.get('#topbar').hidden, false);
+        assert.equal(elements.get('#canvas-bar').hidden, false);
+    }
+    const titles = await boot(createWorkspace(), { localStorage: viewStorage('{"terminalTitlesHidden":"true"}') });
+    assert.equal(titles.document.body.classList.contains('terminal-titles-hidden'), false);
+    const app = await boot(createWorkspace(), { localStorage: { getItem() { throw Error('blocked'); }, setItem() { throw Error('full'); } } });
+    app.elements.get('#view-menu-button').click();
+    assert.doesNotThrow(() => app.elements.get('#topbar-toggle').click());
+    assert.equal(app.elements.get('#topbar').hidden, true);
+    assert.doesNotThrow(() => app.elements.get('#titlebars-toggle').click());
+    assert.equal(app.document.body.classList.contains('terminal-titles-hidden'), true);
+});
+test('View menu markup sits in the footer, outside the chrome it hides', () => {
+    const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
+    const footer = html.match(/<footer>[\s\S]*?<\/footer>/)?.[0];
+    assert.match(footer, /id="view-menu-button"[^>]*aria-haspopup="menu"[^>]*aria-controls="view-menu"/);
+    assert.match(html, /id="view-menu"[^>]*role="menu"[^>]*hidden>[\s\S]*?id="topbar-toggle"[^>]*role="menuitem"[\s\S]*?id="view-sidebar-toggle"[^>]*role="menuitem"[\s\S]*?id="view-canvases"[^>]*role="group"/);
+    assert.match(html, /<header id="topbar" class="topbar">/);
+    assert.match(footer, /id="titlebars-toggle"[^>]*aria-label="Hide terminal title bars"[^>]*aria-keyshortcuts="Control\+Shift\+T Meta\+Shift\+T"/);
+    assert.match(html, /id="view-menu"[\s\S]*?id="titlebars-menu"[^>]*role="menuitemcheckbox"/);
+    assert.match(html.match(/<header id="topbar"[\s\S]*?<\/header>/)[0], /id="topbar-hide"[^>]*aria-keyshortcuts="Control\+Shift\+H Meta\+Shift\+H"/);
+    assert.match(html, /<div id="canvas-bar" class="canvas-bar">/);
+    for (const region of [html.match(/<header id="topbar"[\s\S]*?<\/header>/)[0], html.match(/<aside class="sidebar"[\s\S]*?<\/aside>/)[0]]) {
+        assert.doesNotMatch(region, /view-menu/, 'the View menu never hides with the chrome it restores');
+    }
 });
 async function navigationBoard({ cards, items = [], camera = { x: 48, y: 48, z: 1 }, running = true } = {}) {
     const workspace = createWorkspace(); workspace.camera = camera;

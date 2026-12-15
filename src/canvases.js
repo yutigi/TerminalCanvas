@@ -68,6 +68,7 @@ function renderCanvases() {
     const activity = $('#canvas-activity');
     activity.hidden = !unread.length;
     activity.textContent = unread.map(canvas => `${canvas.name}: ${canvas.activity}`).join(' · ');
+    renderViewMenuCanvases();
 }
 function markCanvasActivity(s, activity) {
     if (!s) return;
