@@ -226,6 +226,38 @@ impl Tmux {
         Integration::restore(&serde_json::from_slice::<Value>(&bytes).ok()?)
     }
 
+    /// Scrolls the active pane's history without sending input to the shell.
+    pub(crate) fn scroll_output(&self, card: &str, lines: i64) -> io::Result<()> {
+        let target = format!("={}:", session_name(card));
+        let count = lines.unsigned_abs().to_string();
+        let output = if lines < 0 {
+            self.run(&[
+                "copy-mode",
+                "-e",
+                "-t",
+                &target,
+                ";",
+                "send-keys",
+                "-X",
+                "-N",
+                &count,
+                "-t",
+                &target,
+                "scroll-up",
+            ])?
+        } else {
+            // Scrolling down at the live prompt should keep it live. The queued command needs its
+            // own target: it does not inherit the one given to `if-shell`.
+            let scroll = format!("send-keys -X -N {count} -t {target} scroll-down");
+            self.run(&["if-shell", "-F", "-t", &target, "#{==:#{pane_mode},copy-mode}", &scroll])?
+        };
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(failure("scroll terminal output", &output))
+        }
+    }
+
     /// Ends the card's session and everything running in it.
     pub fn kill_session(&self, card: &str) {
         let target = format!("={}", session_name(card));
@@ -462,5 +494,65 @@ mod tests {
         assert_eq!(find(Some(&program), &BTreeMap::new()), Some(program.clone()));
         assert_eq!(find(Some(&folder.join("missing")), &env), None);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    // Skipped where tmux is not installed. A private TMUX_TMPDIR keeps the test off the app's server.
+    #[cfg(unix)]
+    #[test]
+    fn scrolling_moves_only_the_requested_card() {
+        let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        let Some(program) = find(None, &env) else { return };
+        let folder = std::env::temp_dir().join(format!("tc-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        std::fs::create_dir_all(&folder).unwrap();
+        env.insert("TMUX_TMPDIR".into(), folder.to_string_lossy().into_owned());
+        env.remove("TMUX");
+        let tmux = Tmux::new(program, env);
+        let run = |args: &[&str]| {
+            let output = tmux.run(args).unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        let position = |card: &str| {
+            let target = format!("={}:", session_name(card));
+            run(&["display-message", "-p", "-t", &target, "#{scroll_position}"])
+        };
+        for card in ["a", "b"] {
+            let name = session_name(card);
+            run(&[
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-s",
+                &name,
+                "-x",
+                "80",
+                "-y",
+                "20",
+                "seq 1 500; sleep 60",
+            ]);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+
+        tmux.scroll_output("a", -20).unwrap();
+        tmux.scroll_output("b", -20).unwrap();
+        tmux.scroll_output("a", 5).unwrap();
+        let after_first = (position("a"), position("b"));
+        tmux.scroll_output("b", 8).unwrap();
+        let after_second = (position("a"), position("b"));
+        // Reaching the bottom leaves history, and scrolling down at the live prompt stays there.
+        tmux.scroll_output("a", 100).unwrap();
+        tmux.scroll_output("a", 5).unwrap();
+        let at_bottom = (position("a"), position("b"));
+
+        run(&["kill-server"]);
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(after_first, ("15".into(), "20".into()));
+        assert_eq!(after_second, ("15".into(), "12".into()));
+        assert_eq!(at_bottom, ("".into(), "12".into()));
     }
 }

@@ -1330,6 +1330,19 @@ impl Host {
                 }
                 Ok(json!(started))
             }
+            "scroll-output" => {
+                let id = field(payload, "id")
+                    .and_then(Value::as_str)
+                    .ok_or("Invalid terminal.")?
+                    .to_owned();
+                let lines = field(payload, "lines")
+                    .and_then(Value::as_i64)
+                    .ok_or("Invalid terminal scroll distance.")?;
+                self.with_state(move |_, state| state.manager.scroll_output(&id, lines))
+                    .await
+                    .map_err(message)?;
+                Ok(json!({ "ok": true }))
+            }
             "launch-result" => {
                 let result = crate::launches::parse_result(payload)?;
                 let answered = self

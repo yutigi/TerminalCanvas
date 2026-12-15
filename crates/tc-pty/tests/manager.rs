@@ -1416,3 +1416,18 @@ fn a_terminal_does_not_inherit_the_cargo_run_that_started_the_app() {
     assert_eq!(env["PATH"], "/SRC/canvas/target:/usr/bin");
     h.manager.stop_all();
 }
+
+// Codex's alternate screen keeps no scrollback, so a trackpad has nothing to scroll on macOS.
+#[test]
+fn codex_starts_without_the_alternate_screen_on_macos_only() {
+    for (platform, flag) in [(Platform::MacOs, " --no-alt-screen"), (Platform::Linux, "")] {
+        let mut h = harness_with(config(platform, &[("SHELL", "/bin/zsh")]), None);
+        let card = card(json!({ "profile": "codex" }));
+        h.start(&card).unwrap();
+        assert_eq!(h.writes(0), [format!("codex{flag}\r")]);
+        let saved = with_session(card, saved_session("codex"));
+        h.manager.stop(id(&saved));
+        h.start_mode(&saved, "resume").unwrap();
+        assert_eq!(h.writes(1), [format!("codex resume {SAVED_ID}{flag}\r")]);
+    }
+}

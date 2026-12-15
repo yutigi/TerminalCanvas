@@ -752,6 +752,13 @@ impl TerminalManager {
             },
             _ => card.command.clone(),
         };
+        // Codex's alternate screen keeps no scrollback for a trackpad to scroll. Commands with
+        // the user's own arguments are typed as written.
+        if platform == Platform::MacOs
+            && (command == "codex" || matches!(mode, "resume") && command.starts_with("codex resume "))
+        {
+            command.push_str(" --no-alt-screen");
+        }
         // Integrate explicit shell launchers directly, preserving their selected shell.
         let mut recovery_card = card.clone();
         if windows && is_shell_launcher(trim(&command)) {
@@ -1766,6 +1773,17 @@ impl TerminalManager {
             session.ready = false;
         }
         session.process.write(data).map_err(Error::from)
+    }
+
+    /// Scrolls the active pane of a live terminal kept in the app's tmux server.
+    pub fn scroll_output(&self, id: &str, lines: i64) -> Result<()> {
+        if lines == 0 || lines.unsigned_abs() > 100 {
+            return invalid("Invalid terminal scroll distance.");
+        }
+        if let Some(Keeper::Tmux(tmux)) = self.sessions.get(id).and_then(|session| session.keeper.as_ref()) {
+            tmux.scroll_output(id, lines)?;
+        }
+        Ok(())
     }
 
     pub fn resize(&mut self, id: &str, cols: &Value, rows: &Value) -> Result<()> {

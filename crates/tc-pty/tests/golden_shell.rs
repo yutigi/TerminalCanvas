@@ -211,7 +211,8 @@ fn temp_folder() -> PathBuf {
 }
 
 /// The files and arguments `prepareIntegration` produced, with the documented differences:
-/// no `TC_NODE`, because `tc-hook` is a native executable.
+/// no `TC_NODE`, because `tc-hook` is a native executable, and on macOS the `codex` wrappers that
+/// keep scrollback (tested in `codex_scroll.rs`).
 #[test]
 fn integration_files_match_prepare_integration() {
     let golden = golden_json("integration.json");
@@ -246,7 +247,9 @@ fn integration_files_match_prepare_integration() {
             .into_owned();
         let mut files: Vec<String> = std::fs::read_dir(&folder)
             .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy()[stem.len()..].to_owned())
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| platform != Platform::MacOs || name != "codex-scroll")
+            .map(|name| name[stem.len()..].to_owned())
             .collect();
         files.sort();
         // The launch request inbox is new in the Rust host; the JavaScript host had no such folder.
@@ -258,11 +261,14 @@ fn integration_files_match_prepare_integration() {
         let settings = folder.join(format!("{stem}.settings.json"));
         let source = std::fs::read_to_string(&script).unwrap();
         let settings_text = settings.to_string_lossy();
-        let expected_source = if platform.is_windows() {
+        let mut expected_source = if platform.is_windows() {
             powershell_source(&settings_text)
         } else {
             bash_source(&settings_text)
         };
+        if platform == Platform::MacOs {
+            expected_source.push_str(include_str!("../shell/codex-scroll.bash"));
+        }
         assert_eq!(source, expected_source);
         let args = integration.args.clone().map(|mut args| {
             if platform.is_windows() {
@@ -277,7 +283,12 @@ fn integration_files_match_prepare_integration() {
             .as_deref()
             .map(|command| command.replace(&*script.to_string_lossy(), "{{SCRIPT}}"));
         assert_eq!(serde_json::to_value(command).unwrap(), expected["command"], "{shell}");
-        let env: Vec<&str> = integration.env.iter().map(|(name, _)| name.as_str()).collect();
+        let env: Vec<&str> = integration
+            .env
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .filter(|name| !["ZDOTDIR", "XDG_DATA_DIRS", "TC_USER_ZDOTDIR"].contains(name))
+            .collect();
         assert_eq!(env, ["TC_SESSION_FILE", "TC_HOOK", "TC_LAUNCH_DIR"]);
         assert_eq!(integration.env[1].1, hook.to_string_lossy());
         let launch_dir = integration
@@ -301,11 +312,15 @@ fn integration_files_match_prepare_integration() {
         std::fs::write(&integration.session_file, "{}").unwrap();
         integration.cleanup();
         assert_eq!(
-            std::fs::read_dir(&folder).unwrap().count(),
+            std::fs::read_dir(&folder)
+                .unwrap()
+                .filter(|entry| entry.as_ref().unwrap().file_name() != "codex-scroll")
+                .count(),
             0,
             "cleanup removes every file"
         );
         assert!(!launch_dir.exists(), "cleanup removes the launch inbox");
-        std::fs::remove_dir(&folder).unwrap();
+        // The shared `codex` startup files outlive a terminal on macOS.
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
