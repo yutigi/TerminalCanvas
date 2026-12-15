@@ -4,6 +4,8 @@ const $ = selector => document.querySelector(selector);
 const paths = {
     canvas: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18M9 9v12"/>',
     sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+    layout: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
+    'chevrons-up': '<path d="m7 11 5-5 5 5M7 18l5-5 5 5"/>',
     terminal: '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 4 3-4 3m7 0h5"/>',
     folder: '<path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>',
     copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>',
@@ -78,17 +80,45 @@ function saveSidebarPreferences() {
     try { window.localStorage.setItem(SIDEBAR_PREFERENCE_KEY, JSON.stringify(sidebarPreferences)); }
     catch { /* A blocked or full store must not prevent using the sidebar. */ }
 }
+// The top bar (workspace header and canvas tabs) can be hidden on its own, independent of the
+// sidebar and Focus: by its own button or Ctrl/Cmd+Shift+H. That shortcut and the footer's View
+// menu restore it.
+const VIEW_PREFERENCE_KEY = 'terminal-canvas.view.v1';
+// Terminal title bars (each card's title and folder rows) can be hidden too, so terminals fill their cards.
+const viewPreferences = { topBarHidden: false, terminalTitlesHidden: false };
+try {
+    const saved = JSON.parse(window.localStorage.getItem(VIEW_PREFERENCE_KEY));
+    for (const key of Object.keys(viewPreferences)) {
+        if (typeof saved?.[key] === 'boolean') viewPreferences[key] = saved[key];
+    }
+} catch { /* Missing, malformed, or unavailable storage keeps every bar visible. */ }
+// Where keyboard focus goes when the control holding it is hidden: the sidebar's own toggle while
+// the top bar shows it, otherwise the footer's View button.
+const chromeFocusTarget = () => viewPreferences.topBarHidden ? $('#view-menu-button') : $('#sidebar-toggle');
+// Showing or hiding chrome changes the viewport size; the board itself never moves. Keep the world
+// point at the viewport's center where it was, then lay out panes, the dock, and terminals again.
+function relayoutViewport(width, height, preserveCenter) {
+    if (!ready) return;
+    renderCanvasPanes();
+    if (preserveCenter) {
+        workspace.camera.x = Math.max(-100000, Math.min(100000, workspace.camera.x + (viewport.clientWidth - width) / 2));
+        workspace.camera.y = Math.max(-100000, Math.min(100000, workspace.camera.y + (viewport.clientHeight - height) / 2));
+    }
+    renderDock();
+}
 function renderSidebar({ preserveCenter = true } = {}) {
     const width = viewport.clientWidth, height = viewport.clientHeight;
     const sidebar = $('#sidebar'), toggle = $('#sidebar-toggle');
     const collapsed = focused ? !focusSidebarRevealed : sidebarPreferences.collapsed;
     const label = collapsed ? 'Show sidebar' : 'Hide sidebar';
-    if (collapsed && sidebar.contains(document.activeElement)) toggle.focus();
+    if (collapsed && sidebar.contains(document.activeElement)) chromeFocusTarget().focus();
     sidebar.hidden = collapsed;
     toggle.setAttribute('aria-expanded', String(!collapsed));
     toggle.setAttribute('aria-label', label);
     toggle.title = `${label} (Ctrl/Cmd+Shift+B)`;
     $('#sidebar-toggle-label').textContent = label;
+    $('#view-sidebar-toggle-label').textContent = label;
+    $('#view-sidebar-toggle').setAttribute('aria-expanded', String(!collapsed));
     for (const [name, selector] of Object.entries(sidebarSections)) {
         const content = $(selector), disclosure = $(`#${name}-toggle`);
         const hidden = sidebarPreferences[name];
@@ -101,14 +131,7 @@ function renderSidebar({ preserveCenter = true } = {}) {
         }
         content.hidden = hidden;
     }
-    if (!ready) return;
-    renderCanvasPanes();
-    // Changing the available width must preserve the world point at the viewport's center.
-    if (preserveCenter) {
-        workspace.camera.x = Math.max(-100000, Math.min(100000, workspace.camera.x + (viewport.clientWidth - width) / 2));
-        workspace.camera.y = Math.max(-100000, Math.min(100000, workspace.camera.y + (viewport.clientHeight - height) / 2));
-    }
-    renderDock();
+    relayoutViewport(width, height, preserveCenter);
 }
 function setSidebarCollapsed(collapsed) {
     if (focused) focusSidebarRevealed = !collapsed;
@@ -126,6 +149,98 @@ for (const name of Object.keys(sidebarSections)) {
     };
 }
 renderSidebar();
+function saveViewPreferences() {
+    try { window.localStorage.setItem(VIEW_PREFERENCE_KEY, JSON.stringify(viewPreferences)); }
+    catch { /* A blocked or full store must not prevent hiding the top bar. */ }
+}
+function renderTopBar({ preserveCenter = true } = {}) {
+    const width = viewport.clientWidth, height = viewport.clientHeight;
+    const hidden = viewPreferences.topBarHidden, bars = [$('#topbar'), $('#canvas-bar')];
+    if (hidden && bars.some(bar => bar.contains(document.activeElement))) $('#view-menu-button').focus();
+    for (const bar of bars) bar.hidden = hidden;
+    $('#topbar-toggle-label').textContent = hidden ? 'Show top bar' : 'Hide top bar';
+    $('#topbar-toggle').setAttribute('aria-expanded', String(!hidden));
+    relayoutViewport(width, height, preserveCenter);
+}
+function setTopBarHidden(hidden) {
+    viewPreferences.topBarHidden = hidden;
+    saveViewPreferences();
+    renderTopBar();
+}
+renderTopBar();
+$('#topbar-hide').onclick = () => setTopBarHidden(true);
+// Ctrl/Cmd+Shift+T, the footer button, and the View menu toggle terminal title bars.
+// Hidden title bars leave a thin grip along each card's top edge. Hovering it, or moving focus into
+// the card's controls, shows the title bar over the terminal, so cards still move, start, and close.
+function renderTerminalTitles() {
+    const hidden = viewPreferences.terminalTitlesHidden, label = hidden ? 'Show terminal title bars' : 'Hide terminal title bars';
+    document.body.classList.toggle('terminal-titles-hidden', hidden);
+    const button = $('#titlebars-toggle');
+    button.title = `${label} (Ctrl/Cmd+Shift+T)`;
+    button.setAttribute('aria-label', label);
+    $('#titlebars-toggle-label').textContent = hidden ? 'Show title bars' : 'Hide title bars';
+    $('#titlebars-menu-label').textContent = label;
+    $('#titlebars-menu').setAttribute('aria-checked', String(hidden));
+    // The terminal area changes height; running terminals take the rows it gains or loses.
+    requestAnimationFrame(() => { for (const s of sessions.values()) fitTerminal(s); });
+}
+function setTerminalTitlesHidden(hidden) {
+    viewPreferences.terminalTitlesHidden = hidden;
+    saveViewPreferences();
+    renderTerminalTitles();
+}
+renderTerminalTitles();
+$('#titlebars-toggle').onclick = () => setTerminalTitlesHidden(!viewPreferences.terminalTitlesHidden);
+// The footer's View menu stays reachable whatever chrome is hidden: it toggles the top bar and the
+// sidebar and lists the canvases, so canvas navigation never depends on the hidden tab strip.
+function renderViewMenuCanvases() {
+    const list = $('#view-canvases');
+    if ($('#view-menu').hidden) return;
+    const ids = canvasStates.map(canvas => canvas.id);
+    if (list.children.length !== ids.length || ids.some((id, index) => list.children[index].dataset.id !== id)) {
+        list.replaceChildren(...ids.map(id => {
+            const item = document.createElement('button');
+            item.type = 'button'; item.dataset.id = id; item.className = 'view-canvas';
+            item.setAttribute('role', 'menuitemradio');
+            item.onclick = () => chooseViewCanvas(id);
+            return item;
+        }));
+    }
+    canvasStates.forEach((canvas, index) => {
+        const item = list.children[index], text = canvas.name + (canvas.activity ? ` · ${canvas.activity}` : '');
+        if (item.textContent !== text) item.textContent = text;
+        item.setAttribute('aria-checked', String(canvas === activeCanvas));
+    });
+}
+function setViewMenu(open) {
+    $('#view-menu').hidden = !open;
+    $('#view-menu-button').setAttribute('aria-expanded', String(open));
+    if (open) { setSettingsMenu(false); renderViewMenuCanvases(); $('#topbar-toggle').focus(); }
+}
+function closeViewMenu() {
+    setViewMenu(false); $('#view-menu-button').focus();
+}
+function chooseViewCanvas(id) {
+    const menu = $('#view-menu'), wasInMenu = menu.contains(document.activeElement);
+    const switched = switchCanvas(id);
+    setViewMenu(false);
+    if (!switched) { renderCanvases(); $('#view-menu-button').focus(); return; }
+    // Switching may hand the keyboard back to a terminal; otherwise return it to the board.
+    const active = document.activeElement;
+    if (wasInMenu && (!active || active === document.body || menu.contains(active))) viewport.focus({ preventScroll: true });
+}
+$('#view-menu-button').onclick = () => setViewMenu($('#view-menu').hidden);
+$('#topbar-toggle').onclick = () => { setTopBarHidden(!viewPreferences.topBarHidden); closeViewMenu(); };
+$('#view-sidebar-toggle').onclick = () => { setSidebarCollapsed(!$('#sidebar').hidden); closeViewMenu(); };
+$('#titlebars-menu').onclick = () => { setTerminalTitlesHidden(!viewPreferences.terminalTitlesHidden); closeViewMenu(); };
+$('#view-menu').addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault(); event.stopPropagation();
+    closeViewMenu();
+});
+document.addEventListener('pointerdown', event => {
+    if (!$('#view-menu').hidden && !event.target.closest?.('#view-menu,#view-menu-button')) setViewMenu(false);
+}, true);
 // Snapping is also a preference of this webview profile. It starts on, with the 24-pixel grid the
 // canvas dots already show. `grid` is the grid size in world pixels, or 0 to snap only to other elements.
 const SNAP_PREFERENCE_KEY = 'terminal-canvas.snapping.v1';
@@ -1309,7 +1424,7 @@ function mount(card, canvas = activeCanvas) {
     const profile = profiles.find(p => p.id === card.profile);
     const el = document.createElement('article'); el.className = 'terminal-card'; el.dataset.id = card.id;
     el.style.zIndex = String(++topCardZIndex);
-    el.innerHTML = `<div class="card-header"><button type="button" class="card-title" title="Rename terminal"></button><span class="card-status"><i></i><span class="status-text">Ready</span></span><div class="card-actions"><button class="card-account-icon" data-action="account" title="Claude account: Default" aria-label="Claude account: Default">${icon('user')}</button><button class="icon-button" data-action="duplicate" title="Duplicate: new shell in current directory (Ctrl+Shift+D)" aria-label="Duplicate terminal (Ctrl+Shift+D)">${icon('copy')}</button><button class="icon-button" data-action="toggle" title="Start terminal" aria-label="Start terminal">${icon('play')}</button><button class="icon-button" data-action="fresh-shell" title="Start fresh shell" aria-label="Start fresh shell">${icon('terminal')}</button><button class="icon-button" data-action="pin" title="Pin beside the canvas" aria-label="Pin beside the canvas" aria-pressed="false">${icon('pin')}</button><button class="icon-button" data-action="focus" title="Focus terminal" aria-label="Focus terminal">${icon('maximize')}</button><button class="icon-button" data-action="close" title="Close terminal" aria-label="Close terminal">${icon('x')}</button></div></div><div class="card-directory">${icon('folder')}<span></span><button class="card-account" data-action="account"></button></div><div class="terminal-body"><div class="terminal-placeholder"><span class="placeholder-icon">${icon('terminal')}</span><p class="placeholder-copy"></p><button class="button" data-action="start">${icon('play')}Start terminal</button><button class="button" data-action="fresh">Start fresh shell</button></div></div><div class="card-resize" title="Drag to resize"></div>`;
+    el.innerHTML = `<div class="card-grip" aria-hidden="true"></div><div class="card-header"><button type="button" class="card-title" title="Rename terminal"></button><span class="card-status"><i></i><span class="status-text">Ready</span></span><div class="card-actions"><button class="card-account-icon" data-action="account" title="Claude account: Default" aria-label="Claude account: Default">${icon('user')}</button><button class="icon-button" data-action="duplicate" title="Duplicate: new shell in current directory (Ctrl+Shift+D)" aria-label="Duplicate terminal (Ctrl+Shift+D)">${icon('copy')}</button><button class="icon-button" data-action="toggle" title="Start terminal" aria-label="Start terminal">${icon('play')}</button><button class="icon-button" data-action="fresh-shell" title="Start fresh shell" aria-label="Start fresh shell">${icon('terminal')}</button><button class="icon-button" data-action="pin" title="Pin beside the canvas" aria-label="Pin beside the canvas" aria-pressed="false">${icon('pin')}</button><button class="icon-button" data-action="focus" title="Focus terminal" aria-label="Focus terminal">${icon('maximize')}</button><button class="icon-button" data-action="close" title="Close terminal" aria-label="Close terminal">${icon('x')}</button></div></div><div class="card-directory">${icon('folder')}<span></span><button class="card-account" data-action="account"></button></div><div class="terminal-body"><div class="terminal-placeholder"><span class="placeholder-icon">${icon('terminal')}</span><p class="placeholder-copy"></p><button class="button" data-action="start">${icon('play')}Start terminal</button><button class="button" data-action="fresh">Start fresh shell</button></div></div><div class="card-resize" title="Drag to resize"></div>`;
     el.querySelector('.card-header').prepend(mark(profile));
     const title = el.querySelector('.card-title');
     let titleDragged = false;
@@ -1382,7 +1497,7 @@ function mount(card, canvas = activeCanvas) {
             const key = event.key.toLowerCase();
             if (canvasShortcut(event, { detect: true }) || navigationDirection(event)) return false;
             if (event.altKey || event.isComposing) return true;
-            if ((event.ctrlKey || event.metaKey) && ((!event.shiftKey && ['s', 'o'].includes(key)) || (event.shiftKey && ['n', 'f', 'd', 'e', 'p', 'b'].includes(key)))) return false;
+            if ((event.ctrlKey || event.metaKey) && ((!event.shiftKey && ['s', 'o'].includes(key)) || (event.shiftKey && ['n', 'f', 'd', 'e', 'p', 'b', 'h', 't'].includes(key)))) return false;
             const modified = event.ctrlKey || event.metaKey;
             // Ctrl/Cmd+0 resets the text size; Ctrl+- and Ctrl+= still reach the shell (Ctrl+- is readline undo).
             // Digit0 covers layouts whose 0 needs Shift. Numpad0 is matched by its key only: without
@@ -1456,6 +1571,12 @@ function mount(card, canvas = activeCanvas) {
         }
     }));
     const header = el.querySelector('.card-header');
+    // With title bars hidden, the grip along the top edge moves the card like its title bar.
+    const grip = el.querySelector('.card-grip');
+    grip.addEventListener('pointerdown', event => {
+        if (isPinned(card.id)) dragPinned(event, card.id, grip);
+        else startMove(event, card.id, grip);
+    });
     header.addEventListener('pointerdown', event => {
         const button = event.target.closest('button');
         if (button === title) {
@@ -2172,6 +2293,7 @@ async function openAgentSetup({ offer = false } = {}) {
 }
 // The footer's gear opens the Settings menu; Escape, a click elsewhere, or choosing an item closes it.
 function setSettingsMenu(open) {
+    if (open) setViewMenu(false);
     $('#settings-menu').hidden = !open;
     $('#settings').setAttribute('aria-expanded', String(open));
     if (open) $('#agent-setup').focus();
@@ -2771,7 +2893,7 @@ viewport.addEventListener('drop', event => {
 });
 document.querySelectorAll('[data-close]').forEach(button => button.onclick = () => button.closest('dialog').close());
 function info(title, body) { $('#info-title').textContent = title; $('#info-content').innerHTML = body; $('#info-dialog').showModal(); }
-$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Save / open workspace</span><kbd>Ctrl S / Ctrl O</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Reveal sidebar search</span><kbd>/</kbd><span>Find terminal (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll or two-finger scroll over empty canvas to zoom at the pointer. Plain scrolling over terminals, board items, and controls keeps its usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">Sidebar search and Ctrl Alt Shift + arrow keys apply to the current canvas. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
+$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Save / open workspace</span><kbd>Ctrl S / Ctrl O</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Hide / show top bar (header and canvas tabs)</span><kbd>Ctrl/Cmd Shift H</kbd><span>Hide / show terminal title bars (hover a card&rsquo;s top edge to reach a hidden one)</span><kbd>Ctrl/Cmd Shift T</kbd><span>Restore hidden bars / switch canvases</span><kbd>View in the footer</kbd><span>Reveal sidebar search</span><kbd>/</kbd><span>Find terminal (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll or two-finger scroll over empty canvas to zoom at the pointer. Plain scrolling over terminals, board items, and controls keeps its usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">Sidebar search and Ctrl Alt Shift + arrow keys apply to the current canvas. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
 $('#plugins').onclick = () => info('One canvas. More possibilities.', '<p class="info-copy">Terminal Canvas starts with a terminal card type and a desktop host API. This is the foundation for bringing other tools into the workspace.</p><p class="info-note"><strong>WebCanvas · Planned</strong><br>Browser cards alongside AI terminals, using isolated browser views. Plugin loading and browser integration are not implemented in this version.</p>');
 document.addEventListener('keydown', event => {
     if (!ready || event.isComposing || document.querySelector('dialog[open]')) return;
@@ -2810,6 +2932,16 @@ document.addEventListener('keydown', event => {
         if (key === 'b' && event.shiftKey && !event.altKey) {
             event.preventDefault();
             if (!event.repeat) $('#sidebar-toggle').click();
+            return;
+        }
+        if (key === 'h' && event.shiftKey && !event.altKey) {
+            event.preventDefault();
+            if (!event.repeat) setTopBarHidden(!viewPreferences.topBarHidden);
+            return;
+        }
+        if (key === 't' && event.shiftKey && !event.altKey) {
+            event.preventDefault();
+            if (!event.repeat) setTerminalTitlesHidden(!viewPreferences.terminalTitlesHidden);
             return;
         }
         if (key === 's') { event.preventDefault(); run(save); }
