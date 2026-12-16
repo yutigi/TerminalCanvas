@@ -99,7 +99,7 @@
     // passes it, and then stays `padding` beyond the child; a held frame also keeps `titleSpace`
     // above it for its title. A child dragged wholly outside a frame's starting bounds has left it
     // and no longer counts. `current(id)` returns `{ bounds, frame? }` as the element is now.
-    function fitFrames(holders, current, { padding = 24, titleSpace = 28, maxSize = 8000, limit = 100000 } = {}) {
+    function fitFrames(holders, current, { padding = 24, titleSpace = 28, maxSize = 200000, limit = 100000 } = {}) {
         const fitted = new Map();
         for (const holder of holders) {
             const start = holder.bounds;
@@ -121,6 +121,21 @@
             fitted.set(holder.id, { x: left, y: top, w: right - left, h: bottom - top });
         }
         return holders.map(holder => ({ id: holder.id, bounds: fitted.get(holder.id) }));
+    }
+    // The bounds that fit a frame snugly around `contents` (`{ bounds, frame? }`): `padding` clear of
+    // them on every side, with `titleSpace` above a frame inside it for that frame's title. The fit
+    // grows or shrinks the frame; a fit smaller than `min` grows around its center. Null when empty.
+    function fitFrameToContents(contents, { padding = 24, titleSpace = 28, min = { w: 0, h: 0 }, maxSize = 200000, limit = 100000 } = {}) {
+        const boxes = contents.filter(c => c.bounds).map(({ bounds: b, frame }) => (frame ? { ...b, y: b.y - titleSpace, h: b.h + titleSpace } : b));
+        if (!boxes.length) return null;
+        const box = unionBounds(boxes);
+        let x = box.x - padding, y = box.y - padding, w = box.w + 2 * padding, h = box.h + 2 * padding;
+        if (w < min.w) { x -= (min.w - w) / 2; w = min.w; }
+        if (h < min.h) { y -= (min.h - h) / 2; h = min.h; }
+        return {
+            x: Math.max(-limit, Math.min(limit, x)), y: Math.max(-limit, Math.min(limit, y)),
+            w: Math.min(maxSize, w), h: Math.min(maxSize, h)
+        };
     }
     function marquee(rect, elements) {
         return elements.filter(e => e.bounds && containsRect(rect, e.bounds)).map(e => e.id);
@@ -623,7 +638,7 @@
     }
     const geometry = {
         center, rectFromPoints, containsPoint, containsRect, intersects, clipToBounds, resolveLine, boundsOfPoints, unionBounds,
-        outerGroup, expandGroups, selectionUnits, groupPaths, ungroupPaths, pruneGroupPaths, frameContents, frameHolders, fitFrames, marquee, topmostAt,
+        outerGroup, expandGroups, selectionUnits, groupPaths, ungroupPaths, pruneGroupPaths, frameContents, frameHolders, fitFrames, fitFrameToContents, marquee, topmostAt,
         placeBeside, placeNear, nearestInDirection, nearestToPoint, revealCamera, snapMove, snapResize, snapGuides, arrangeCards, ARRANGE_GAP,
         splitLayout, moveSplitDivider,
         DOCK_DEPTH, dockLeaves, dockTerminals, dockPane, replaceDockPane, dockDepth, dockFlatten, dockLayout, dockInsert,

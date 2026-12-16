@@ -112,6 +112,18 @@ test('moving frames and their contents hold nothing; equal frames nest in a stab
     assert.deepEqual(G.fitFrames(holders, current, { padding: 10, titleSpace: 30 }).map(f => f.bounds.y), [-35, -75]);
 });
 
+test('fitting a frame wraps its contents snugly, with room for inner frame titles and a minimum size', () => {
+    const contents = [
+        { bounds: { x: 100, y: 100, w: 200, h: 100 } },
+        { bounds: { x: 400, y: 300, w: 100, h: 100 }, frame: true }
+    ];
+    assert.deepEqual(G.fitFrameToContents(contents, { padding: 10, titleSpace: 30 }), { x: 90, y: 90, w: 420, h: 320 });
+    assert.deepEqual(G.fitFrameToContents([contents[1]], { padding: 10, titleSpace: 30 }), { x: 390, y: 260, w: 120, h: 150 });
+    assert.deepEqual(G.fitFrameToContents([{ bounds: { x: 0, y: 0, w: 20, h: 20 } }], { padding: 10, min: { w: 120, h: 80 } }), { x: -50, y: -30, w: 120, h: 80 });
+    assert.deepEqual(G.fitFrameToContents([{ bounds: { x: 0, y: 0, w: 900, h: 20 } }], { padding: 0, maxSize: 500 }), { x: 0, y: 0, w: 500, h: 20 });
+    assert.equal(G.fitFrameToContents([]), null);
+});
+
 test('hit testing prefers the highest element and normalizes dragged rectangles', () => {
     const elements = [{ id: 'frame', z: -500, bounds: { x: 0, y: 0, w: 500, h: 500 } }, { id: 'note', z: 3, bounds: { x: 10, y: 10, w: 50, h: 50 } }];
     assert.equal(G.topmostAt({ x: 20, y: 20 }, elements).id, 'note');
