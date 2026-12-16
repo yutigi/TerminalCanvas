@@ -63,6 +63,67 @@ test('frames contain fully enclosed elements, including nested frames, but not o
     assert.deepEqual(G.marquee({ x: 30, y: 30, w: 100, h: 100 }, elements), ['nested-note']);
 });
 
+test('frames that hold a moving element grow to keep it, innermost first', () => {
+    const elements = [
+        { id: 'outer', frame: true, bounds: { x: 0, y: 0, w: 1000, h: 800 } },
+        { id: 'inner', frame: true, bounds: { x: 40, y: 40, w: 400, h: 300 } },
+        { id: 'term', bounds: { x: 60, y: 60, w: 200, h: 100 } },
+        { id: 'other', frame: true, bounds: { x: 2000, y: 0, w: 300, h: 300 } }
+    ];
+    const holders = G.frameHolders(['term'], elements);
+    assert.deepEqual(holders.map(h => [h.id, h.holds]), [['inner', ['term']], ['outer', ['inner', 'term']]]);
+    const at = bounds => id => (id === 'term' ? { bounds } : { ...elements.find(e => e.id === id), bounds: elements.find(e => e.id === id).bounds });
+    // Still inside: nothing grows, even within the padding of an edge.
+    assert.deepEqual(G.fitFrames(holders, at({ x: 230, y: 230, w: 200, h: 100 }), { padding: 20 }).map(f => f.bounds),
+        [elements[1].bounds, elements[0].bounds]);
+    // Past the inner frame's right and bottom edges: it grows to the child plus padding; the outer one is still clear.
+    let fitted = G.fitFrames(holders, at({ x: 400, y: 300, w: 200, h: 100 }), { padding: 20 });
+    assert.deepEqual(fitted[0].bounds, { x: 40, y: 40, w: 580, h: 380 });
+    assert.deepEqual(fitted[1].bounds, elements[0].bounds);
+    // Past the top left: the outer frame grows around the inner one and keeps room for its title.
+    fitted = G.fitFrames(holders, at({ x: 10, y: 30, w: 200, h: 100 }), { padding: 20, titleSpace: 30 });
+    assert.deepEqual(fitted[0].bounds, { x: -10, y: 10, w: 450, h: 330 });
+    assert.deepEqual(fitted[1].bounds, { x: -30, y: -40, w: 1030, h: 840 });
+});
+
+test('frames keep their starting size when a child is dragged wholly outside, and stay within limits', () => {
+    const frame = { id: 'frame', frame: true, bounds: { x: 0, y: 0, w: 500, h: 400 } };
+    const holders = G.frameHolders(['note'], [frame, { id: 'note', bounds: { x: 10, y: 10, w: 50, h: 50 } }]);
+    const at = bounds => id => (id === 'note' ? { bounds } : frame);
+    assert.deepEqual(G.fitFrames(holders, at({ x: 600, y: 10, w: 50, h: 50 }))[0].bounds, frame.bounds);
+    assert.deepEqual(G.fitFrames(holders, at({ x: 480, y: 10, w: 50, h: 50 }), { padding: 10 })[0].bounds, { x: 0, y: 0, w: 540, h: 400 });
+    // At the size limit the frame keeps its starting side.
+    assert.deepEqual(G.fitFrames(holders, at({ x: -900, y: 10, w: 950, h: 50 }), { padding: 0, maxSize: 1200 })[0].bounds, { x: -700, y: 0, w: 1200, h: 400 });
+    assert.deepEqual(G.fitFrames(holders, at({ x: 450, y: 10, w: 950, h: 50 }), { padding: 0, maxSize: 1200 })[0].bounds, { x: 0, y: 0, w: 1200, h: 400 });
+});
+
+test('moving frames and their contents hold nothing; equal frames nest in a stable order', () => {
+    const elements = [
+        { id: 'b', frame: true, bounds: { x: 0, y: 0, w: 500, h: 500 } },
+        { id: 'a', frame: true, bounds: { x: 0, y: 0, w: 500, h: 500 } },
+        { id: 'moving-frame', frame: true, bounds: { x: 10, y: 40, w: 300, h: 300 } },
+        { id: 'note', bounds: { x: 20, y: 50, w: 10, h: 10 } }
+    ];
+    const holders = G.frameHolders(['moving-frame', 'note'], elements);
+    assert.deepEqual(holders.map(h => [h.id, h.holds]), [['a', ['moving-frame', 'note']], ['b', ['a', 'moving-frame', 'note']]]);
+    assert.deepEqual(G.frameHolders(['note'], [{ id: 'far', frame: true, bounds: { x: 900, y: 0, w: 10, h: 10 } }]), []);
+    // A moved frame keeps room for its title inside the frame that holds it, and so does each grown holder.
+    const current = id => ({ ...elements.find(e => e.id === id), ...(id === 'moving-frame' ? { bounds: { x: 10, y: 5, w: 300, h: 300 } } : {}) });
+    assert.deepEqual(G.fitFrames(holders, current, { padding: 10, titleSpace: 30 }).map(f => f.bounds.y), [-35, -75]);
+});
+
+test('fitting a frame wraps its contents snugly, with room for inner frame titles and a minimum size', () => {
+    const contents = [
+        { bounds: { x: 100, y: 100, w: 200, h: 100 } },
+        { bounds: { x: 400, y: 300, w: 100, h: 100 }, frame: true }
+    ];
+    assert.deepEqual(G.fitFrameToContents(contents, { padding: 10, titleSpace: 30 }), { x: 90, y: 90, w: 420, h: 320 });
+    assert.deepEqual(G.fitFrameToContents([contents[1]], { padding: 10, titleSpace: 30 }), { x: 390, y: 260, w: 120, h: 150 });
+    assert.deepEqual(G.fitFrameToContents([{ bounds: { x: 0, y: 0, w: 20, h: 20 } }], { padding: 10, min: { w: 120, h: 80 } }), { x: -50, y: -30, w: 120, h: 80 });
+    assert.deepEqual(G.fitFrameToContents([{ bounds: { x: 0, y: 0, w: 900, h: 20 } }], { padding: 0, maxSize: 500 }), { x: 0, y: 0, w: 500, h: 20 });
+    assert.equal(G.fitFrameToContents([]), null);
+});
+
 test('hit testing prefers the highest element and normalizes dragged rectangles', () => {
     const elements = [{ id: 'frame', z: -500, bounds: { x: 0, y: 0, w: 500, h: 500 } }, { id: 'note', z: 3, bounds: { x: 10, y: 10, w: 50, h: 50 } }];
     assert.equal(G.topmostAt({ x: 20, y: 20 }, elements).id, 'note');

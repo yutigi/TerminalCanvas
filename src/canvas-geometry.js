@@ -75,6 +75,68 @@
     function frameContents(frame, elements) {
         return elements.filter(e => e.id !== frame.id && e.bounds && containsRect(frame.bounds, e.bounds)).map(e => e.id);
     }
+    // The frames that hold part of a gesture when it begins. `moving` are the IDs being moved or
+    // resized; `elements` are `{ id, bounds, frame? }` without lines. A frame holds every moving
+    // element fully inside it, and every smaller holder inside it, so nested frames grow together.
+    // Frames that move themselves hold nothing. The result runs innermost first, as `fitFrames` needs.
+    function frameHolders(moving, elements) {
+        const ids = new Set(moving), area = b => b.w * b.h;
+        const children = elements.filter(e => ids.has(e.id) && e.bounds);
+        const holders = elements
+            .filter(e => e.frame && !ids.has(e.id) && e.bounds && children.some(c => containsRect(e.bounds, c.bounds)))
+            .sort((a, b) => area(a.bounds) - area(b.bounds) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        return holders.map((frame, index) => ({
+            id: frame.id,
+            bounds: { ...frame.bounds },
+            holds: [
+                ...holders.slice(0, index).filter(inner => containsRect(frame.bounds, inner.bounds)).map(inner => inner.id),
+                ...children.filter(c => containsRect(frame.bounds, c.bounds)).map(c => c.id)
+            ]
+        }));
+    }
+    // New bounds for `holders` (from `frameHolders`) that keep what each holds inside it. A frame
+    // never shrinks below its bounds when the gesture began. A side moves out only once a child
+    // passes it, and then stays `padding` beyond the child; a held frame also keeps `titleSpace`
+    // above it for its title. A child dragged wholly outside a frame's starting bounds has left it
+    // and no longer counts. `current(id)` returns `{ bounds, frame? }` as the element is now.
+    function fitFrames(holders, current, { padding = 24, titleSpace = 28, maxSize = 200000, limit = 100000 } = {}) {
+        const fitted = new Map();
+        for (const holder of holders) {
+            const start = holder.bounds;
+            let left = start.x, top = start.y, right = start.x + start.w, bottom = start.y + start.h;
+            for (const id of holder.holds) {
+                const child = fitted.has(id) ? { bounds: fitted.get(id), frame: true } : current(id);
+                const b = child?.bounds;
+                if (!b || !intersects(start, b)) continue;
+                const childTop = b.y - (child.frame ? titleSpace : 0);
+                if (b.x < start.x) left = Math.min(left, b.x - padding);
+                if (childTop < start.y) top = Math.min(top, childTop - padding);
+                if (b.x + b.w > start.x + start.w) right = Math.max(right, b.x + b.w + padding);
+                if (b.y + b.h > start.y + start.h) bottom = Math.max(bottom, b.y + b.h + padding);
+            }
+            left = Math.max(left, -limit); top = Math.max(top, -limit);
+            // A frame at the size limit keeps its starting side and gives up the side that grew.
+            if (right - left > maxSize) { if (left < start.x) left = right - maxSize; else right = left + maxSize; }
+            if (bottom - top > maxSize) { if (top < start.y) top = bottom - maxSize; else bottom = top + maxSize; }
+            fitted.set(holder.id, { x: left, y: top, w: right - left, h: bottom - top });
+        }
+        return holders.map(holder => ({ id: holder.id, bounds: fitted.get(holder.id) }));
+    }
+    // The bounds that fit a frame snugly around `contents` (`{ bounds, frame? }`): `padding` clear of
+    // them on every side, with `titleSpace` above a frame inside it for that frame's title. The fit
+    // grows or shrinks the frame; a fit smaller than `min` grows around its center. Null when empty.
+    function fitFrameToContents(contents, { padding = 24, titleSpace = 28, min = { w: 0, h: 0 }, maxSize = 200000, limit = 100000 } = {}) {
+        const boxes = contents.filter(c => c.bounds).map(({ bounds: b, frame }) => (frame ? { ...b, y: b.y - titleSpace, h: b.h + titleSpace } : b));
+        if (!boxes.length) return null;
+        const box = unionBounds(boxes);
+        let x = box.x - padding, y = box.y - padding, w = box.w + 2 * padding, h = box.h + 2 * padding;
+        if (w < min.w) { x -= (min.w - w) / 2; w = min.w; }
+        if (h < min.h) { y -= (min.h - h) / 2; h = min.h; }
+        return {
+            x: Math.max(-limit, Math.min(limit, x)), y: Math.max(-limit, Math.min(limit, y)),
+            w: Math.min(maxSize, w), h: Math.min(maxSize, h)
+        };
+    }
     function marquee(rect, elements) {
         return elements.filter(e => e.bounds && containsRect(rect, e.bounds)).map(e => e.id);
     }
@@ -576,7 +638,7 @@
     }
     const geometry = {
         center, rectFromPoints, containsPoint, containsRect, intersects, clipToBounds, resolveLine, boundsOfPoints, unionBounds,
-        outerGroup, expandGroups, selectionUnits, groupPaths, ungroupPaths, pruneGroupPaths, frameContents, marquee, topmostAt,
+        outerGroup, expandGroups, selectionUnits, groupPaths, ungroupPaths, pruneGroupPaths, frameContents, frameHolders, fitFrames, fitFrameToContents, marquee, topmostAt,
         placeBeside, placeNear, nearestInDirection, nearestToPoint, revealCamera, snapMove, snapResize, snapGuides, arrangeCards, ARRANGE_GAP,
         splitLayout, moveSplitDivider,
         DOCK_DEPTH, dockLeaves, dockTerminals, dockPane, replaceDockPane, dockDepth, dockFlatten, dockLayout, dockInsert,

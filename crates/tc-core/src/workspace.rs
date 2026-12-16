@@ -32,6 +32,8 @@ pub mod limits {
 pub const ITEM_TYPES: [&str; 6] = ["text", "note", "shape", "frame", "image", "line"];
 pub const ITEM_SIZE_MIN: f64 = 8.0;
 pub const ITEM_SIZE_MAX: f64 = 8000.0;
+/// Frames grow to hold what they contain, so one may span the whole board.
+pub const FRAME_SIZE_MAX: f64 = 2.0 * limits::COORDINATE;
 
 string_enum! {
     pub enum ProfileId {
@@ -735,8 +737,13 @@ pub fn validate_item(raw: &Value, version: u32) -> Result<Item> {
         }
     } else {
         let (x, y) = position(fields, "item")?;
+        let max = if item_type == "frame" {
+            FRAME_SIZE_MAX
+        } else {
+            ITEM_SIZE_MAX
+        };
         let size = |key| {
-            finite(field(fields, key), ITEM_SIZE_MIN, ITEM_SIZE_MAX)
+            finite(field(fields, key), ITEM_SIZE_MIN, max)
                 .ok_or_else(|| crate::Error::Invalid("Invalid item size.".into()))
         };
         let rect = Rect {
@@ -1381,6 +1388,32 @@ mod tests {
             let card = validate_card(&card, VERSION).unwrap();
             assert_eq!(card.title_mode, None);
             assert_eq!(card.title_revision, 0);
+        }
+    }
+
+    #[test]
+    fn frames_may_span_the_board_while_other_items_keep_their_size_limit() {
+        let item = |kind: &str, w: f64| {
+            let mut raw =
+                json!({ "id": "a", "type": kind, "x": 0, "y": 0, "w": w, "h": 100, "title": "Frame", "text": "" });
+            if kind == "shape" {
+                raw["shape"] = json!("rect");
+            }
+            validate_item(&raw, VERSION)
+        };
+        assert!(item("frame", ITEM_SIZE_MAX + 1.0).is_ok());
+        assert!(item("frame", FRAME_SIZE_MAX).is_ok());
+        assert_eq!(
+            item("frame", FRAME_SIZE_MAX + 1.0).unwrap_err().to_string(),
+            "Invalid item size."
+        );
+        for kind in ["text", "note", "shape"] {
+            assert!(item(kind, ITEM_SIZE_MAX).is_ok(), "{kind}");
+            assert_eq!(
+                item(kind, ITEM_SIZE_MAX + 1.0).unwrap_err().to_string(),
+                "Invalid item size.",
+                "{kind}"
+            );
         }
     }
 

@@ -13,12 +13,15 @@ const ITEM_DEFAULTS = Object.freeze({
     note: { w: 200, h: 200, min: [80, 80] },
     rect: { w: 180, h: 110, min: [20, 20] },
     ellipse: { w: 150, h: 150, min: [20, 20] },
-    frame: { w: 720, h: 460, min: [120, 80] },
+    frame: { w: 720, h: 460, min: [120, 80], max: 200000 },
     image: { w: 320, h: 240, min: [24, 24] }
 });
 const itemKind = item => (item.type === 'shape' ? item.shape : item.type);
 const clampCoordinate = n => Math.max(-100000, Math.min(100000, n));
-const clampSize = (n, min) => Math.max(min, Math.min(8000, n));
+const ITEM_SIZE_MAX = 8000;
+// Frames grow to hold what they contain, so one may span the whole board.
+const FRAME_SIZE_MAX = ITEM_DEFAULTS.frame.max;
+const clampSize = (n, min, max = ITEM_SIZE_MAX) => Math.max(min, Math.min(max, n));
 const newId = () => crypto.randomUUID();
 // The bridge supplies this webview's asset scheme.
 const assetUrl = name => `${window.terminalCanvas?.assetPrefix ?? 'tc-asset://images/'}${encodeURIComponent(name)}`;
@@ -52,6 +55,39 @@ function setGroups(e, path) {
 function pruneGroups(board = workspace) {
     const elements = [...board.cards, ...board.items];
     Geometry.pruneGroupPaths(elements).forEach((path, index) => setGroups(elements[index], path));
+}
+// Frames grow to keep what they held when a move or resize of `ids` began. `fit(free)` follows each
+// step; with `free` (Alt held, placing freely) the frames keep their starting size, so a child can
+// leave one. `reset()` puts them back. The gesture's undo step already holds the starting sizes.
+function frameFitter(ids) {
+    const records = [...workspace.cards, ...workspace.items].filter(e => e.type !== 'line')
+        .map(e => ({ id: e.id, bounds: boundsOf(e), frame: e.type === 'frame' }));
+    const holders = Geometry.frameHolders(ids, records);
+    const apply = fitted => {
+        let changed = false;
+        for (const { id, bounds } of fitted) {
+            const frame = findItem(id);
+            if (!frame || ['x', 'y', 'w', 'h'].every(key => frame[key] === bounds[key])) continue;
+            Object.assign(frame, bounds); renderItem(frame); changed = true;
+        }
+        if (changed) renderLines();
+    };
+    const current = id => { const e = findElement(id); return e && { bounds: boundsOf(e), frame: e.type === 'frame' }; };
+    return {
+        fit: (free = false) => { if (holders.length) apply(free ? holders : Geometry.fitFrames(holders, current, { maxSize: FRAME_SIZE_MAX })); },
+        reset: () => apply(holders)
+    };
+}
+// Grows or shrinks a frame to fit snugly around everything fully inside it, as one undo step.
+function fitFrame(frame) {
+    if (focused || boardBusy() || !findItem(frame.id)) return;
+    const records = [...workspace.cards, ...workspace.items].map(e => ({ id: e.id, bounds: boundsOf(e), frame: e.type === 'frame' }));
+    const inside = new Set(Geometry.frameContents({ id: frame.id, bounds: boundsOf(frame) }, records));
+    const { min, max } = ITEM_DEFAULTS.frame;
+    const bounds = Geometry.fitFrameToContents(records.filter(r => inside.has(r.id)), { min: { w: min[0], h: min[1] }, maxSize: max });
+    if (!bounds) return toast('Nothing is inside this frame to fit it to.');
+    recordChange(() => Object.assign(frame, bounds));
+    renderItem(frame); renderLines(); renderSelectionBox(); renderMinimap(); changed();
 }
 function attachableAt(point, exclude) {
     return Geometry.topmostAt(point, elementRecords().filter(r => !r.line && r.id !== exclude))?.id || null;
@@ -124,7 +160,13 @@ function mountItem(item) {
     const view = { element: el };
     if (item.type === 'frame') {
         view.title = document.createElement('div'); view.title.className = 'frame-title';
-        el.append(view.title);
+        const fit = document.createElement('button');
+        fit.type = 'button'; fit.className = 'frame-fit'; fit.innerHTML = icon('scan');
+        fit.title = 'Fit frame to its contents'; fit.setAttribute('aria-label', 'Fit frame to its contents');
+        // Pressing the button neither selects nor drags the frame, nor pans the canvas.
+        fit.addEventListener('pointerdown', event => event.stopPropagation());
+        fit.addEventListener('click', event => { event.stopPropagation(); fitFrame(item); });
+        el.append(view.title, fit);
     } else if (item.type === 'image') {
         const img = document.createElement('img');
         img.alt = ''; img.draggable = false;
@@ -285,7 +327,7 @@ function beginCreate(event) {
         const rect = moved ? Geometry.rectFromPoints(start, toWorld(e))
             : kind === 'text' ? { x: start.x, y: start.y - defaults.h / 2, w: defaults.w, h: defaults.h }
             : { x: start.x - defaults.w / 2, y: start.y - defaults.h / 2, w: defaults.w, h: defaults.h };
-        rect.w = clampSize(rect.w, defaults.min[0]); rect.h = clampSize(rect.h, defaults.min[1]);
+        rect.w = clampSize(rect.w, defaults.min[0], defaults.max); rect.h = clampSize(rect.h, defaults.min[1], defaults.max);
         setTool('select');
         addItem(makeItem(kind, rect), { edit: kind === 'text' || kind === 'note' });
     });
@@ -293,15 +335,15 @@ function beginCreate(event) {
 function resizeItem(event, item, handle) {
     if (event.button !== 0 || focused) return;
     if (!selection.has(item.id)) select(item.id);
-    const { min } = ITEM_DEFAULTS[itemKind(item)], start = { w: item.w, h: item.h }, ratio = item.w / item.h, z = workspace.camera.z;
-    const image = item.type === 'image', targets = snapTargets([item.id]);
+    const { min, max = ITEM_SIZE_MAX } = ITEM_DEFAULTS[itemKind(item)], start = { w: item.w, h: item.h }, ratio = item.w / item.h, z = workspace.camera.z;
+    const image = item.type === 'image', targets = snapTargets([item.id]), frames = frameFitter([item.id]);
     beginDrag(handle, event, (dx, dy, e) => {
-        const raw = { x: item.x, y: item.y, w: clampSize(start.w + dx / z, min[0]), h: clampSize(start.h + dy / z, min[1]) };
+        const raw = { x: item.x, y: item.y, w: clampSize(start.w + dx / z, min[0], max), h: clampSize(start.h + dy / z, min[1], max) };
         // An image keeps its proportions, so only its width snaps.
-        const size = snapResizeTo(raw, targets, e, { axes: image ? ['x'] : ['x', 'y'], min: { w: min[0], h: min[1] }, max: { w: 8000, h: 8000 } });
-        item.w = clampSize(size.w, min[0]);
-        item.h = image ? clampSize(item.w / ratio, min[1]) : clampSize(size.h, min[1]);
-        renderItem(item); renderLines(); renderSelectionBox();
+        const size = snapResizeTo(raw, targets, e, { axes: image ? ['x'] : ['x', 'y'], min: { w: min[0], h: min[1] }, max: { w: max, h: max } });
+        item.w = clampSize(size.w, min[0], max);
+        item.h = image ? clampSize(item.w / ratio, min[1]) : clampSize(size.h, min[1], max);
+        renderItem(item); frames.fit(e.altKey); renderLines(); renderSelectionBox();
     }, moved => { if (moved) { renderMinimap(); changed(); } }, { history: true });
 }
 function dragEndpoint(event, line, which, handle) {

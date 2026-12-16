@@ -1413,6 +1413,58 @@ test('moving a frame carries enclosed items and free lines but not items outside
     assert.deepEqual([items.free.start, items.free.end], [{ x: 110, y: 320 }, { x: 210, y: 320 }]);
     assert.deepEqual(items.wire.start, { id: 'inside' }, 'attached ends stay attached');
 });
+test('frames grow to keep a dragged item, in one undo step, and Alt drags it out instead', async () => {
+    const workspace = createWorkspace();
+    workspace.camera = { x: 0, y: 0, z: 1 };
+    workspace.items.push(
+        { id: 'outer', type: 'frame', x: 0, y: 0, w: 1000, h: 800, title: 'Outer' },
+        { id: 'inner', type: 'frame', x: 40, y: 40, w: 400, h: 300, title: 'Inner' },
+        note('note', 60, 60)
+    );
+    const { context, window } = await boot(workspace, { localStorage: snapStorage({ enabled: false, grid: 24 }) });
+    const frames = () => json(context, 'workspace.items.filter(i => i.type === "frame").map(({ id, x, y, w, h }) => ({ id, x, y, w, h }))');
+    const before = frames();
+    const element = vm.runInContext('itemViews.get("note").element', context);
+    element.dispatch('pointerdown', { clientX: 0, clientY: 0 });
+    element.dispatch('pointermove', { clientX: 300, clientY: 100 });
+    assert.deepEqual(frames()[1], { id: 'inner', x: 40, y: 40, w: 544, h: 344 }, 'the frame grows while dragging');
+    window.dispatch('keydown', { key: 'Alt', preventDefault() {} });
+    assert.deepEqual(frames(), before, 'holding Alt lets the note leave the frame');
+    window.dispatch('keyup', { key: 'Alt', preventDefault() {} });
+    element.dispatch('pointerup', { clientX: 300, clientY: 100 });
+    assert.deepEqual(frames()[1], { id: 'inner', x: 40, y: 40, w: 544, h: 344 });
+    assert.deepEqual(frames()[0], before[0], 'the outer frame still holds the grown inner one');
+    assert.equal(json(context, 'boardHistory.undo.length'), 1);
+    vm.runInContext('undo()', context);
+    assert.deepEqual(frames(), before, 'one undo restores the note and the frame');
+    assert.deepEqual(json(context, '[workspace.items[2].x, workspace.items[2].y]'), [60, 60]);
+});
+test('a frame fits snugly around its contents from its fit button, as one undo step', async () => {
+    const workspace = createWorkspace();
+    workspace.items.push(
+        { id: 'outer', type: 'frame', x: 0, y: 0, w: 1000, h: 800, title: 'Outer' },
+        { id: 'inner', type: 'frame', x: 40, y: 40, w: 400, h: 300, title: 'Inner' },
+        note('note', 60, 60),
+        { id: 'empty', type: 'frame', x: 3000, y: 0, w: 400, h: 300, title: 'Empty' }
+    );
+    const { elements, context } = await boot(workspace);
+    const fit = id => {
+        const button = vm.runInContext(`itemViews.get(${JSON.stringify(id)}).element.children.find(child => child.className === 'frame-fit')`, context);
+        assert.equal(button.attributes.get('aria-label'), 'Fit frame to its contents');
+        button.dispatch('click');
+    };
+    const bounds = id => json(context, `(({ x, y, w, h }) => ({ x, y, w, h }))(findItem(${JSON.stringify(id)}))`);
+    fit('inner');
+    assert.deepEqual(bounds('inner'), { x: 36, y: 36, w: 248, h: 248 }, 'a roomy frame shrinks to its contents');
+    fit('outer');
+    assert.deepEqual(bounds('outer'), { x: 12, y: -16, w: 296, h: 324 }, 'it keeps room for an inner frame title');
+    assert.equal(json(context, 'boardHistory.undo.length'), 2);
+    vm.runInContext('undo()', context);
+    assert.deepEqual(bounds('outer'), { x: 0, y: 0, w: 1000, h: 800 });
+    fit('empty');
+    assert.deepEqual(bounds('empty'), { x: 3000, y: 0, w: 400, h: 300 });
+    assert.match(elements.get('#toast').textContent, /Nothing is inside this frame/);
+});
 test('deleting items keeps connectors as free lines and never deletes terminals from the keyboard', async () => {
     const workspace = createWorkspace();
     const card = createCard({ x: 0, y: 600 });

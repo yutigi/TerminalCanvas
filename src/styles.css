@@ -87,8 +87,12 @@ dialog{border:1px solid #3e4751;border-radius:13px;background:#1c2128;color:var(
 .shape-ellipse{border-radius:50%}
 .item-frame{pointer-events:none;border:1px solid #4a5361;background:#ffffff05;border-radius:8px}
 .item-frame.selected{outline:none;border-color:var(--accent)}
-.frame-title{position:absolute;left:0;bottom:100%;margin-bottom:6px;max-width:100%;padding:2px 4px;font-size:12px;color:#9ca3b1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:auto;cursor:move}
+.frame-title{position:absolute;left:0;bottom:100%;margin-bottom:6px;max-width:calc(100% - 28px);padding:2px 4px;font-size:12px;color:#9ca3b1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:auto;cursor:move}
 .item-frame.selected .frame-title{color:var(--accent)}
+.frame-fit{position:absolute;right:0;bottom:100%;margin-bottom:4px;width:22px;height:22px;padding:3px;display:none;place-items:center;color:#9ca3b1;background:#14191f;border:1px solid #4a5361;border-radius:4px;pointer-events:auto;cursor:pointer}
+.frame-fit svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.item-frame:hover .frame-fit,.item-frame.selected .frame-fit,.frame-fit:focus-visible{display:grid}
+.frame-fit:hover{color:var(--accent);border-color:var(--accent)}
 .frame-title-editor{position:absolute;left:0;bottom:100%;margin-bottom:4px;width:min(100%,320px);height:24px;padding:0 4px;font-size:12px;background:#14191f;border:1px solid var(--accent);border-radius:4px;pointer-events:auto}
 .item-image{border-radius:4px;background:#1c2128}
 .item-image img{display:block;width:100%;height:100%;object-fit:fill;border-radius:4px;pointer-events:none}

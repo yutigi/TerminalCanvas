@@ -363,10 +363,10 @@ function createBundleView(id) {
         const raw = { x: initial.x, y: initial.y, w: clampCardSize(initial.w + dx / z, 'w'), h: clampCardSize(initial.h + dy / z, 'h') };
         const size = snapResizeTo(raw, initial.targets, e, CARD_LIMITS);
         for (const member of bundleMembers(bundle)) Object.assign(findCard(member), { w: clampCardSize(size.w, 'w'), h: clampCardSize(size.h, 'h') });
-        renderBundle(bundle); renderSelectionBox(); renderMinimap();
+        renderBundle(bundle); initial.frames.fit(e.altKey); renderSelectionBox(); renderMinimap();
     }, () => {
         const bundle = bundleById(id);
-        return { ...bundleRect(bundle), targets: snapTargets(bundleMembers(bundle)) };
+        return { ...bundleRect(bundle), targets: snapTargets(bundleMembers(bundle)), frames: frameFitter(bundleMembers(bundle)) };
     });
     return view;
 }
