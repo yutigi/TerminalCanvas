@@ -5431,3 +5431,159 @@ test('a terminal joining a bundle on its left or top side takes the bundle\'s pl
     assert.deepEqual([rect(c)[0], rect(d)[0]], [2000, 3000]);
     for (const id of [a, b]) assert.deepEqual(rect(id), bundle, id);
 });
+
+// Location snapshots (#99): Ctrl/Cmd+Shift+digit saves the view to a slot, Ctrl/Cmd+digit jumps to it.
+const locationKey = (context, slot, values = {}) => navigationKey(context, String(slot), { code: `Digit${slot}`, ctrlKey: true, ...values });
+test('a saved location brings back its camera and canvas, and pressing it again goes back', async () => {
+    const board = twoCanvases(), app = await boot(board);
+    const { context, elements } = app;
+    context.viewport = elements.get('#viewport');
+    vm.runInContext('workspace.camera = { x: -320, y: 140, z: .6 }; renderCamera()', context);
+    assert.equal(locationKey(context, 1, { shiftKey: true, key: '!' }).prevented, true);
+    assert.match(elements.get('#toast').textContent, /Saved location 1 on “Project 0”\. Press Ctrl\+1/);
+    vm.runInContext('workspace.camera = { x: 900, y: 900, z: 1.2 }; renderCamera()', context);
+    assert.equal(locationKey(context, 1).prevented, true);
+    assert.deepEqual(json(context, 'workspace.camera'), { x: -320, y: 140, z: .6 });
+    assert.equal(app.document.activeElement, elements.get('#viewport'));
+    // Again: back to where the jump started, and again to the slot.
+    locationKey(context, 1);
+    assert.deepEqual(json(context, 'workspace.camera'), { x: 900, y: 900, z: 1.2 });
+    locationKey(context, 1);
+    assert.deepEqual(json(context, 'workspace.camera'), { x: -320, y: 140, z: .6 });
+    // Another canvas: the jump switches to it, and pressing it again returns to the first.
+    vm.runInContext('switchCanvas("canvas-1"); workspace.camera = { x: 5, y: 6, z: 1 }', context);
+    locationKey(context, 2, { shiftKey: true, metaKey: true, ctrlKey: false });
+    vm.runInContext('switchCanvas("canvas-0"); workspace.camera = { x: 1, y: 2, z: 1 }', context);
+    locationKey(context, 2);
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1');
+    assert.deepEqual(json(context, 'workspace.camera'), { x: 5, y: 6, z: 1 });
+    locationKey(context, 2);
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-0');
+    assert.deepEqual(json(context, 'workspace.camera'), { x: 1, y: 2, z: 1 });
+    assert.deepEqual(json(context, 'workspaceSnapshot().locations'), [
+        { slot: 1, canvasId: 'canvas-0', camera: { x: -320, y: 140, z: .6 } },
+        { slot: 2, canvasId: 'canvas-1', camera: { x: 5, y: 6, z: 1 } }
+    ]);
+    // An empty slot, a held key, Alt (AltGr), and a locked canvas do nothing.
+    locationKey(context, 7);
+    assert.match(elements.get('#toast').textContent, /Location 7 is empty\. Press Ctrl\+Shift\+7/);
+    assert.deepEqual(json(context, 'workspace.camera'), { x: 1, y: 2, z: 1 });
+    locationKey(context, 2, { repeat: true });
+    assert.equal(locationKey(context, 2, { altKey: true }).prevented, false);
+    elements.get('#canvas-dialog').open = true;
+    locationKey(context, 2);
+    elements.get('#canvas-dialog').open = false;
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-0');
+});
+test('location slots survive save and reload, and a slot on a deleted canvas fails gracefully', async () => {
+    const board = twoCanvases();
+    board.locations = [
+        { slot: 3, canvasId: 'canvas-1', camera: { x: 40, y: 50, z: 1.1 }, name: 'Logs', cardId: board.cards[1].id },
+        { slot: 5, canvasId: 'missing', camera: { x: 0, y: 0, z: 1 } }
+    ];
+    const { context, elements, calls } = await boot(board);
+    context.viewport = elements.get('#viewport');
+    assert.deepEqual(json(context, 'workspaceSnapshot().locations'), [board.locations[0]]);
+    // A save writes the slots for the host to validate; reopening that file restores them.
+    const saved = json(context, 'workspaceSnapshot()');
+    const reopened = await boot(saved);
+    assert.deepEqual(json(reopened.context, 'workspaceSnapshot().locations'), [board.locations[0]]);
+    assert.equal(calls.filter(call => call.action === 'start').length, 0);
+    // The canvas goes away under the slot (here, by a desktop layout without it).
+    vm.runInContext("canvasStates = canvasStates.filter(canvas => canvas.id !== 'canvas-1')", context);
+    locationKey(context, 3);
+    assert.match(elements.get('#toast').textContent, /Location 3 was on a canvas that no longer exists/);
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-0');
+    assert.deepEqual(json(context, 'locations'), []);
+    assert.equal(json(context, 'workspaceSnapshot().locations ?? null'), null);
+});
+test('deleting a canvas drops its location slots', async () => {
+    const board = twoCanvases();
+    board.locations = [{ slot: 1, canvasId: 'canvas-0', camera: { x: 0, y: 0, z: 1 } }, { slot: 2, canvasId: 'canvas-1', camera: { x: 0, y: 0, z: 1 } }];
+    const { context } = await boot(board, { respond: action => action === 'stop' ? { ok: true } : undefined });
+    vm.runInContext('confirmAction = async () => true', context);
+    await vm.runInContext('deleteCanvas()', context);
+    assert.deepEqual(json(context, 'canvasStates.map(canvas => canvas.id)'), ['canvas-1']);
+    assert.deepEqual(json(context, 'locations.map(location => location.slot)'), [2]);
+});
+test('location keys are reserved in terminals, remember the terminal, and type in it again after the jump', async () => {
+    const board = twoCanvases();
+    const { context, elements } = await boot(board, { terminals: true });
+    context.viewport = elements.get('#viewport');
+    const id = board.cards[1].id;
+    vm.runInContext(`switchCanvas("canvas-1"); Object.assign(sessions.get(${JSON.stringify(id)}), { status: 'running' })`, context);
+    const terminal = vm.runInContext(`sessions.get(${JSON.stringify(id)}).terminal`, context);
+    const inside = insideTerminal(id);
+    for (const values of [{ ctrlKey: true }, { metaKey: true }, { ctrlKey: true, shiftKey: true }]) {
+        assert.equal(terminal.keyHandler({ type: 'keydown', key: '4', code: 'Digit4', altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, ...values }), false);
+    }
+    // Plain digits, Ctrl+Alt (AltGr) digits, and Ctrl+0 (text size) are not location keys.
+    assert.equal(terminal.keyHandler({ type: 'keydown', key: '4', code: 'Digit4', altKey: false, shiftKey: false, ctrlKey: false, metaKey: false }), true);
+    assert.equal(terminal.keyHandler({ type: 'keydown', key: '{', code: 'Digit7', altKey: true, shiftKey: false, ctrlKey: true, metaKey: false }), true);
+    locationKey(context, 4, { shiftKey: true, target: inside });
+    assert.deepEqual(json(context, 'locations[0]'), { slot: 4, canvasId: 'canvas-1', camera: board.canvases[1].camera, cardId: id });
+    vm.runInContext('switchCanvas("canvas-0"); selected = null; selection = new Set()', context);
+    locationKey(context, 4);
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1');
+    assert.equal(json(context, 'selected'), id, 'the jump types in the terminal it was saved from');
+});
+test('a single-board workspace starts keeping canvas metadata when it saves a location', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const { context, elements } = await boot(board);
+    context.viewport = elements.get('#viewport');
+    assert.equal(json(context, 'workspaceSnapshot().canvases ?? null'), null);
+    locationKey(context, 1, { shiftKey: true });
+    const snapshot = json(context, 'workspaceSnapshot()');
+    assert.equal(snapshot.canvases.length, 1);
+    assert.deepEqual(snapshot.locations, [{ slot: 1, canvasId: snapshot.canvases[0].id, camera: board.camera }]);
+});
+test('the View menu lists location slots to jump to, name, and clear', async () => {
+    const board = twoCanvases();
+    board.locations = [{ slot: 2, canvasId: 'canvas-1', camera: { x: 7, y: 8, z: 1 } }, { slot: 6, canvasId: 'canvas-0', camera: { x: 1, y: 1, z: 1 }, name: 'Overview' }];
+    const { context, elements, document } = await boot(board);
+    context.viewport = elements.get('#viewport');
+    const button = elements.get('#view-menu-button'), list = elements.get('#view-locations');
+    button.click();
+    const rows = () => list.children.map(row => row.children?.[0]?.textContent ?? row.textContent);
+    assert.deepEqual(rows(), ['2  Location 2 · Project 1', '6  Overview · Project 0']);
+    list.children[0].children[0].click();
+    assert.equal(elements.get('#view-menu').hidden, true);
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1');
+    assert.deepEqual(json(context, 'workspace.camera'), { x: 7, y: 8, z: 1 });
+    // Name a slot in its dialog; an empty name returns to its number.
+    button.click();
+    list.children[0].children[1].click();
+    assert.equal(elements.get('#location-dialog').open, true);
+    assert.equal(elements.get('#location-dialog-title').textContent, 'Name location 2');
+    elements.get('#location-name').value = '  Build logs ';
+    elements.get('#location-form').onsubmit({ preventDefault() {} });
+    assert.equal(elements.get('#location-dialog').open, false);
+    assert.equal(json(context, 'workspaceSnapshot().locations[0].name'), 'Build logs');
+    vm.runInContext('openLocationDialog(2)', context);
+    elements.get('#location-name').value = '   ';
+    elements.get('#location-form').onsubmit({ preventDefault() {} });
+    assert.equal(json(context, 'workspaceSnapshot().locations[0].name ?? null'), null);
+    // Clear keeps the menu open on the next slot.
+    button.click();
+    list.children[0].children[2].click();
+    assert.deepEqual(rows(), ['6  Overview · Project 0']);
+    assert.equal(list.children[0].children[0].focusCount, 1, 'the keyboard moves to the next slot');
+    list.children[0].children[2].click();
+    assert.deepEqual(rows(), ['No saved locations yet.']);
+    assert.equal(document.activeElement, button);
+    assert.equal(json(context, 'workspaceSnapshot().locations ?? null'), null);
+});
+test('a browser layout edit keeps the desktop location slots', async () => {
+    const board = twoCanvases();
+    board.locations = [{ slot: 1, canvasId: 'canvas-1', camera: { x: 7, y: 8, z: 1 } }];
+    const { context, calls } = await boot(board, { respond: (action, payload) => action === 'remote-layout-save' ? { workspace: payload.workspace } : null });
+    vm.runInContext('layoutDigest = async () => "digest"', context);
+    const browser = json(context, 'workspaceSnapshot()');
+    browser.locations = [{ slot: 9, canvasId: 'canvas-0', camera: { x: 0, y: 0, z: 1 } }];
+    browser.name = 'Renamed in a browser';
+    context.command = { action: 'layout', base: 'digest', workspace: browser };
+    await vm.runInContext('applyBrowserLayout(command, titleEpoch)', context);
+    const sent = JSON.parse(JSON.stringify(calls.find(call => call.action === 'remote-layout-save').payload.workspace));
+    assert.deepEqual(sent.locations, board.locations);
+    assert.deepEqual(json(context, 'workspaceSnapshot().locations'), board.locations);
+});

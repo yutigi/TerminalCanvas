@@ -293,6 +293,12 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 .view-canvases{display:flex;flex-direction:column;min-height:0;overflow-y:auto}
 .view-menu .view-canvas{flex-shrink:0;display:block;padding:7px 9px 7px 25px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;position:relative}
 .view-menu .view-canvas[aria-checked="true"]{color:var(--accent)}.view-menu .view-canvas[aria-checked="true"]::before{content:'';position:absolute;left:11px;top:50%;width:5px;height:5px;margin-top:-2.5px;border-radius:50%;background:var(--accent)}
+/* Location snapshots (#99): each saved slot jumps, and has its own rename and clear buttons. */
+.view-locations{display:flex;flex-direction:column;flex-shrink:0;max-height:40vh;overflow-y:auto}
+.view-location{display:flex;align-items:center;gap:2px}
+.view-menu .view-location-jump{flex:1;min-width:0;width:auto;display:block;padding:7px 9px;overflow:hidden;text-overflow:ellipsis;white-space:pre}
+.view-menu .view-location-action{flex-shrink:0;width:26px;height:26px;padding:0;justify-content:center;color:#8f98a7}.view-menu .view-location-action svg{width:12px;height:12px}
+.view-locations-empty{margin:0;padding:6px 9px 8px;color:#8f98a7;font-size:10px}
 /* The top bar's own hide button leads its actions, which stay right-aligned: Save and New terminal keep their places. */
 .topbar-hide{width:35px;padding:0;color:#8f98a7}.topbar-hide svg{width:15px;height:15px}
 /* Narrow windows space the actions 7px apart instead of 10px; the margin keeps the group 45px wider at every size. */

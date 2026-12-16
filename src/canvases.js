@@ -38,6 +38,8 @@ function workspaceSnapshot() {
             ...(savedBundles(canvas).length ? { bundles: savedBundles(canvas) } : {}) }));
         snapshot.activeCanvas = activeCanvas.id;
         if (canvasPaneTree) snapshot.canvasLayout = canvasPaneTreeForFile(canvasPaneTree);
+        const saved = savedLocations();
+        if (saved.length) snapshot.locations = saved;
     }
     return snapshot;
 }
@@ -174,7 +176,7 @@ async function deleteCanvas() {
         next.board.name = workspace.name;
         canvasStates.splice(index, 1); canvasExtended = true;
         canvasPaneTree = remaining?.cardId ? null : remaining;
-        revealCanvas(next); changed();
+        revealCanvas(next); pruneLocations(); changed();
     } finally { canvasMutation = false; }
 }
 function canvasShortcut(event, { detect = false } = {}) {
@@ -193,4 +195,128 @@ function canvasShortcut(event, { detect = false } = {}) {
         else switchCanvas(canvasStates[(canvasStates.indexOf(activeCanvas) + delta + canvasStates.length) % canvasStates.length].id);
     }
     return true;
+}
+/* Location snapshots (#99): Ctrl/Cmd+Shift+1 to 9 saves the canvas and camera to a slot, and
+   Ctrl/Cmd+1 to 9 jumps there, revealing that canvas. Pressing a slot again while still at it goes
+   back to where the jump started. Slots are saved with the workspace as optional `locations`. */
+const Locations = window.TerminalCanvasLocations;
+let locations = [], locationReturn = null;
+const locationCanvases = () => canvasStates.map(canvas => ({ id: canvas.id, cardIds: canvas.board.cards.map(card => card.id) }));
+const locationChord = (slot, save = false) => `${pointerPlatform === 'darwin' ? 'Cmd' : 'Ctrl'}+${save ? 'Shift+' : ''}${slot}`;
+const savedLocations = () => Locations.validLocations(locations, locationCanvases());
+// A deleted canvas or closed terminal leaves its slots: the slot goes with its canvas, the terminal alone otherwise.
+function pruneLocations() {
+    const before = JSON.stringify(locations);
+    locations = savedLocations();
+    if (JSON.stringify(locations) !== before) renderLocations();
+}
+function locationShortcut(event, { detect = false } = {}) {
+    const key = Locations.locationKey(event);
+    if (!key) return false;
+    if (detect) return true;
+    event.preventDefault();
+    if (event.repeat || canvasLocked()) return true;
+    if (key.save) saveLocation(key.slot, event.target);
+    else jumpToLocation(key.slot);
+    return true;
+}
+// The view to come back to: this canvas, its camera, and the terminal being typed in, if any.
+function currentLocation(target = document.activeElement) {
+    const cardId = target?.closest?.('.xterm') ? target.closest('.terminal-card')?.dataset.id : null;
+    return { canvasId: activeCanvas.id, camera: { ...workspace.camera }, ...(cardId && findCard(cardId) ? { cardId } : {}) };
+}
+function saveLocation(slot, target) {
+    if (!activeCanvas) return;
+    // Slots name canvases by ID, so a single-board workspace starts keeping canvas metadata.
+    canvasExtended = true;
+    locations = Locations.setLocation(savedLocations(), { slot, ...currentLocation(target) });
+    locationReturn = null;
+    renderLocations(); changed();
+    toast(`Saved location ${slot} on “${activeCanvas.name}”. Press ${locationChord(slot)} to jump back here.`);
+}
+function jumpToLocation(slot) {
+    const location = locations.find(entry => entry.slot === slot);
+    if (!location) return toast(`Location ${slot} is empty. Press ${locationChord(slot, true)} to save this view there.`);
+    if (!canvasStates.some(canvas => canvas.id === location.canvasId)) {
+        locations = Locations.clearLocation(locations, slot); renderLocations(); changed();
+        return toast(`Location ${slot} was on a canvas that no longer exists, so it was cleared.`);
+    }
+    // At the slot already: go back to where the jump came from, when that canvas still exists.
+    const here = currentLocation();
+    const back = !focused && location.canvasId === activeCanvas.id && Locations.sameCamera(workspace.camera, location.camera)
+        && locationReturn && canvasStates.some(canvas => canvas.id === locationReturn.canvasId);
+    if (showLocation(back ? locationReturn : location)) locationReturn = here;
+}
+function showLocation(location) {
+    if (location.canvasId !== activeCanvas.id && !switchCanvas(location.canvasId)) return false;
+    if (editing) document.activeElement?.blur();
+    // A camera shows nothing in Focus view, so a jump returns to the canvas, like Fit canvas.
+    if (focused) setFocus(null);
+    workspace.camera = { ...location.camera };
+    renderCamera(); changed();
+    const s = location.cardId && workspace.cards.some(card => card.id === location.cardId) && sessions.get(location.cardId);
+    if (s?.status === 'running' && !s.element.hidden) select(location.cardId);
+    else viewport.focus({ preventScroll: true });
+    return true;
+}
+// The View menu lists the saved slots, each with rename and clear.
+function renderLocations() {
+    const list = $('#view-locations');
+    if ($('#view-menu').hidden) return;
+    const names = new Map(canvasStates.map(canvas => [canvas.id, canvas.name]));
+    const rows = locations.filter(location => names.has(location.canvasId)).map(location => {
+        const row = document.createElement('div');
+        row.className = 'view-location'; row.dataset.slot = String(location.slot);
+        const jump = document.createElement('button');
+        jump.type = 'button'; jump.className = 'view-location-jump'; jump.setAttribute('role', 'menuitem');
+        jump.setAttribute('aria-keyshortcuts', `Control+${location.slot} Meta+${location.slot}`);
+        jump.title = `Jump to location ${location.slot} (${locationChord(location.slot)})`;
+        jump.textContent = `${location.slot}  ${location.name || `Location ${location.slot}`} · ${names.get(location.canvasId)}`;
+        jump.onclick = () => chooseLocation(location.slot);
+        const rename = document.createElement('button');
+        rename.type = 'button'; rename.className = 'view-location-action'; rename.setAttribute('role', 'menuitem');
+        rename.setAttribute('aria-label', `Name location ${location.slot}`); rename.title = 'Name';
+        rename.innerHTML = icon('type'); rename.onclick = () => openLocationDialog(location.slot);
+        const clear = document.createElement('button');
+        clear.type = 'button'; clear.className = 'view-location-action'; clear.setAttribute('role', 'menuitem');
+        clear.setAttribute('aria-label', `Clear location ${location.slot}`); clear.title = 'Clear';
+        clear.innerHTML = icon('x'); clear.onclick = () => clearSavedLocation(location.slot);
+        row.append(jump, rename, clear);
+        return row;
+    });
+    if (!rows.length) {
+        const empty = document.createElement('p');
+        empty.className = 'view-locations-empty';
+        empty.textContent = 'No saved locations yet.';
+        rows.push(empty);
+    }
+    list.replaceChildren(...rows);
+}
+function chooseLocation(slot) {
+    setViewMenu(false);
+    if (canvasLocked()) { $('#view-menu-button').focus(); return; }
+    jumpToLocation(slot);
+}
+function clearSavedLocation(slot) {
+    locations = Locations.clearLocation(locations, slot);
+    renderLocations(); changed();
+    // The keyboard moves to the first slot left, or to the View button once none are.
+    const next = $('#view-locations').children[0]?.children[0];
+    (next || $('#view-menu-button')).focus();
+}
+let locationRenaming = null;
+function openLocationDialog(slot) {
+    const location = locations.find(entry => entry.slot === slot);
+    if (!location || canvasLocked()) return;
+    locationRenaming = slot;
+    setViewMenu(false);
+    $('#location-dialog-title').textContent = `Name location ${slot}`;
+    $('#location-name').value = location.name || '';
+    $('#location-dialog').showModal(); $('#location-name').focus(); $('#location-name').select();
+}
+function submitLocationName() {
+    const renamed = Locations.renameLocation(locations, locationRenaming, $('#location-name').value);
+    if (!renamed) return toast('Invalid location name.');
+    locations = renamed;
+    $('#location-dialog').close(); renderLocations(); changed();
 }

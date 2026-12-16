@@ -541,3 +541,104 @@ fn bundle_validation_rejects_shared_pinned_foreign_and_lone_terminals() {
         "Invalid canvas dock."
     );
 }
+
+fn location_board() -> Value {
+    let mut raw = multiple();
+    let second = raw["cards"][1]["id"].clone();
+    raw["locations"] = json!([
+        { "slot": 1, "canvasId": "first", "camera": { "x": -320, "y": 140.5, "z": 0.6 } },
+        { "slot": 4, "canvasId": "second", "camera": { "x": 10, "y": 20, "z": 1.5 }, "name": "API server", "cardId": second }
+    ]);
+    raw
+}
+
+#[test]
+fn location_snapshots_roundtrip_last_and_survive_recovery() {
+    let raw = location_board();
+    let board = validate_workspace(&raw).unwrap();
+    assert_eq!(board.locations.len(), 2);
+    assert_eq!(board.locations[1].slot, 4);
+    assert_eq!(board.locations[1].name.as_deref(), Some("API server"));
+    let file: Value = serde_json::from_str(&board.to_file_string(None)).unwrap();
+    assert_eq!(file.as_object().unwrap().keys().next_back().unwrap(), "locations");
+    assert_eq!(file["locations"], raw["locations"]);
+    let mut recovery = WorkspaceRecovery::new();
+    recovery.accept(&raw).unwrap();
+    assert_eq!(recovery.persist(Some(&raw)).unwrap(), board);
+    // An empty or null list, and an empty name, write nothing.
+    for empty in [json!([]), Value::Null] {
+        let mut raw = raw.clone();
+        raw["locations"] = empty;
+        let board = validate_workspace(&raw).unwrap();
+        assert!(board.locations.is_empty());
+        assert!(board.to_value().get("locations").is_none());
+    }
+    let mut unnamed = raw.clone();
+    unnamed["locations"][1]["name"] = json!("  ");
+    let file = validate_workspace(&unnamed).unwrap().to_value();
+    assert!(file["locations"][1].get("name").is_none());
+}
+
+#[test]
+fn location_snapshots_drop_deleted_canvases_and_terminals() {
+    let mut raw = location_board();
+    raw["locations"][0]["canvasId"] = json!("deleted");
+    raw["locations"][1]["cardId"] = raw["cards"][0]["id"].clone();
+    let board = validate_workspace(&raw).unwrap();
+    assert_eq!(board.locations.len(), 1, "a slot on a deleted canvas is dropped");
+    assert_eq!(board.locations[0].slot, 4);
+    assert!(
+        board.locations[0].card_id.is_none(),
+        "a terminal from another canvas is dropped, the slot kept"
+    );
+    // A legacy single-board workspace has no canvas IDs, so its slots have no canvas to name.
+    let mut legacy = create_workspace().to_value();
+    legacy["locations"] = raw["locations"].clone();
+    let board = validate_workspace(&legacy).unwrap();
+    assert!(board.locations.is_empty());
+    assert_eq!(board.to_value(), create_workspace().to_value());
+}
+
+#[test]
+fn location_validation_rejects_bad_slots_cameras_and_names() {
+    let valid = location_board();
+    let mutations: [fn(&mut Value); 13] = [
+        |raw| raw["locations"] = json!({}),
+        |raw| raw["locations"] = json!(vec![json!(null); 10]),
+        |raw| raw["locations"][0]["slot"] = json!(0),
+        |raw| raw["locations"][0]["slot"] = json!(10),
+        |raw| raw["locations"][0]["slot"] = json!(1.5),
+        |raw| raw["locations"][0]["slot"] = json!("1"),
+        // Two locations in one slot.
+        |raw| raw["locations"][1]["slot"] = json!(1),
+        |raw| raw["locations"][0]["canvasId"] = json!("not valid"),
+        |raw| raw["locations"][0]["camera"]["z"] = json!(2),
+        |raw| raw["locations"][0]["camera"]["x"] = json!(100_001),
+        |raw| raw["locations"][0]["camera"] = Value::Null,
+        |raw| raw["locations"][0]["name"] = json!("x".repeat(101)),
+        |raw| raw["locations"][0]["cardId"] = json!(7),
+    ];
+    for (index, mutate) in mutations.iter().enumerate() {
+        let mut raw = valid.clone();
+        mutate(&mut raw);
+        assert_eq!(
+            validate_workspace(&raw).unwrap_err().to_string(),
+            "Invalid location snapshot.",
+            "case {index}"
+        );
+    }
+    // Names keep the UTF-16 limit of canvas names.
+    let mut raw = valid.clone();
+    raw["locations"][0]["name"] = json!("😀".repeat(50));
+    assert!(validate_workspace(&raw).is_ok());
+    raw["locations"][0]["name"] = json!("😀".repeat(51));
+    assert!(validate_workspace(&raw).is_err());
+    // A broken canvas layout is reported before a broken location.
+    let mut raw = valid;
+    raw["canvasLayout"] = json!({ "canvasId": "first" });
+    raw["locations"] = json!("one");
+    assert_eq!(
+        validate_workspace(&raw).unwrap_err().to_string(),
+        "Invalid canvas layout."
+    );
+}
