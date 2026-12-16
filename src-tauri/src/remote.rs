@@ -533,6 +533,7 @@ fn static_path(path: &str) -> Option<&str> {
         | "/remote-login.js"
         | "/minimap.js"
         | "/canvas-geometry.js"
+        | "/locations.js"
         | "/canvases.js"
         | "/canvas-panes.js"
         | "/bundles.js"

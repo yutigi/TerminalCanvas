@@ -284,6 +284,23 @@ pub enum PaneNode<T> {
     },
 }
 
+/// Location snapshots use the slots 1 to this number, one per digit key.
+pub const LOCATION_SLOTS: u8 = 9;
+
+/// A camera position saved to a numbered slot, like a camera bookmark in a strategy game. Jumping
+/// to it reveals its canvas, sets its camera, and types in `card_id` when that terminal is running.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Location {
+    pub slot: u8,
+    pub canvas_id: String,
+    pub camera: Camera,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
+}
+
 /// Dock splits nest at most this deep.
 pub const DOCK_DEPTH: usize = 32;
 
@@ -324,6 +341,8 @@ pub struct Workspace {
     pub canvases: Vec<Canvas>,
     pub active_canvas: Option<String>,
     pub canvas_layout: Option<PaneNode<CanvasPane>>,
+    /// Saved camera positions, at most one per slot, each on one of `canvases`. Optional view state.
+    pub locations: Vec<Location>,
     /// `None` uses Current and omits the field when serializing.
     pub terminal_theme: Option<TerminalTheme>,
 }
@@ -369,6 +388,9 @@ impl Serialize for Workspace {
         }
         if let Some(layout) = &self.canvas_layout {
             map.serialize_entry("canvasLayout", layout)?;
+        }
+        if !self.locations.is_empty() {
+            map.serialize_entry("locations", &self.locations)?;
         }
         if let Some(theme) = self.terminal_theme {
             map.serialize_entry("terminalTheme", &theme)?;
@@ -897,10 +919,12 @@ pub fn validate_workspace(raw: &Value) -> Result<Workspace> {
         canvases,
         active_canvas,
         canvas_layout: None,
+        locations: Vec::new(),
         terminal_theme,
     };
     crate::pointers::validate_graph(&board)?;
     board.canvas_layout = canvas_layout(raw.get("canvasLayout"), &board.canvases, board.active_canvas.as_deref())?;
+    board.locations = locations(raw.get("locations"), &board.canvases)?;
     Ok(board)
 }
 
@@ -919,6 +943,7 @@ pub fn create_workspace() -> Workspace {
         canvases: Vec::new(),
         active_canvas: None,
         canvas_layout: None,
+        locations: Vec::new(),
         terminal_theme: None,
     }
 }
@@ -1074,6 +1099,58 @@ fn canvas_layout(
         Some(layout @ PaneNode::Split { .. }) if active.is_some_and(|id| !available.contains(id)) => Ok(Some(layout)),
         _ => invalid("Invalid canvas layout."),
     }
+}
+
+/// Location snapshots: distinct slots from 1 to 9, each with a canvas ID, a camera within the canvas
+/// limits, an optional name, and an optional terminal. A slot whose canvas is gone is dropped, and so
+/// is a terminal no longer on its canvas, so deleting either never makes a workspace unreadable.
+fn locations(raw: Option<&Value>, canvases: &[Canvas]) -> Result<Vec<Location>> {
+    let fail = || invalid("Invalid location snapshot.");
+    let list = match raw {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(list)) if list.len() <= usize::from(LOCATION_SLOTS) => list,
+        Some(_) => return fail(),
+    };
+    let mut slots = HashSet::new();
+    let mut locations = Vec::with_capacity(list.len());
+    for raw in list {
+        let slot = raw
+            .get("slot")
+            .and_then(Value::as_u64)
+            .filter(|slot| (1..=u64::from(LOCATION_SLOTS)).contains(slot));
+        let Some(slot) = slot.and_then(|slot| u8::try_from(slot).ok()) else {
+            return fail();
+        };
+        if !slots.insert(slot) {
+            return fail();
+        }
+        let canvas_id = identifier(raw.get("canvasId"), "location snapshot")?;
+        let camera = raw.get("camera");
+        let coordinate = |key| finite(field(camera, key), -limits::COORDINATE, limits::COORDINATE);
+        let (Some(x), Some(y), Some(z)) = (coordinate("x"), coordinate("y"), finite(field(camera, "z"), 0.35, 1.5))
+        else {
+            return fail();
+        };
+        let name = match raw.get("name") {
+            None | Some(Value::Null) => None,
+            value => Some(text(value, 100, "location snapshot")?).filter(|name| !name.is_empty()),
+        };
+        let card_id = match raw.get("cardId") {
+            None | Some(Value::Null) => None,
+            value => Some(identifier(value, "location snapshot")?),
+        };
+        let Some(canvas) = canvases.iter().find(|canvas| canvas.id == canvas_id) else {
+            continue;
+        };
+        locations.push(Location {
+            slot,
+            card_id: card_id.filter(|id| canvas.card_ids.contains(id)),
+            canvas_id,
+            camera: Camera { x, y, z },
+            name,
+        });
+    }
+    Ok(locations)
 }
 
 /// `depth` splits enclose `raw`. Shares are positive and at most 1; the renderer scales them.

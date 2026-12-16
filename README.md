@@ -49,6 +49,7 @@ even without command-line flags. Release builds reject the `e2e` feature.
 - Select two to four terminals and press **Focus** or **Ctrl + Shift + F** for a split view of them. See [Split view](#split-view).
 - Pin terminals in a dock beside the canvas and arrange them in nested splits while you keep working on the canvas. See [Dock](#dock).
 - Drop a terminal on another to **bundle** them: one card that holds several terminals in splits and tabs and moves as one. See [Bundles](#bundles).
+- Press **Ctrl/Cmd + Shift + 1–9** to save the current view to a slot and **Ctrl/Cmd + 1–9** to jump back to it, on any canvas. See [Location snapshots](#location-snapshots).
 - Select a terminal and use the canvas style bar to color its frame/title bar. The same seven colors work across terminals and board items; **Default color** restores the original look. Profile badges keep identifying the terminal's tool. Card colors also appear in the sidebar and minimap.
 - Choose **Default theme** above the canvas for all terminals, or **Theme** in the selected terminal's style bar to override it. **Workspace default** clears an override; **Current** explicitly keeps the original theme. Current, Midnight (dark blue), and Paper (light) include complete ANSI palettes. Changes apply immediately, preserving running shells and scrollback. Themes and colors are saved in the workspace and support undo/redo. Duplicate copies the source card's color and theme override.
 - Use **Hide sidebar** or **Show sidebar** in the top bar, or press **Ctrl/Cmd + Shift + B**, including while typing in a terminal. In compact windows, the button displays a sidebar icon. Click a sidebar section heading to collapse it and keep its terminal count visible. Press **/** outside text fields and terminals to reveal the sidebar search. Your sidebar preference is remembered on this device. Focus mode hides the sidebar automatically, and toggling it or opening sidebar search there only reveals it for that Focus visit.
@@ -259,6 +260,27 @@ Each canvas saves its bundles in the workspace file. Every terminal of a bundle 
 so older versions show them as overlapping cards. Bundling, unbundling, moving terminals between panes, and
 dividers are undo steps; undo never starts or stops a terminal. Bundles are shared layout, so the browser shows the
 desktop's bundles. Work tracked in [#98](https://github.com/yutigi/TerminalCanvas/issues/98).
+
+### Location snapshots
+
+Save a view to one of nine slots and jump back to it later, like camera bookmarks in a strategy game.
+
+- **Ctrl/Cmd + Shift + 1–9** saves the current canvas and its camera to that slot. Saving from inside a terminal also
+  remembers that terminal. Saving over a slot replaces it; its name stays while it stays on the same canvas.
+- **Ctrl/Cmd + 1–9** jumps to the slot: it switches to the slot's canvas, leaves Focus or the split view, and sets the
+  camera. When the slot remembers a running terminal, the keyboard goes back into it. Pressing the same keys again
+  while still at the slot goes back to where the jump started, and once more returns to the slot.
+- **View** in the footer lists the saved slots. Click one to jump, or use its buttons to name or clear it.
+
+The keys read the physical digit key, so they also work on layouts whose digits need Shift. They work while typing
+in a terminal, so Ctrl + 1–9 and Ctrl + Shift + 1–9 no longer reach terminal programs. Alt is never part of the
+chord, because Ctrl + Alt is AltGr on many layouts, and Ctrl + 0 still resets a terminal's text size.
+
+Slots are saved in the workspace file as optional `locations`, each with its slot, canvas ID, camera, and optionally
+a name and terminal. A slot whose canvas is deleted is dropped, as is a remembered terminal that has closed. Saving a
+slot in a single-canvas workspace starts saving canvas metadata, because a slot names its canvas by ID. Slots are this
+desktop's own navigation, like cameras: a browser's layout edits never change them. Work tracked in
+[#99](https://github.com/yutigi/TerminalCanvas/issues/99).
 
 ### Board items
 
