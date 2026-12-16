@@ -53,6 +53,28 @@ function pruneGroups(board = workspace) {
     const elements = [...board.cards, ...board.items];
     Geometry.pruneGroupPaths(elements).forEach((path, index) => setGroups(elements[index], path));
 }
+// Frames grow to keep what they held when a move or resize of `ids` began. `fit(free)` follows each
+// step; with `free` (Alt held, placing freely) the frames keep their starting size, so a child can
+// leave one. `reset()` puts them back. The gesture's undo step already holds the starting sizes.
+function frameFitter(ids) {
+    const records = [...workspace.cards, ...workspace.items].filter(e => e.type !== 'line')
+        .map(e => ({ id: e.id, bounds: boundsOf(e), frame: e.type === 'frame' }));
+    const holders = Geometry.frameHolders(ids, records);
+    const apply = fitted => {
+        let changed = false;
+        for (const { id, bounds } of fitted) {
+            const frame = findItem(id);
+            if (!frame || ['x', 'y', 'w', 'h'].every(key => frame[key] === bounds[key])) continue;
+            Object.assign(frame, bounds); renderItem(frame); changed = true;
+        }
+        if (changed) renderLines();
+    };
+    const current = id => { const e = findElement(id); return e && { bounds: boundsOf(e), frame: e.type === 'frame' }; };
+    return {
+        fit: (free = false) => { if (holders.length) apply(free ? holders : Geometry.fitFrames(holders, current)); },
+        reset: () => apply(holders)
+    };
+}
 function attachableAt(point, exclude) {
     return Geometry.topmostAt(point, elementRecords().filter(r => !r.line && r.id !== exclude))?.id || null;
 }
@@ -294,14 +316,14 @@ function resizeItem(event, item, handle) {
     if (event.button !== 0 || focused) return;
     if (!selection.has(item.id)) select(item.id);
     const { min } = ITEM_DEFAULTS[itemKind(item)], start = { w: item.w, h: item.h }, ratio = item.w / item.h, z = workspace.camera.z;
-    const image = item.type === 'image', targets = snapTargets([item.id]);
+    const image = item.type === 'image', targets = snapTargets([item.id]), frames = frameFitter([item.id]);
     beginDrag(handle, event, (dx, dy, e) => {
         const raw = { x: item.x, y: item.y, w: clampSize(start.w + dx / z, min[0]), h: clampSize(start.h + dy / z, min[1]) };
         // An image keeps its proportions, so only its width snaps.
         const size = snapResizeTo(raw, targets, e, { axes: image ? ['x'] : ['x', 'y'], min: { w: min[0], h: min[1] }, max: { w: 8000, h: 8000 } });
         item.w = clampSize(size.w, min[0]);
         item.h = image ? clampSize(item.w / ratio, min[1]) : clampSize(size.h, min[1]);
-        renderItem(item); renderLines(); renderSelectionBox();
+        renderItem(item); frames.fit(e.altKey); renderLines(); renderSelectionBox();
     }, moved => { if (moved) { renderMinimap(); changed(); } }, { history: true });
 }
 function dragEndpoint(event, line, which, handle) {
