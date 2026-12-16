@@ -80,6 +80,8 @@ window.captureLayout = async function (scene) {
         let index = 0;
         document.querySelectorAll(selector).forEach(element => {
             if (selector === '.icon-button' && (element.closest('.canvas-controls, .canvas-caption') || element.id === 'find-terminal' || element.dataset.action === 'pin')) return;
+            // The toolbar's move and hide tab hangs outside its box and leaves the eight creation tools in place.
+            if (selector === '.create-toolbar button' && element.closest('.toolbar-tab')) return;
             const style = getComputedStyle(element);
             if (!element.getClientRects().length || style.visibility === 'hidden') return;
             const box = element.getBoundingClientRect();

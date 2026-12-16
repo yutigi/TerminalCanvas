@@ -314,3 +314,14 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 .terminal-titles-hidden .card-grip{display:block;position:absolute;left:0;right:0;top:0;height:6px;z-index:4;cursor:grab;touch-action:none}
 .terminal-titles-hidden .card-header{position:absolute;left:0;right:0;top:0;z-index:3;opacity:0;pointer-events:none;box-shadow:0 6px 18px #0006}
 .terminal-titles-hidden :is(.card-grip:hover + .card-header,.card-header:hover,.card-header:focus-within){opacity:1;pointer-events:auto}
+/* The Add to canvas toolbar (#86) can be moved and hidden. A tab above it holds the grip and the hide
+   button, outside the toolbar's own box, so the tools keep their size and places. A moved toolbar is
+   placed as a fraction of the room left around it, so it stays in view whatever size the canvas becomes:
+   8px from each side, and 35px from the top so the tab, 23px tall and 4px above it, stays in view too. */
+.create-toolbar[hidden]{display:none}
+.create-toolbar.placed{left:calc(8px + var(--toolbar-x) * (100% - 16px));top:calc(35px + var(--toolbar-y) * (100% - 43px));transform:translate(calc(var(--toolbar-x) * -100%),calc(var(--toolbar-y) * -100%))}
+.create-toolbar .toolbar-tab{position:absolute;bottom:calc(100% + 5px);left:-1px;right:-1px;display:flex;justify-content:center;gap:1px;padding:2px;border:1px solid #39404a;border-radius:7px;background:#21262df5;box-shadow:0 4px 14px #0003}
+.create-toolbar .toolbar-tab button{width:19px;height:17px;padding:0;border-radius:4px;color:#768194}
+.create-toolbar .toolbar-tab svg{width:11px;height:11px}
+.create-toolbar .toolbar-grip{cursor:grab;touch-action:none}
+.create-toolbar.moving .toolbar-grip{cursor:grabbing}
