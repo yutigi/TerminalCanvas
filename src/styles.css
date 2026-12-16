@@ -266,6 +266,16 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 .dock-divider{z-index:10}
 .pinned-ghost{position:absolute;border:1.5px dashed #4b5563;border-radius:10px;padding:14px;color:#768192;font-size:11px;background:#15191f80;pointer-events:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .viewport.dock-unpin{outline:2px dashed var(--accent);outline-offset:-6px}
+/* Bundles: terminals sharing one card, in the dock's splits and tabs. */
+.bundle-frame{position:absolute;background:#1b2027;border:1px solid #3a424f;border-radius:12px;box-shadow:0 14px 45px #0004}.bundle-frame.selected{border-color:#92ad7a;box-shadow:0 0 0 1px #80966b30,0 18px 50px #0005}
+.bundle-header{position:absolute;left:0;right:0;top:0;height:30px;display:flex;align-items:center;gap:8px;padding:0 6px 0 12px;cursor:grab;user-select:none;touch-action:none;font-size:10px;color:#8d98a9}.bundle-header:active{cursor:grabbing}
+.bundle-label{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.bundle-unbundle{height:22px;padding:0 8px;border-radius:4px;font-size:10px;color:#8d98a9}.bundle-unbundle:hover,.bundle-unbundle:focus-visible{background:#3b4350;color:#dfe6ec}
+.bundle-divider{z-index:1}.bundle-tab-strip{z-index:2}
+.terminal-card.bundled{min-width:0;min-height:0;box-shadow:none;border-radius:7px}.terminal-card.bundled .card-resize{display:none}.terminal-card.bundle-tab-hidden{display:none}
+.bundle-drop{position:absolute;z-index:999999998;border:2px solid var(--accent);border-radius:8px;background:#c8ecb526;pointer-events:none}.bundle-drop.tab{border-style:dashed}.bundle-drop[hidden]{display:none}
+.viewport.focus-mode .bundle-frame{display:none}
+.terminal-card.bundled{container-type:inline-size}
 .dock .terminal-card,.viewport.split-mode .terminal-card.focused{container-type:inline-size}
 @container (max-width:440px){.card-status .status-text{display:none}}
 @container (max-width:340px){.card-header .card-account-icon,.card-header [data-action="duplicate"],.card-header [data-action="fresh-shell"],.card-directory .card-account{display:none}}

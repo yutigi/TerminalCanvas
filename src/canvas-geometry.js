@@ -332,6 +332,26 @@
         };
         return Object.keys(distances).reduce((best, side) => (distances[side] < distances[best] ? side : best));
     }
+    // Where a terminal dropped at `point` over `rect` goes: 'center' in the middle half of both axes,
+    // which shares the pane as a tab, and otherwise the nearest side, as `dropSide`.
+    function dropZone(rect, point) {
+        const u = (point.x - rect.x) / rect.w, v = (point.y - rect.y) / rect.h;
+        return u > .25 && u < .75 && v > .25 && v < .75 ? 'center' : dropSide(rect, point);
+    }
+    // `tree` with `cardId` as the shown tab of the pane of `target`, after that pane's other tabs.
+    function dockAddTab(tree, cardId, target) {
+        if (cardId === target) return tree;
+        tree = dockRemove(tree, cardId);
+        const pane = dockPane(tree, target);
+        if (!pane) return tree;
+        return replaceDockPane(tree, pane.cardId, { cardId, tabs: [...(pane.tabs || [pane.cardId]), cardId] });
+    }
+    // A pane of a dock or bundle layout: a terminal, or two or more tabs, each taken from `available`.
+    const dockLeaf = available => ({ cardId, tabs }) => {
+        if (tabs == null) return available.delete(cardId) ? { cardId } : null;
+        if (!Array.isArray(tabs) || tabs.length < 2 || !tabs.includes(cardId) || !tabs.every(id => available.delete(id))) return null;
+        return { cardId, tabs: [...tabs] };
+    };
     function validPaneTree(tree, leafKey, parseLeaf) {
         const node = (value, depth) => {
             if (!value || typeof value !== 'object') return null;
@@ -349,12 +369,25 @@
         const available = new Set(cardIds);
         const width = dock?.width;
         if (typeof width !== 'number' || !(width >= .05 && width <= .95)) return null;
-        const layout = validPaneTree(dock.layout, 'cardId', ({ cardId, tabs }) => {
-            if (tabs == null) return available.delete(cardId) ? { cardId } : null;
-            if (!Array.isArray(tabs) || tabs.length < 2 || !tabs.includes(cardId) || !tabs.every(id => available.delete(id))) return null;
-            return { cardId, tabs: [...tabs] };
-        });
+        const layout = validPaneTree(dock.layout, 'cardId', dockLeaf(available));
         return layout ? { width, layout } : null;
+    }
+    // Bundles: terminals sharing one card on the canvas, `{ id, layout }` with a layout like the dock's.
+    // A bundle holds two or more terminals of `cardIds`, none of them in `exclude` (pinned) or in an
+    // earlier bundle, under an ID of its own. Others are left out.
+    function validBundles(bundles, cardIds, exclude = []) {
+        if (!Array.isArray(bundles)) return [];
+        const available = new Set(cardIds), ids = new Set(), result = [];
+        for (const id of exclude) available.delete(id);
+        for (const bundle of bundles) {
+            const id = bundle?.id;
+            if (typeof id !== 'string' || !/^[A-Za-z0-9-]{1,80}$/.test(id) || ids.has(id)) continue;
+            const remaining = new Set(available), layout = validPaneTree(bundle.layout, 'cardId', dockLeaf(remaining));
+            if (!layout || dockTerminals(layout).length < 2) continue;
+            ids.add(id); result.push({ id, layout });
+            for (const card of dockTerminals(layout)) available.delete(card);
+        }
+        return result;
     }
     // Arrange. `cards` are the elements to arrange, `{ id, x, y, w, h }` in board order (terminal cards, or a selection
     // that may include board items), and `links` are `{ from, to }` IDs. Cards joined
@@ -547,7 +580,7 @@
         placeBeside, placeNear, nearestInDirection, nearestToPoint, revealCamera, snapMove, snapResize, snapGuides, arrangeCards, ARRANGE_GAP,
         splitLayout, moveSplitDivider,
         DOCK_DEPTH, dockLeaves, dockTerminals, dockPane, replaceDockPane, dockDepth, dockFlatten, dockLayout, dockInsert,
-        dockRemove, dockResize, dropSide, validPaneTree, validDock
+        dockRemove, dockResize, dropSide, dropZone, dockAddTab, validPaneTree, validDock, validBundles
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = geometry;
     else root.TerminalCanvasGeometry = geometry;

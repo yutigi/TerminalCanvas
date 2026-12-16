@@ -234,6 +234,16 @@ pub struct Canvas {
     pub split: Option<Split>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dock: Option<Dock>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bundles: Vec<Bundle>,
+}
+
+/// Terminals sharing one card on the canvas, in nested splits and tabs laid out like the dock. Each
+/// member keeps the card's rectangle as its own, so readers without bundles see overlapping cards.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Bundle {
+    pub id: String,
+    pub layout: DockNode,
 }
 
 /// Terminals pinned beside the canvas in nested splits. `width` is the dock's share of the room it
@@ -961,27 +971,86 @@ fn split(raw: &Value, card_ids: &[String]) -> Result<Split> {
 fn canvas_dock(raw: &Value, card_ids: &[String]) -> Result<Dock> {
     let width = finite(raw.get("width"), 0.05, 0.95);
     let mut available: HashSet<_> = card_ids.iter().map(String::as_str).collect();
-    let mut leaf = |raw: &Map<String, Value>| {
-        let id = raw.get("cardId")?.as_str()?;
-        let tabs = match raw.get("tabs") {
-            None | Some(Value::Null) if available.remove(id) => None,
-            Some(Value::Array(tabs)) if tabs.len() >= 2 => {
-                let ids = tabs.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
-                if !ids.contains(&id) || !ids.iter().all(|id| available.remove(*id)) {
-                    return None;
-                }
-                Some(ids.into_iter().map(str::to_owned).collect())
-            }
-            _ => return None,
-        };
-        Some(DockTerminal {
-            card_id: id.to_owned(),
-            tabs,
-        })
-    };
-    match (width, pane_node(raw.get("layout"), "cardId", &mut leaf, 0)) {
+    match (
+        width,
+        pane_node(
+            raw.get("layout"),
+            "cardId",
+            &mut |raw| dock_terminal_leaf(&mut available, raw),
+            0,
+        ),
+    ) {
         (Some(width), Some(layout)) => Ok(Dock { width, layout }),
         _ => invalid("Invalid canvas dock."),
+    }
+}
+
+/// A pane of a dock or bundle layout: one terminal, or two or more tabs, each taken from `available`.
+fn dock_terminal_leaf(available: &mut HashSet<&str>, raw: &Map<String, Value>) -> Option<DockTerminal> {
+    let id = raw.get("cardId")?.as_str()?;
+    let tabs = match raw.get("tabs") {
+        None | Some(Value::Null) if available.remove(id) => None,
+        Some(Value::Array(tabs)) if tabs.len() >= 2 => {
+            let ids = tabs.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+            if !ids.contains(&id) || !ids.iter().all(|id| available.remove(*id)) {
+                return None;
+            }
+            Some(ids.into_iter().map(str::to_owned).collect())
+        }
+        _ => return None,
+    };
+    Some(DockTerminal {
+        card_id: id.to_owned(),
+        tabs,
+    })
+}
+
+/// A canvas's bundles: distinct IDs, each holding two or more terminals of `card_ids`. A terminal
+/// belongs to at most one bundle and is never pinned in the dock at the same time.
+fn canvas_bundles(raw: Option<&Value>, card_ids: &[String], dock: Option<&Dock>) -> Result<Vec<Bundle>> {
+    let fail = || invalid("Invalid canvas bundle.");
+    let list = match raw {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(list)) => list,
+        Some(_) => return fail(),
+    };
+    let pinned: HashSet<&str> = dock.map(|dock| dock_terminals(&dock.layout)).unwrap_or_default();
+    let mut available: HashSet<&str> = card_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !pinned.contains(id))
+        .collect();
+    let mut ids = HashSet::new();
+    let mut bundles = Vec::with_capacity(list.len());
+    for raw in list {
+        let id = identifier(raw.get("id"), "canvas bundle")?;
+        if !ids.insert(id.clone()) {
+            return fail();
+        }
+        let Some(layout) = pane_node(
+            raw.get("layout"),
+            "cardId",
+            &mut |raw| dock_terminal_leaf(&mut available, raw),
+            0,
+        ) else {
+            return fail();
+        };
+        if dock_terminals(&layout).len() < 2 {
+            return fail();
+        }
+        bundles.push(Bundle { id, layout });
+    }
+    Ok(bundles)
+}
+
+/// Every terminal of a dock or bundle layout, hidden tabs included.
+fn dock_terminals(node: &DockNode) -> HashSet<&str> {
+    match node {
+        PaneNode::Leaf(DockTerminal { card_id, tabs }) => match tabs {
+            Some(tabs) => tabs.iter().map(String::as_str).collect(),
+            None => HashSet::from([card_id.as_str()]),
+        },
+        PaneNode::Split { children, .. } => children.iter().flat_map(dock_terminals).collect(),
     }
 }
 
@@ -1114,6 +1183,7 @@ fn validate_canvases(raw: &Value, cards: &[Card], items: &[Item]) -> Result<(Vec
             None | Some(Value::Null) => None,
             Some(value) => Some(canvas_dock(value, &card_ids)?),
         };
+        let bundles = canvas_bundles(canvas.get("bundles"), &card_ids, dock.as_ref())?;
         canvases.push(Canvas {
             id,
             name,
@@ -1124,6 +1194,7 @@ fn validate_canvases(raw: &Value, cards: &[Card], items: &[Item]) -> Result<(Vec
             focused,
             split,
             dock,
+            bundles,
         });
     }
     if owners.len() != cards.len() + items.len() {

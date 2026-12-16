@@ -28,11 +28,13 @@ const findElement = id => findCard(id) || findItem(id);
 const elementNode = id => sessions.get(id)?.element || itemViews.get(id)?.element;
 const zOf = id => Number(elementNode(id)?.style.zIndex) || 0;
 // What a connector end needs from the element it attaches to. Lines cannot be attached to.
-function attachGeometry(e) {
+// A bundled terminal's connectors meet its own pane.
+function attachGeometry(e, board = workspace) {
     if (!e || e.type === 'line') return null;
-    return { bounds: { x: e.x, y: e.y, w: e.w, h: e.h }, ellipse: e.type === 'shape' && e.shape === 'ellipse' };
+    const pane = e.type === 'terminal' ? bundlePane(e.id, board) : null;
+    return { bounds: pane ? pane.rect : { x: e.x, y: e.y, w: e.w, h: e.h }, ellipse: e.type === 'shape' && e.shape === 'ellipse' };
 }
-const attachTarget = (id, board = workspace) => attachGeometry(board.cards.find(card => card.id === id) || board.items.find(item => item.id === id));
+const attachTarget = (id, board = workspace) => attachGeometry(board.cards.find(card => card.id === id) || board.items.find(item => item.id === id), board);
 const linePoints = (line, board) => Geometry.resolveLine(line, id => attachTarget(id, board));
 function boundsOf(e) {
     if (e.type !== 'line') return { x: e.x, y: e.y, w: e.w, h: e.h };

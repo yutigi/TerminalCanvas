@@ -335,6 +335,43 @@ test('a drop lands on the side of a pane nearest the pointer, relative to its si
     assert.equal(G.dropSide(rect, { x: 120, y: 80 }), 'bottom');
 });
 
+test('a drop in the middle of a pane joins it as a tab, and near an edge splits it', () => {
+    const rect = { x: 100, y: 0, w: 400, h: 200 };
+    assert.equal(G.dropZone(rect, { x: 300, y: 100 }), 'center');
+    assert.equal(G.dropZone(rect, { x: 201, y: 51 }), 'center');
+    assert.equal(G.dropZone(rect, { x: 200, y: 100 }), 'left', 'the middle half excludes its edge');
+    assert.equal(G.dropZone(rect, { x: 480, y: 100 }), 'right');
+    assert.equal(G.dropZone(rect, { x: 300, y: 10 }), 'top');
+    assert.equal(G.dropZone(rect, { x: 300, y: 190 }), 'bottom');
+});
+
+test('a terminal added as a tab becomes the shown tab of its target, leaving its old pane', () => {
+    const tree = { orientation: 'row', children: [leaf('a'), leaf('b'), leaf('c')], sizes: [.5, .25, .25] };
+    assert.deepEqual(G.dockAddTab(tree, 'c', 'a'), { orientation: 'row', children: [{ cardId: 'c', tabs: ['a', 'c'] }, leaf('b')], sizes: [2 / 3, 1 / 3] });
+    const tabs = G.dockAddTab(G.dockAddTab(tree, 'c', 'a'), 'b', 'a');
+    assert.deepEqual(tabs, { cardId: 'b', tabs: ['a', 'c', 'b'] });
+    assert.deepEqual(G.dockAddTab(tabs, 'a', 'c'), { cardId: 'a', tabs: ['c', 'b', 'a'] }, 'moving a tab to the end');
+    assert.deepEqual(G.dockAddTab(tree, 'a', 'a'), tree);
+    assert.deepEqual(G.dockAddTab(tree, 'z', 'missing'), tree);
+});
+
+test('stored bundles keep two or more terminals each, never shared or pinned', () => {
+    const ids = ['a', 'b', 'c', 'd', 'e'];
+    const row = { id: 'one', layout: { orientation: 'row', children: [leaf('a'), { cardId: 'c', tabs: ['b', 'c'] }], sizes: [1, .25] } };
+    const pair = { id: 'two', layout: { orientation: 'column', children: [leaf('d'), leaf('e')], sizes: [.5, .5] } };
+    assert.deepEqual(G.validBundles([row, pair], ids), [row, pair]);
+    assert.deepEqual(G.validBundles([row, pair], ids, ['e']), [row], 'a pinned terminal leaves its bundle out');
+    assert.deepEqual(G.validBundles([row, { ...pair, id: 'one' }], ids), [row], 'IDs are unique');
+    assert.deepEqual(G.validBundles([row, { id: 'three', layout: { ...pair.layout, children: [leaf('a'), leaf('e')] } }, pair], ids), [row, pair],
+        'a terminal belongs to one bundle; a broken bundle takes none of its terminals');
+    for (const broken of [
+        { id: 'x', layout: leaf('a') }, { id: 'x', layout: { cardId: 'a', tabs: ['a'] } }, { id: '', layout: pair.layout },
+        { id: 'not valid', layout: pair.layout }, { id: 7, layout: pair.layout }, { id: 'x' }, { id: 'x', layout: { ...pair.layout, children: [leaf('d'), leaf('z')] } }, null
+    ]) assert.deepEqual(G.validBundles([broken], ids), [], JSON.stringify(broken));
+    assert.deepEqual(G.validBundles('row', ids), []);
+    assert.deepEqual(G.validBundles(undefined, ids), []);
+});
+
 test('stored docks keep their shape only when every part is valid', () => {
     const ids = ['a', 'b', 'c'];
     const dock = { width: .35, layout: { orientation: 'row', children: [leaf('a'), leaf('b')], sizes: [1, .25] } };

@@ -431,10 +431,15 @@ minimapMap.addEventListener('keydown', event => {
     renderCamera(); changed();
 });
 function renderCardGeometry(card) {
-    const el = sessions.get(card.id)?.element;
+    const s = sessions.get(card.id), el = s?.element;
     if (!el) return;
     const place = { left: `${card.x}px`, top: `${card.y}px`, width: `${card.w}px`, height: `${card.h}px` };
-    Object.assign(el.style, place);
+    // A bundled terminal shows in its pane of the bundle; one in a hidden tab is not shown.
+    const pane = bundlePane(card.id, s.canvas.board), box = pane && bundleCardBox(pane);
+    Object.assign(el.style, box ? { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` } : place);
+    el.classList.toggle('bundled', !!pane);
+    el.classList.toggle('bundle-tab-hidden', !!pane && !pane.shown);
+    if (pane && s.canvas === activeCanvas) placeBundleFrame(pane.bundle);
     // A pinned terminal's outline marks its canvas place.
     const ghost = dockGhosts.get(card.id);
     if (ghost) Object.assign(ghost.style, place);
@@ -464,7 +469,7 @@ function refresh() {
     }
     renderMinimap();
     renderCanvases();
-    refreshDockTabs();
+    refreshDockTabs(); refreshBundleTabs();
     const running = [...sessions.values()].filter(s => ['running', 'starting'].includes(s.status)).length;
     $('#card-count').textContent = workspace.cards.length;
     $('#outline-count').textContent = String(workspace.cards.length).padStart(2, '0');
@@ -473,6 +478,8 @@ function refresh() {
     $('#empty-state').hidden = workspace.cards.length + workspace.items.length > 0;
     const terminals = [...selection].filter(id => findCard(id)).length;
     $('#terminal-stack').hidden = terminals < 2;
+    const canvasTerminals = [...selection].filter(id => findCard(id) && !isPinned(id)), bundle = bundleOf(canvasTerminals[0]);
+    $('#terminal-bundle').hidden = canvasTerminals.length < 2 || (!!bundle && canvasTerminals.every(id => bundleOf(id) === bundle));
     $('#focus-toggle').disabled = !findCard(selected) && !terminals;
     $('#focus-toggle').title = terminals > 1 ? 'Show the selected terminals in a split view (Ctrl+Shift+F)' : 'Focus the selected terminal (Ctrl+Shift+F)';
     const outline = $('#outline');
@@ -501,8 +508,8 @@ function refresh() {
 // Selecting one element selects its whole group. Shift toggles the group in or out of the selection.
 // `type: false` selects a terminal without moving the keyboard into it.
 function select(id, { additive = false, type = true } = {}) {
-    if (!additive) revealDockTab(id);
-    const ids = id ? Geometry.expandGroups(new Set([id]), elementRecords()) : new Set();
+    if (!additive) { revealDockTab(id); revealBundleTab(id); }
+    const ids = id ? expandSelection([id]) : new Set();
     if (additive) {
         const present = [...ids].every(key => selection.has(key));
         for (const key of ids) present ? selection.delete(key) : selection.add(key);
@@ -529,20 +536,24 @@ function applySelection(raise, focusTerminal = raise) {
     const s = sessions.get(selected), item = findItem(selected);
     if (raise && s) {
         // Reparenting during pointerdown interrupts the browser's terminal focus handling.
+        const bundle = bundleOf(selected);
+        if (bundle) raiseBundle(bundle);
         s.element.style.zIndex = String(++topCardZIndex);
         if (s.status === 'running' && focusTerminal) s.terminal?.focus();
     }
     if (raise && item && !['frame', 'line'].includes(item.type)) itemViews.get(item.id).element.style.zIndex = String(++topCardZIndex);
     // Board shortcuts need focus outside the terminal, which would otherwise receive Delete and Ctrl+G.
     if (selected && !(s && focusTerminal) && document.activeElement?.closest?.('.xterm')) viewport.focus({ preventScroll: true });
-    renderSelectionBox(); renderStyleToolbar(); refresh();
+    renderBundleSelection(); renderSelectionBox(); renderStyleToolbar(); refresh();
 }
 function renderSelectionBox() {
     const box = $('#selection-box');
     const chosen = [...selection].map(findElement).filter(Boolean);
     const outer = chosen.length ? Geometry.outerGroup(chosen[0]) : null;
     const grouped = !!outer && chosen.every(e => Geometry.outerGroup(e) === outer);
-    if (chosen.length < 2 && !grouped) { box.hidden = true; return; }
+    // A bundle's own frame shows that it is selected.
+    const bundle = bundleOf(chosen[0]?.id), oneBundle = !!bundle && chosen.every(e => bundleOf(e.id) === bundle);
+    if ((chosen.length < 2 && !grouped) || (oneBundle && !grouped)) { box.hidden = true; return; }
     const b = Geometry.unionBounds(chosen.map(boundsOf));
     Object.assign(box.style, { left: `${b.x - 8}px`, top: `${b.y - 8}px`, width: `${b.w + 16}px`, height: `${b.h + 16}px` });
     box.classList.toggle('grouped', grouped);
@@ -561,7 +572,7 @@ function movingElements() {
         const frame = findItem(id);
         if (frame?.type === 'frame') Geometry.frameContents({ id, bounds: boundsOf(frame) }, records).forEach(key => ids.add(key));
     }
-    ids = Geometry.expandGroups(ids, records);
+    ids = expandSelection(ids, records);
     const elements = [...ids].map(findElement).filter(Boolean);
     return { rects: elements.filter(e => e.type !== 'line'), lines: elements.filter(e => e.type === 'line') };
 }
@@ -576,23 +587,30 @@ function startMove(event, id, handle, onMoved) {
     const bounds = Geometry.unionBounds(rects.map(boundsOf)), targets = bounds ? snapTargets([...rects, ...lines].map(e => e.id)) : [];
     // A lone terminal dropped on the dock is pinned there instead of moved.
     const docking = rects.length === 1 && rects[0].type === 'terminal' && !lines.length ? rects[0].id : null;
-    let drop = null;
+    // Dropped on another canvas terminal, it joins that terminal's bundle, or starts one with it.
+    let drop = null, join = null;
     beginDrag(handle, event, (dx, dy, e) => {
         const snap = bounds ? snapMoveOffset({ ...bounds, x: bounds.x + dx / z, y: bounds.y + dy / z }, targets, e) : { x: 0, y: 0 };
         const shift = point => ({ x: clampCoordinate(point.x + dx / z + snap.x), y: clampCoordinate(point.y + dy / z + snap.y) });
         for (const o of origins) { Object.assign(o.e, shift(o)); placeElement(o.e); }
         for (const o of ends) { if (o.start) o.line.start = shift(o.start); if (o.end) o.line.end = shift(o.end); }
         renderLines(); renderSelectionBox();
-        if (docking) { drop = dockDropTarget(e, docking); if (drop?.canvas) drop = null; showDockDrop(drop); }
+        if (docking) {
+            drop = dockDropTarget(e, docking);
+            join = drop?.canvas ? bundleDropTarget(e, docking) : null;
+            if (drop?.canvas) drop = null;
+            showDockDrop(drop); showBundleDrop(join);
+        }
     }, moved => {
-        showDockDrop(null);
+        showDockDrop(null); showBundleDrop(null);
         if (moved) onMoved?.();
-        if (moved && drop) {
-            // The drag's undo step only moved the terminal: put it back, drop the step, and pin it.
+        if (moved && (drop || join)) {
+            // The drag's undo step only moved the terminal: put it back, drop the step, and pin or bundle it.
             for (const o of origins) { Object.assign(o.e, { x: o.x, y: o.y }); placeElement(o.e); }
             discardHistory(boardHistory.undo.at(-1));
             renderLines(); renderSelectionBox();
-            pinTerminal(docking, drop.target, drop.side);
+            if (drop) pinTerminal(docking, drop.target, drop.side);
+            else bundleTerminal(docking, join.target, join.zone);
             return;
         }
         if (moved) { renderMinimap(); changed(); }
@@ -787,8 +805,10 @@ function navigateTerminals(direction, { from = null, type = false } = {}) {
     if (editing) document.activeElement?.blur();
     // In a split view, the keys move between its panes as they are laid out on screen.
     const panes = focused && split ? splitPanes().panes : null;
-    const where = e => (panes && e.type === 'terminal' ? panes[split.cardIds.indexOf(e.id)] : boundsOf(e));
-    const candidates = (panes ? split.cardIds.map(findCard) : workspace.cards.filter(card => !isPinned(card.id))).map(card => ({ id: card.id, bounds: where(card) }));
+    // Bundled terminals are reached in their panes; one in a hidden tab is reached through its tab.
+    const where = e => (panes && e.type === 'terminal' ? panes[split.cardIds.indexOf(e.id)] : e.type === 'terminal' ? terminalBounds(e) : boundsOf(e));
+    const hiddenTab = id => !!bundlePane(id) && !bundlePane(id).shown;
+    const candidates = (panes ? split.cardIds.map(findCard) : workspace.cards.filter(card => !isPinned(card.id) && !hiddenTab(card.id))).map(card => ({ id: card.id, bounds: where(card) }));
     if (!candidates.length) return toast('There are no terminals on this canvas yet.');
     const origin = findElement(from || focused || selected);
     const id = origin
@@ -870,7 +890,7 @@ function toggleFocus() {
     const terminals = [...selection].map(findCard).filter(card => card && !isPinned(card.id));
     if (terminals.length < 2) { if (findCard(selected) && !isPinned(selected)) setFocus(selected); return; }
     if (terminals.length > SPLIT_LIMIT) return toast('A split view shows up to four terminals. Select fewer, then try again.');
-    terminals.sort((a, b) => a.x - b.x || a.y - b.y);
+    terminals.sort((a, b) => terminalBounds(a).x - terminalBounds(b).x || terminalBounds(a).y - terminalBounds(b).y);
     setFocus(findCard(selected) ? selected : terminals[0].id, { panes: terminals.map(card => card.id) });
 }
 // Panes fill the same area as a single focused terminal, with room between them for the dividers.
@@ -1142,6 +1162,8 @@ function stackSelectedTerminals() {
     if (canvasLocked()) return;
     const ids = workspace.cards.filter(card => selection.has(card.id)).map(card => card.id);
     if (ids.length < 2) return;
+    // Bundled terminals leave their bundles for the dock.
+    if (ids.some(isBundled)) { recordChange(() => ids.forEach(id => detachFromBundle(id))); renderBundles(); }
     const target = ids.includes(selected) ? selected : ids[0];
     const targetPane = Geometry.dockPane(dock?.layout, target);
     const tabs = [...new Set([...(targetPane?.tabs || []), ...ids])];
@@ -1207,6 +1229,8 @@ function pinTerminal(id, target = null, side = 'bottom') {
     const layout = Geometry.dockInsert(dock?.layout || null, id, target, side);
     if (Geometry.dockDepth(layout) > Geometry.DOCK_DEPTH) { toast('The dock cannot be split any further there.'); return false; }
     if (focused === id || split?.cardIds.includes(id)) setFocus(null);
+    // A bundled terminal leaves its bundle, as an undo step, at the size of its pane.
+    if (isBundled(id)) { recordChange(() => detachFromBundle(id)); renderBundles(); renderSelectionBox(); }
     dock = { width: dock?.width ?? DOCK_WIDTH, layout };
     canvasExtended = true;
     renderDock({ keep: true }); changed();
@@ -1573,26 +1597,28 @@ function mount(card, canvas = activeCanvas) {
     const header = el.querySelector('.card-header');
     // With title bars hidden, the grip along the top edge moves the card like its title bar.
     const grip = el.querySelector('.card-grip');
+    // A bundled terminal's header drags it alone: within or out of its bundle. The bundle's own header moves it.
     grip.addEventListener('pointerdown', event => {
         if (isPinned(card.id)) dragPinned(event, card.id, grip);
+        else if (isBundled(card.id)) dragBundled(event, card.id, grip);
         else startMove(event, card.id, grip);
     });
     header.addEventListener('pointerdown', event => {
         const button = event.target.closest('button');
         if (button === title) {
             titleDragged = false;
-            if (!isPinned(card.id)) startMove(event, card.id, title, () => { titleDragged = true; });
+            if (isBundled(card.id)) dragBundled(event, card.id, title, () => { titleDragged = true; });
+            else if (!isPinned(card.id)) startMove(event, card.id, title, () => { titleDragged = true; });
         } else if (!button) {
             if (isPinned(card.id)) dragPinned(event, card.id, header);
+            else if (isBundled(card.id)) dragBundled(event, card.id, header);
             else startMove(event, card.id, header);
         }
     });
-    const limits = { min: { w: 400, h: 280 }, max: { w: 2400, h: 1800 } };
-    const clampCard = (value, size) => Math.max(limits.min[size], Math.min(limits.max[size], value));
-    drag(el.querySelector('.card-resize'), () => !focused && !boardBusy(), (dx, dy, initial, e) => {
-        const raw = { x: card.x, y: card.y, w: clampCard(initial.w + dx / workspace.camera.z, 'w'), h: clampCard(initial.h + dy / workspace.camera.z, 'h') };
-        const size = snapResizeTo(raw, initial.targets, e, limits);
-        card.w = clampCard(size.w, 'w'); card.h = clampCard(size.h, 'h');
+    drag(el.querySelector('.card-resize'), () => !focused && !boardBusy() && !isBundled(card.id), (dx, dy, initial, e) => {
+        const raw = { x: card.x, y: card.y, w: clampCardSize(initial.w + dx / workspace.camera.z, 'w'), h: clampCardSize(initial.h + dy / workspace.camera.z, 'h') };
+        const size = snapResizeTo(raw, initial.targets, e, CARD_LIMITS);
+        card.w = clampCardSize(size.w, 'w'); card.h = clampCardSize(size.h, 'h');
         renderGeometry(card);
     }, () => ({ w: card.w, h: card.h, targets: snapTargets([card.id]) }));
 }
@@ -1623,6 +1649,8 @@ function removeCard(card) {
         if (visible) dock = rest ? { ...pins, layout: rest } : null;
         else canvas.dock = rest ? { ...pins, layout: rest } : null;
     }
+    // A closed bundled terminal leaves its bundle; the rest keep sharing the card.
+    removeFromBundle(card.id, board);
     const arrows = attachedArrows([card.id], board);
     const removed = new Set([card.id, ...arrows]);
     detachConnectors([...removed], board);
@@ -1634,6 +1662,7 @@ function removeCard(card) {
     for (const id of removed) picked.delete(id);
     if (visible && removed.has(selected)) selected = [...picked].at(-1) ?? null;
     if (!visible && removed.has(canvas.selected)) canvas.selected = [...picked].at(-1) ?? null;
+    if (visible) renderBundles();
     renderLines();
     applySelection(false);
     if (visible) renderDock({ keep: true });
@@ -2566,7 +2595,7 @@ function layoutKey(board) {
         name: board.name, terminalTheme: board.terminalTheme || 'current',
         cards: board.cards.map(({ id, x, y, w, h, groups, color, fontSize, theme, claudeAccount }) => ({ id, x, y, w, h, groups, color, fontSize, theme, claudeAccount })),
         items: board.items.map(({ hook, ...item }) => item),
-        canvases: board.canvases?.map(({ id, name, cardIds, itemIds }) => ({ id, name, cardIds, itemIds }))
+        canvases: board.canvases?.map(({ id, name, cardIds, itemIds, bundles }) => ({ id, name, cardIds, itemIds, bundles }))
     };
     return JSON.stringify(layout, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
         ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
@@ -2591,7 +2620,9 @@ async function applyBrowserLayout(command, epoch) {
             canvas.selected = canvas.cardIds?.includes(previous?.selected) || canvas.itemIds?.includes(previous?.selected) ? previous.selected : undefined;
             canvas.focused = canvas.cardIds?.includes(previous?.focused) ? previous.focused : undefined;
             canvas.split = previous?.split && previous.split.cardIds.every(id => canvas.cardIds?.includes(id)) ? previous.split : undefined;
-            canvas.dock = pruneCanvasDock(previous?.dock, canvas.cardIds);
+            // Bundles are shared layout; a terminal the browser bundled leaves this desktop's dock.
+            const bundled = new Set(Geometry.validBundles(canvas.bundles, canvas.cardIds || []).flatMap(bundleMembers));
+            canvas.dock = pruneCanvasDock(previous?.dock, canvas.cardIds?.filter(id => !bundled.has(id)));
         }
         board.activeCanvas = board.canvases.some(canvas => canvas.id === current.activeCanvas) ? current.activeCanvas : board.canvases[0].id;
     }
@@ -2684,7 +2715,10 @@ function remoteWorkspace(board, epoch) {
         if (!ids.has(canvas.selected)) canvas.selected = null;
         if (!canvas.board.cards.some(card => card.id === canvas.focused)) canvas.focused = null;
         canvas.split = canvas.focused ? validSplit(canvas.split, canvas.board.cards) : null;
-        canvas.dock = pruneCanvasDock(canvas.dock, definition.cardIds);
+        // Bundles are shared layout, the dock this client's own view: a bundled terminal leaves the dock.
+        const bundled = new Set(Geometry.validBundles(definition.bundles, definition.cardIds).flatMap(bundleMembers));
+        canvas.dock = pruneCanvasDock(canvas.dock, definition.cardIds.filter(id => !bundled.has(id)));
+        canvas.bundles = boardBundles(definition.bundles, canvas.board.cards, canvas.dock);
         return canvas;
     });
     setWorkspaceTerminalTheme(board.terminalTheme);
@@ -2772,6 +2806,7 @@ $('#canvas-earlier').onclick = () => reorderCanvas(-1);
 $('#canvas-later').onclick = () => reorderCanvas(1);
 $('#canvas-delete').onclick = () => run(deleteCanvas);
 $('#terminal-stack').onclick = stackSelectedTerminals;
+$('#terminal-bundle').onclick = bundleSelectedTerminals;
 bindCanvasPanes();
 document.addEventListener('focusin', event => {
     if (activeCanvas && !canvasNavigationControl(event.target)) activeCanvas.typing = !!event.target.closest('.xterm');
@@ -2793,20 +2828,25 @@ $('#add-terminal').onclick = $('#empty-add').onclick = () => openLaunch();
 const ARRANGED_ITEMS = new Set(['note', 'text', 'shape', 'image']);
 function arrange(only = null) {
     if (!ready || boardBusy()) return; setFocus(null);
-    // Pinned terminals stay in the dock; their outlines are obstacles like any other element.
-    const moving = (only ? [...workspace.cards, ...workspace.items].filter(e => only.has(e.id) && (findCard(e.id) || ARRANGED_ITEMS.has(e.type)))
+    // Pinned terminals stay in the dock; their outlines are obstacles like any other element. A bundle
+    // is arranged as one card, by its first terminal, and links to any of its terminals are its links.
+    const unit = id => { const bundle = bundleOf(id); return bundle ? bundleMembers(bundle)[0] : id; };
+    const chosen = (only ? [...workspace.cards, ...workspace.items].filter(e => only.has(e.id) && (findCard(e.id) || ARRANGED_ITEMS.has(e.type)))
         : workspace.cards).filter(e => !isPinned(e.id));
+    const moving = [...new Set(chosen.map(e => unit(e.id)))].map(findElement);
     if (!moving.length) return;
-    const ids = new Set(moving.map(e => e.id));
+    const ids = withBundles(moving.map(e => e.id));
     const links = workspace.items.filter(item => item.type === 'line' && ids.has(item.start.id) && ids.has(item.end.id))
-        .map(line => ({ from: line.start.id, to: line.end.id }));
+        .map(line => ({ from: unit(line.start.id), to: unit(line.end.id) }));
     const obstacles = [...workspace.cards, ...workspace.items]
         .filter(e => !ids.has(e.id) && (findCard(e.id) || ARRANGED_ITEMS.has(e.type))).map(boundsOf);
     const placed = Geometry.arrangeCards(moving, links, obstacles);
     recordChange(() => placed.forEach(({ id, x, y }) => {
-        const element = findElement(id);
-        element.x = clampCoordinate(x); element.y = clampCoordinate(y);
-        if (findCard(id)) renderCardGeometry(element); else renderItem(element);
+        for (const key of [...withBundles([id])]) {
+            const element = findElement(key);
+            element.x = clampCoordinate(x); element.y = clampCoordinate(y);
+            if (findCard(key)) renderCardGeometry(element); else renderItem(element);
+        }
     }));
     renderLines(); renderSelectionBox(); renderMinimap();
     if (only) revealBounds(Geometry.unionBounds(moving.map(boundsOf)));

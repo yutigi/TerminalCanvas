@@ -535,6 +535,7 @@ fn static_path(path: &str) -> Option<&str> {
         | "/canvas-geometry.js"
         | "/canvases.js"
         | "/canvas-panes.js"
+        | "/bundles.js"
         | "/terminal-pointer.js"
         | "/item-styles.js"
         | "/terminal-themes.js"

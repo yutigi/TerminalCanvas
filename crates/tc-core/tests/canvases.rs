@@ -432,3 +432,112 @@ fn dock_validation_rejects_wrong_width_members_and_shapes() {
     raw["canvases"][0]["dock"] = Value::Null;
     assert!(validate_workspace(&raw).unwrap().canvases[0].dock.is_none());
 }
+
+/// The first canvas's three terminals: the first pinned, the other two bundled side by side.
+fn bundle_board() -> Value {
+    let mut raw = split_board();
+    let canvas = raw["canvases"][0].as_object_mut().unwrap();
+    canvas.shift_remove("split");
+    canvas.shift_remove("focused");
+    let ids = raw["canvases"][0]["cardIds"].clone();
+    raw["canvases"][0]["dock"] = json!({ "width": 0.35, "layout": { "cardId": ids[0] } });
+    raw["canvases"][0]["bundles"] = json!([{ "id": "bundle-1", "layout": {
+        "orientation": "row", "children": [{ "cardId": ids[1] }, { "cardId": ids[2] }], "sizes": [0.25, 1]
+    } }]);
+    raw
+}
+
+#[test]
+fn bundles_roundtrip_last_and_survive_recovery() {
+    let raw = bundle_board();
+    let board = validate_workspace(&raw).unwrap();
+    let bundles = &board.canvases[0].bundles;
+    assert_eq!(bundles.len(), 1);
+    assert_eq!(bundles[0].id, "bundle-1");
+    assert!(board.canvases[1].bundles.is_empty());
+    let file: Value = serde_json::from_str(&board.to_file_string(None)).unwrap();
+    assert_eq!(
+        file["canvases"][0].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["id", "name", "camera", "cardIds", "itemIds", "dock", "bundles"]
+    );
+    assert_eq!(file["canvases"][0]["bundles"], raw["canvases"][0]["bundles"]);
+    assert!(
+        file["canvases"][1].get("bundles").is_none(),
+        "a canvas without bundles writes none"
+    );
+    let mut recovery = WorkspaceRecovery::new();
+    recovery.accept(&raw).unwrap();
+    assert_eq!(recovery.persist(Some(&raw)).unwrap(), board);
+    // Tabs, and an empty or null list.
+    let mut tabs = raw.clone();
+    let ids = raw["canvases"][0]["cardIds"].clone();
+    tabs["canvases"][0]["bundles"][0]["layout"] = json!({ "cardId": ids[2], "tabs": [ids[1], ids[2]] });
+    assert_eq!(validate_workspace(&tabs).unwrap().to_value(), tabs);
+    for empty in [json!([]), Value::Null] {
+        let mut raw = raw.clone();
+        raw["canvases"][0]["bundles"] = empty;
+        assert!(validate_workspace(&raw).unwrap().canvases[0].bundles.is_empty());
+    }
+}
+
+#[test]
+fn bundle_validation_rejects_shared_pinned_foreign_and_lone_terminals() {
+    let valid = bundle_board();
+    let mutations: [fn(&mut Value); 11] = [
+        |raw| raw["canvases"][0]["bundles"] = json!({}),
+        |raw| raw["canvases"][0]["bundles"][0]["id"] = json!(""),
+        |raw| raw["canvases"][0]["bundles"][0]["id"] = json!("not valid"),
+        |raw| {
+            raw["canvases"][0]["bundles"][0]
+                .as_object_mut()
+                .unwrap()
+                .shift_remove("layout");
+        },
+        // A lone terminal is no bundle.
+        |raw| raw["canvases"][0]["bundles"][0]["layout"] = json!({ "cardId": raw["canvases"][0]["cardIds"][1] }),
+        // Pinned terminals stay out of bundles.
+        |raw| {
+            raw["canvases"][0]["bundles"][0]["layout"]["children"][0]["cardId"] =
+                raw["canvases"][0]["cardIds"][0].clone()
+        },
+        // Another canvas's terminal.
+        |raw| {
+            raw["canvases"][0]["bundles"][0]["layout"]["children"][0]["cardId"] =
+                raw["canvases"][1]["cardIds"][0].clone()
+        },
+        |raw| {
+            raw["canvases"][0]["bundles"][0]["layout"]["children"][0]["cardId"] =
+                raw["canvases"][0]["cardIds"][2].clone()
+        },
+        |raw| raw["canvases"][0]["bundles"][0]["layout"]["sizes"] = json!([0.5]),
+        // A terminal in two bundles, and two bundles with one ID.
+        |raw| {
+            let first = raw["canvases"][0]["bundles"][0].clone();
+            raw["canvases"][0]["bundles"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "id": "bundle-2", "layout": first["layout"] }));
+        },
+        |raw| {
+            let first = raw["canvases"][0]["bundles"][0].clone();
+            raw["canvases"][0]["bundles"].as_array_mut().unwrap().push(first);
+        },
+    ];
+    for (index, mutate) in mutations.iter().enumerate() {
+        let mut raw = valid.clone();
+        mutate(&mut raw);
+        assert_eq!(
+            validate_workspace(&raw).unwrap_err().to_string(),
+            "Invalid canvas bundle.",
+            "case {index}"
+        );
+    }
+    // A broken dock is reported before a broken bundle.
+    let mut raw = valid;
+    raw["canvases"][0]["dock"]["width"] = json!(2);
+    raw["canvases"][0]["bundles"] = json!("row");
+    assert_eq!(
+        validate_workspace(&raw).unwrap_err().to_string(),
+        "Invalid canvas dock."
+    );
+}

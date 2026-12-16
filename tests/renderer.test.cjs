@@ -5238,3 +5238,196 @@ test('Arrange leaves pinned terminals in the dock, and their outlines follow the
     vm.runInContext('Object.assign(findCard(ids[0]), { x: 3000, y: 50 }); renderCardGeometry(findCard(ids[0]))', context);
     assert.deepEqual([ghost.style.left, ghost.style.top], ['3000px', '50px']);
 });
+
+// Bundles: terminals sharing one card. The canvas fills the 1100 x 720 view, at zoom 1 from the origin.
+function bundleView(elements) {
+    elements.get('#viewport').getBoundingClientRect = () => ({ left: 0, top: 0, right: 1100, bottom: 720, width: 1100, height: 720 });
+}
+const bundleFrames = elements => elements.get('#world').children.filter(child => child.className === 'bundle-frame' && child.isConnected);
+const styleBox = (context, id) => json(context, `(s => [s.left, s.top, s.width, s.height])(sessions.get(${JSON.stringify(id)}).element.style)`);
+const cardHas = (context, id, name) => json(context, `sessions.get(${JSON.stringify(id)}).element.classList.contains(${JSON.stringify(name)})`);
+const pointerDrag = (element, from, to, extra = {}) => {
+    element.dispatch('pointerdown', { clientX: from[0], clientY: from[1] });
+    element.dispatch('pointermove', { clientX: to[0], clientY: to[1], ...extra });
+    element.dispatch('pointerup', { clientX: to[0], clientY: to[1], ...extra });
+};
+
+test('a terminal dropped on another bundles them in splits and tabs, as undo steps, and leaves when dragged out', async () => {
+    const board = splitBoard(0, 1000, 2000), [a, b, c] = board.cards.map(card => card.id);
+    board.camera = { x: 0, y: 0, z: 1 };
+    const { elements, context } = await boot(board);
+    bundleView(elements);
+    const header = id => vm.runInContext(`sessions.get(${JSON.stringify(id)}).element.querySelector('.card-header')`, context);
+    // Dropped near a's right edge, b goes on a's right: the indicator covers that half of a.
+    header(b).dispatch('pointerdown', { clientX: 1100, clientY: 20 });
+    header(b).dispatch('pointermove', { clientX: 600, clientY: 200 });
+    const indicator = elements.get('#bundle-drop');
+    assert.deepEqual([indicator.hidden, indicator.style.left, indicator.style.width], [false, '330px', '330px']);
+    header(b).dispatch('pointerup', { clientX: 600, clientY: 200 });
+    assert.equal(indicator.hidden, true);
+    assert.deepEqual(json(context, 'activeCanvas.bundles.map(bundle => bundle.layout)'),
+        [{ orientation: 'row', children: [{ cardId: a }, { cardId: b }], sizes: [.5, .5] }]);
+    // Both share one card twice as wide where a was; each shows in its pane below the bundle's header.
+    for (const id of [a, b]) assert.deepEqual(json(context, `(c => [c.x, c.y, c.w, c.h])(findCard(${JSON.stringify(id)}))`), [0, 0, 1320, 430]);
+    assert.deepEqual(styleBox(context, a), ['6px', '30px', '651px', '394px']);
+    assert.deepEqual(styleBox(context, b), ['663px', '30px', '651px', '394px']);
+    assert.equal(cardHas(context, b, 'bundled'), true);
+    const [frame] = bundleFrames(elements);
+    assert.deepEqual([frame.style.left, frame.style.width, frame.children[0].children[0].textContent], ['0px', '1320px', '2 terminals']);
+    assert.equal(json(context, 'boardHistory.undo.length'), 1, 'the move was replaced by the bundling step');
+    assert.deepEqual(json(context, '[...selection].sort()'), [a, b].sort(), 'selecting a terminal selects its bundle');
+    assert.equal(elements.get('#selection-box').hidden, true, 'the bundle frame shows the selection');
+    // In the middle of b's pane, c joins it as a tab, shown below the tab strip; selecting b shows b again.
+    header(c).dispatch('pointerdown', { clientX: 2100, clientY: 20 });
+    header(c).dispatch('pointermove', { clientX: 988, clientY: 227 });
+    assert.equal(indicator.classList.contains('tab'), true);
+    header(c).dispatch('pointerup', { clientX: 988, clientY: 227 });
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout'),
+        { orientation: 'row', children: [{ cardId: a }, { cardId: c, tabs: [b, c] }], sizes: [.5, .5] });
+    assert.deepEqual(styleBox(context, c), ['663px', '59px', '651px', '365px']);
+    assert.deepEqual([cardHas(context, b, 'bundle-tab-hidden'), cardHas(context, c, 'bundle-tab-hidden')], [true, false]);
+    const strip = frame.children.find(child => child.className === 'dock-tab-strip bundle-tab-strip');
+    assert.deepEqual(strip.children.map(tab => [tab.dataset.id, tab.attributes.get('aria-selected')]), [[b, 'false'], [c, 'true']]);
+    vm.runInContext(`select(${JSON.stringify(b)})`, context);
+    assert.equal(json(context, 'activeCanvas.bundles[0].layout.children[1].cardId'), b);
+    assert.deepEqual([cardHas(context, b, 'bundle-tab-hidden'), cardHas(context, c, 'bundle-tab-hidden')], [false, true]);
+    vm.runInContext(`markCanvasActivity(sessions.get(${JSON.stringify(c)}), 'New output')`, context);
+    assert.equal(strip.children[1].dataset.state, 'New output', 'a hidden tab shows new output');
+    // Connectors meet each terminal's pane, and keyboard navigation moves between panes.
+    assert.deepEqual(json(context, `attachTarget(${JSON.stringify(a)}).bounds`), { x: 6, y: 30, w: 651, h: 394 });
+    vm.runInContext(`select(${JSON.stringify(a)}); navigateTerminals('right')`, context);
+    assert.equal(json(context, 'selected'), b);
+    // Saved with its canvas; undo and redo step through the bundling without touching processes.
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(saved.canvases[0].bundles, json(context, 'activeCanvas.bundles'));
+    vm.runInContext('undo()', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout'), { orientation: 'row', children: [{ cardId: a }, { cardId: b }], sizes: [.5, .5] });
+    assert.deepEqual(json(context, `(c => [c.x, c.y, c.w])(findCard(${JSON.stringify(c)}))`), [2000, 0, 660]);
+    assert.deepEqual([cardHas(context, c, 'bundled'), styleBox(context, c)[0]], [false, '2000px']);
+    vm.runInContext('redo()', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout.children[1].tabs'), [b, c]);
+    // Dragged out of the bundle onto the canvas, a lands under the pointer at the size of its pane.
+    vm.runInContext('workspace.camera = { x: 0, y: 0, z: 1 }; renderCamera()', context);
+    header(a).dispatch('pointerdown', { clientX: 100, clientY: 50 });
+    header(a).dispatch('pointermove', { clientX: 1000, clientY: 700 });
+    assert.equal(elements.get('#viewport').classList.contains('dock-unpin'), true);
+    header(a).dispatch('pointerup', { clientX: 1000, clientY: 700 });
+    assert.deepEqual(json(context, `(c => [c.x, c.y, c.w, c.h])(findCard(${JSON.stringify(a)}))`), [1000 - 325.5, 680, 651, 394]);
+    assert.deepEqual(json(context, 'activeCanvas.bundles.map(bundle => bundle.layout)'), [{ cardId: b, tabs: [b, c] }]);
+    assert.equal(cardHas(context, a, 'bundled'), false);
+    // Released over its own bundle, away from the other panes, a terminal stays.
+    header(b).dispatch('pointerdown', { clientX: 700, clientY: 20 });
+    header(b).dispatch('pointermove', { clientX: 1200, clientY: 15 });
+    header(b).dispatch('pointerup', { clientX: 1200, clientY: 15 });
+    assert.deepEqual(json(context, 'activeCanvas.bundles.map(bundle => bundle.layout)'), [{ cardId: b, tabs: [b, c] }]);
+    // Closing a terminal ends a bundle left with one; the other keeps the card.
+    vm.runInContext(`removeCard(findCard(${JSON.stringify(c)}))`, context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles'), []);
+    assert.deepEqual([cardHas(context, b, 'bundled'), bundleFrames(elements).length], [false, 0]);
+    assert.deepEqual(json(context, `(c => [c.x, c.w])(findCard(${JSON.stringify(b)}))`), [0, 1320]);
+    assert.equal(json(context, '"bundles" in workspaceSnapshot().canvases[0]'), false);
+});
+
+test('a bundle moves, resizes, arranges, and saves as one card, and its dividers resize its panes', async () => {
+    const board = splitBoard(0, 700, 2000), [a, b, c] = board.cards.map(card => card.id);
+    board.camera = { x: 0, y: 0, z: 1 };
+    board.cards[1].y = 999;
+    board.items.push({ id: 'wire', type: 'line', start: { id: 'note' }, end: { id: b }, arrow: true });
+    board.canvases = [{ id: 'canvas-0', name: 'Project', camera: board.camera, cardIds: [a, b, c], itemIds: ['note', 'wire'],
+        bundles: [{ id: 'bundle-1', layout: { orientation: 'column', children: [{ cardId: a }, { cardId: b }], sizes: [.5, .5] } }] }];
+    board.activeCanvas = 'canvas-0';
+    const { elements, context, calls } = await boot(board);
+    bundleView(elements);
+    // Loading gives every terminal the first one's card.
+    assert.deepEqual(json(context, `(c => [c.x, c.y])(findCard(${JSON.stringify(b)}))`), [0, 0]);
+    assert.deepEqual(json(context, `attachTarget(${JSON.stringify(b)}).bounds`), { x: 6, y: 230, w: 648, h: 194 });
+    const [frame] = bundleFrames(elements), [header, resize, divider] = frame.children;
+    // The bundle's own header moves both terminals; Alt places them freely. With b selected, b moves
+    // first, and still lands in its pane of the moved bundle.
+    vm.runInContext(`select(${JSON.stringify(b)})`, context);
+    pointerDrag(header, [100, 10], [300, 110], { altKey: true });
+    for (const id of [a, b]) assert.deepEqual(json(context, `(c => [c.x, c.y])(findCard(${JSON.stringify(id)}))`), [200, 100]);
+    assert.deepEqual([frame.style.left, frame.style.top], ['200px', '100px']);
+    assert.deepEqual([styleBox(context, a), styleBox(context, b)], [['206px', '130px', '648px', '194px'], ['206px', '330px', '648px', '194px']]);
+    pointerDrag(resize, [860, 530], [1060, 630], { altKey: true });
+    for (const id of [a, b]) assert.deepEqual(json(context, `(c => [c.w, c.h])(findCard(${JSON.stringify(id)}))`), [860, 530]);
+    assert.deepEqual(styleBox(context, b), ['206px', '380px', '848px', '244px']);
+    assert.deepEqual([divider.attributes.get('role'), divider.attributes.get('aria-orientation')], ['separator', 'horizontal']);
+    divider.dispatch('keydown', { key: 'ArrowDown' });
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout.sizes').map(size => Math.round(size * 100) / 100), [.55, .45]);
+    assert.equal(json(context, 'boardHistory.undo.length'), 3, 'moving, resizing, and the divider are undo steps');
+    vm.runInContext('undo()', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout.sizes'), [.5, .5]);
+    vm.runInContext('redo()', context);
+    // Arranged as one card beside c, from the corner they share.
+    vm.runInContext('arrange()', context);
+    const arranged = json(context, `${JSON.stringify([a, b, c])}.map(id => (c => [c.x, c.y])(findCard(id)))`);
+    assert.deepEqual(arranged, [[200, 0], [200, 0], [200 + 860 + 60, 0]]);
+    // A reload keeps the bundle, and Electron-era readers would see overlapping, valid cards.
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(saved.canvases[0].bundles, [{ id: 'bundle-1', layout: { orientation: 'column', children: [{ cardId: a }, { cardId: b }],
+        sizes: json(context, 'activeCanvas.bundles[0].layout.sizes') } }]);
+    assert.deepEqual(saved.cards.slice(0, 2).map(card => [card.x, card.y, card.w, card.h]), [[200, 0, 860, 530], [200, 0, 860, 530]]);
+    context.saved = saved;
+    vm.runInContext('loadWorkspace(saved)', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles'), saved.canvases[0].bundles);
+    assert.equal(bundleFrames(elements).length, 1);
+    // Pinning takes a terminal out of its bundle at the size of its pane, and ends a bundle of two.
+    vm.runInContext(`pinTerminal(${JSON.stringify(b)})`, context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles'), []);
+    assert.deepEqual(json(context, `(c => [c.w, c.h])(findCard(${JSON.stringify(b)}))`), [848, 280]);
+    assert.equal(calls.filter(call => ['start', 'stop'].includes(call.action)).length, 0, 'bundling never starts or stops a terminal');
+});
+
+test('the Bundle button puts selected terminals side by side, and Unbundle returns them without overlaps', async () => {
+    const board = splitBoard(0, 700, 2000), [a, b, c] = board.cards.map(card => card.id);
+    board.camera = { x: 0, y: 0, z: 1 };
+    const { elements, context } = await boot(board);
+    bundleView(elements);
+    context.ids = [a, b, c];
+    vm.runInContext('setSelection(ids); select(ids[1], { additive: true }); select(ids[1], { additive: true })', context);
+    assert.equal(elements.get('#terminal-bundle').hidden, false);
+    elements.get('#terminal-bundle').click();
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout'), { orientation: 'row', children: [{ cardId: a }, { cardId: b }, { cardId: c }], sizes: [1 / 3, 1 / 3, 1 / 3] });
+    // The card starts where the selected terminal was.
+    assert.deepEqual(json(context, `(c => [c.x, c.w, c.h])(findCard(ids[2]))`), [700, 1980, 430]);
+    assert.equal(elements.get('#terminal-bundle').hidden, true, 'one whole bundle needs no button');
+    const [frame] = bundleFrames(elements);
+    frame.children[0].children[1].click();
+    assert.deepEqual(json(context, 'activeCanvas.bundles'), []);
+    const cards = json(context, 'ids.map(id => (c => ({ x: c.x, y: c.y, w: c.w, h: c.h }))(findCard(id)))');
+    for (const card of cards) assert.deepEqual([card.w >= 400, card.h >= 280], [true, true]);
+    for (const [index, first] of cards.entries()) for (const second of cards.slice(index + 1)) {
+        assert.equal(first.x + first.w <= second.x || second.x + second.w <= first.x, true, 'side by side without overlapping');
+    }
+    assert.deepEqual(json(context, '[...selection].sort()'), [a, b, c].sort());
+    vm.runInContext('undo()', context);
+    assert.equal(json(context, 'activeCanvas.bundles.length'), 1);
+    vm.runInContext('undo()', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles'), []);
+    assert.deepEqual(json(context, 'ids.map(id => findCard(id).x)'), [0, 700, 2000]);
+});
+
+test('a terminal joining a bundle on its left or top side takes the bundle\'s place, not the other way round', async () => {
+    const board = splitBoard(0, 1000, 2000, 3000), [a, b, c, d] = board.cards.map(card => card.id);
+    board.camera = { x: 0, y: 0, z: 1 };
+    const { elements, context } = await boot(board);
+    bundleView(elements);
+    context.ids = [a, b, c, d];
+    vm.runInContext('bundleTerminal(ids[1], ids[0], "right")', context);
+    const rect = id => json(context, `(c => [c.x, c.y, c.w, c.h])(findCard(${JSON.stringify(id)}))`);
+    const bundle = rect(a);
+    // c becomes the bundle's first terminal; the bundle stays where it was.
+    vm.runInContext('bundleTerminal(ids[2], ids[0], "left")', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout.children.map(child => child.cardId)'), [c, a, b]);
+    for (const id of [a, b, c]) assert.deepEqual(rect(id), bundle, id);
+    const [frame] = bundleFrames(elements);
+    assert.deepEqual([frame.style.left, frame.style.width], ['0px', '1320px']);
+    assert.equal(styleBox(context, c)[0], '6px', 'c shows in the leftmost pane');
+    vm.runInContext('bundleTerminal(ids[3], ids[2], "top")', context);
+    for (const id of [a, b, c, d]) assert.deepEqual(rect(id), bundle, id);
+    assert.deepEqual(styleBox(context, d).slice(0, 2), ['6px', '30px']);
+    vm.runInContext('undo(); undo()', context);
+    assert.deepEqual([rect(c)[0], rect(d)[0]], [2000, 3000]);
+    for (const id of [a, b]) assert.deepEqual(rect(id), bundle, id);
+});
