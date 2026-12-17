@@ -1627,6 +1627,82 @@ test('a theme other than Current colors its whole card, and the workspace defaul
     assert.deepEqual(cards(), [false, false, true]);
 });
 
+test('Custom opens an editor first, then saves the workspace palette and applies it as one undoable step', async () => {
+    const board = createWorkspace(); board.cards.push(createCard(), createCard());
+    const { context, document, elements } = await boot(board, { terminals: true });
+    const themes = require('../src/terminal-themes.js');
+    const dialog = elements.get('#theme-dialog');
+    vm.runInContext('openTerminalStyle(workspace.cards[1]); document.querySelector("#terminal-theme").value = "custom"; document.querySelector("#terminal-theme").onchange()', context);
+    assert.equal(dialog.open, true, 'choosing Custom without a palette opens the editor');
+    assert.equal(json(context, '"theme" in workspace.cards[1] || "customTheme" in workspace'), false, 'nothing changes until it is saved');
+    assert.equal(json(context, 'customThemeColors().background'), themes.current.background, 'the editor starts from the colors shown now');
+    assert.equal(json(context, 'customThemeColors().selectionBackground'), '#52694e', 'translucent colors drop their alpha');
+    vm.runInContext('document.querySelector("#theme-base").value = "nord"; document.querySelector("#theme-base").onchange()', context);
+    assert.equal(json(context, 'customThemeColors().cyan'), themes.nord.cyan);
+    assert.equal(json(context, 'customThemeColors().accent'), themes.nord.accent);
+    vm.runInContext('const red = themeInputs.get("red").hex; red.value = "F0A"; red.oninput()', context);
+    vm.runInContext('const blue = themeInputs.get("blue").hex; blue.value = "nope"; blue.oninput()', context);
+    assert.equal(json(context, 'themeInputs.get("blue").hex.getAttribute("aria-invalid")'), 'true');
+    vm.runInContext('document.querySelector("#theme-form").onsubmit({ preventDefault() {} })', context);
+    assert.equal(dialog.open, false);
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(Object.keys(saved.customTheme), require('../src/item-styles.js').CUSTOM_THEME_KEYS);
+    assert.deepEqual([saved.customTheme.red, saved.customTheme.blue, saved.customTheme.background], ['#ff00aa', themes.nord.blue, themes.nord.background]);
+    assert.deepEqual(saved.cards.map(card => card.theme), [undefined, 'custom']);
+    assert.equal(saved.terminalTheme, undefined);
+    const custom = vm.runInContext('sessions.get(workspace.cards[1].id)', context);
+    assert.equal(custom.terminal.options.theme.red, '#ff00aa');
+    assert.equal(custom.terminal.options.theme.cursorAccent, themes.nord.background);
+    assert.equal('accent' in custom.terminal.options.theme, false, 'xterm gets only its palette');
+    assert.equal(custom.element.classList.contains('themed'), true);
+    assert.equal(document.body.classList.contains('app-themed'), false, 'a terminal override leaves the app alone');
+
+    // With a palette, Custom applies at once, and the workspace default colors the app with it.
+    vm.runInContext('document.querySelector("#workspace-theme").value = "custom"; document.querySelector("#workspace-theme").onchange()', context);
+    assert.equal(dialog.open, false);
+    assert.equal(json(context, 'workspace.terminalTheme'), 'custom');
+    assert.equal(elements.get('#workspace-theme-edit').hidden, false, 'Edit theme appears for a Custom default');
+    assert.deepEqual([document.body.classList.contains('app-themed'), document.body.style.vars['--app-accent']], [true, themes.nord.accent]);
+
+    // Editing changes every terminal using it.
+    vm.runInContext('openCustomTheme(true); const green = themeInputs.get("green").swatch; green.value = "#00ff00"; green.oninput(); saveCustomTheme()', context);
+    assert.deepEqual(json(context, '[...sessions.values()].map(s => s.terminal.options.theme.green)'), ['#00ff00', '#00ff00']);
+
+    vm.runInContext('undo()', context);
+    assert.deepEqual(json(context, '[...sessions.values()].map(s => s.terminal.options.theme.green)'), [themes.nord.green, themes.nord.green]);
+    vm.runInContext('undo(); undo()', context);
+    assert.equal(json(context, '"customTheme" in workspaceSnapshot() || "theme" in workspace.cards[1]'), false, 'one undo removes the palette and its use');
+    assert.equal(custom.terminal.options.theme.background, themes.current.background);
+    vm.runInContext('redo()', context);
+    assert.equal(json(context, 'workspace.cards[1].theme + " " + workspace.customTheme.red'), 'custom #ff00aa');
+});
+
+test('a Custom theme without a palette looks like Current, and pasted color schemes import', async () => {
+    const board = createWorkspace(); board.terminalTheme = 'custom'; board.cards.push(createCard({ theme: 'custom' }));
+    const { context, document } = await boot(board, { terminals: true });
+    const themes = require('../src/terminal-themes.js');
+    assert.equal(json(context, 'sessions.get(workspace.cards[0].id).terminal.options.theme.background'), themes.current.background);
+    assert.equal(json(context, 'sessions.get(workspace.cards[0].id).element.classList.contains("themed")'), false);
+    assert.equal(document.body.classList.contains('app-themed'), false);
+    const imported = text => json(context, `importedThemeColors(${JSON.stringify(text)})`);
+    assert.deepEqual(imported(JSON.stringify({ name: 'Scheme', background: '#0C0C0C', foreground: '#ccc', cursorColor: '#FFFFFF', selectionBackground: '#FFFFFF80', purple: '#881798', brightPurple: '#B4009E' })),
+        { background: '#0c0c0c', foreground: '#cccccc', cursor: '#ffffff', selectionBackground: '#ffffff', magenta: '#881798', brightMagenta: '#b4009e' }, 'Windows Terminal');
+    assert.deepEqual(imported(JSON.stringify({ schemes: [{ red: '#c50f1f' }] })), { red: '#c50f1f' }, 'Windows Terminal settings');
+    assert.deepEqual(imported(JSON.stringify({ 'workbench.colorCustomizations': { 'terminal.background': '#1e1e1e', 'terminal.ansiBrightBlack': '#666666', 'terminalCursor.foreground': '#aeafad', 'editor.background': '#000000' } })),
+        { background: '#1e1e1e', brightBlack: '#666666', cursor: '#aeafad' }, 'VS Code settings');
+    assert.deepEqual(imported(JSON.stringify({ colors: { 'terminal.ansiCyan': '#11a8cd' } })), { cyan: '#11a8cd' }, 'VS Code theme');
+    assert.deepEqual(imported('{"black":"#000","white":"rgb(1,2,3)"}'), { black: '#000000' }, 'xterm.js');
+    assert.throws(() => vm.runInContext('importedThemeColors("not json")', context));
+    vm.runInContext('openCustomTheme(true); document.querySelector("#theme-import").value = "[1]"; document.querySelector("#theme-import-button").onclick()', context);
+    assert.match(json(context, 'document.querySelector("#theme-import-error").textContent'), /No terminal colors/);
+    vm.runInContext('document.querySelector("#theme-import").value = "{"; document.querySelector("#theme-import-button").onclick()', context);
+    assert.match(json(context, 'document.querySelector("#theme-import-error").textContent'), /not valid JSON/);
+    vm.runInContext('document.querySelector("#theme-import").value = \'{"foreground":"#15191f"}\'; document.querySelector("#theme-import-button").onclick()', context);
+    assert.equal(json(context, 'document.querySelector("#theme-import-error").hidden'), true);
+    assert.equal(json(context, 'customThemeColors().foreground'), '#15191f');
+    assert.equal(json(context, 'document.querySelector("#theme-contrast").hidden'), false, 'unreadable text is pointed out');
+});
+
 test('mixed terminal themes, grouped selection, and global history keep new terminals and closed terminals safe', async () => {
     const board = createWorkspace();
     board.cards.push(createCard({ theme: 'paper', groups: ['g'] }), createCard({ groups: ['g'] }));

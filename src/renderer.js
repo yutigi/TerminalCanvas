@@ -1449,8 +1449,13 @@ function fitTerminal(s) {
 }
 const terminalFontSize = card => card.fontSize ?? TERMINAL_FONT.DEFAULT;
 const themeIds = window.TerminalCanvasItemStyles.TERMINAL_THEMES;
-const terminalThemeId = card => card.theme || workspace.terminalTheme || 'current';
-const terminalTheme = card => window.TerminalCanvasThemes[terminalThemeId(card)];
+const customThemeKeys = window.TerminalCanvasItemStyles.CUSTOM_THEME_KEYS;
+// Custom is the workspace's own palette. Until one is saved, it looks like Current.
+const themeById = id => id === 'custom' ? workspace?.customTheme && { ...workspace.customTheme, cursorAccent: workspace.customTheme.background }
+    : window.TerminalCanvasThemes[id];
+const shownThemeId = id => themeById(id) ? id : 'current';
+const terminalThemeId = card => shownThemeId(card.theme || workspace.terminalTheme || 'current');
+const terminalTheme = card => themeById(terminalThemeId(card));
 const isLightColor = hex => hex.slice(1, 7).match(/../g).reduce((sum, part, i) => sum + parseInt(part, 16) * [.299, .587, .114][i], 0) > 140;
 // A theme other than Current colors the whole card: its title bar, folder row, border, and buttons follow the palette.
 // A theme's optional `ui` names exact interface colors; the stylesheet mixes any it leaves out.
@@ -1480,18 +1485,31 @@ function renderTerminalAppearance(card) {
 }
 // The workspace's default theme also colors the app around the canvas. Current keeps the original look.
 function renderAppTheme() {
-    const id = workspace?.terminalTheme || 'current', theme = window.TerminalCanvasThemes[id] || window.TerminalCanvasThemes.current;
+    const id = shownThemeId(workspace?.terminalTheme || 'current'), theme = themeById(id);
     document.body.classList.toggle('app-themed', id !== 'current');
     document.body.classList.toggle('app-light', id !== 'current' && isLightColor(theme.background));
     themeVariables(document.body, theme, 'app');
 }
-function renderThemeControls() { $('#workspace-theme').value = workspace?.terminalTheme || 'current'; renderAppTheme(); }
+function renderThemeControls() {
+    $('#workspace-theme').value = workspace?.terminalTheme || 'current';
+    $('#workspace-theme-edit').hidden = workspace?.terminalTheme !== 'custom';
+    renderAppTheme();
+}
 function setWorkspaceTerminalTheme(theme) {
     for (const canvas of canvasStates) {
         if (theme && theme !== 'current') canvas.board.terminalTheme = theme;
         else delete canvas.board.terminalTheme;
     }
 }
+// Every canvas shares the workspace's custom palette, as it shares the default theme.
+function setWorkspaceCustomTheme(colors) {
+    const palette = colors && Object.freeze(Object.fromEntries(customThemeKeys.map(key => [key, colors[key]])));
+    for (const canvas of canvasStates) {
+        if (palette) canvas.board.customTheme = palette;
+        else delete canvas.board.customTheme;
+    }
+}
+const customThemeJson = () => workspace?.customTheme && JSON.stringify(workspace.customTheme);
 // `theme` applies to the given terminals, or with `global` becomes every canvas's default.
 function setTerminalTheme(theme, global = false, cards = []) {
     if (!ready || boardBusy() || (theme !== '' && !themeIds.includes(theme))) return;
@@ -1508,7 +1526,15 @@ function setTerminalTheme(theme, global = false, cards = []) {
     });
     renderThemeControls(); renderStyleToolbar(); changed();
 }
-$('#workspace-theme').onchange = () => { setTerminalTheme($('#workspace-theme').value, true); renderThemeControls(); };
+// Choosing Custom before the workspace has one opens the editor; the menu keeps its choice until it is saved.
+function chooseTerminalTheme(theme, global) {
+    const cards = global ? [] : styledCards();
+    if (theme === 'custom' && !workspace.customTheme) openCustomTheme(global, cards);
+    else setTerminalTheme(theme, global, cards);
+    renderThemeControls(); renderTerminalStyle();
+}
+$('#workspace-theme').onchange = () => chooseTerminalTheme($('#workspace-theme').value, true);
+$('#workspace-theme-edit').onclick = () => openCustomTheme(true);
 // The Color & Theme button in a terminal's header opens this picker for that terminal alone.
 // Escape, a click outside, or moving the keyboard elsewhere closes it.
 let styledCard = null;
@@ -1521,6 +1547,7 @@ function renderTerminalStyle() {
     if (!ready || !card || !s || s.element.hidden || !anchor?.width) { closeTerminalStyle(); return; }
     terminalStylePicker.querySelectorAll('[data-color]').forEach(swatch => swatch.setAttribute('aria-pressed', String(swatch.dataset.color === (card.color || 'default'))));
     $('#terminal-theme').value = card.theme || '';
+    $('#terminal-theme-edit').hidden = terminalThemeId(card) !== 'custom';
     const size = terminalStylePicker.getBoundingClientRect();
     const left = Math.max(8, Math.min(anchor.left + anchor.width - size.width, window.innerWidth - size.width - 8));
     const below = anchor.top + anchor.height + 6;
@@ -1554,7 +1581,8 @@ const styledCards = () => { const card = styledCard && findCard(styledCard); ret
 terminalStylePicker.querySelectorAll('[data-color]').forEach(swatch => swatch.onclick = () => {
     if (ready && styledCards().length) setItemColor(swatch.dataset.color, styledCards());
 });
-$('#terminal-theme').onchange = () => { setTerminalTheme($('#terminal-theme').value, false, styledCards()); renderTerminalStyle(); };
+$('#terminal-theme').onchange = () => chooseTerminalTheme($('#terminal-theme').value, false);
+$('#terminal-theme-edit').onclick = () => openCustomTheme(false, styledCards());
 // Keys typed in the picker stay there, so canvas shortcuts such as Delete never act on the board behind it.
 terminalStylePicker.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeTerminalStyle({ restoreFocus: true }); return; }
@@ -1568,6 +1596,146 @@ document.addEventListener('pointerdown', event => {
 }, true);
 document.addEventListener('wheel', event => { if (styledCard && !event.target?.closest?.('#terminal-style')) closeTerminalStyle(); }, { capture: true, passive: true });
 window.addEventListener('resize', () => closeTerminalStyle());
+
+// The custom theme editor. Its colors become the workspace's `customTheme`, shared by every terminal set to Custom
+// and by the app when Custom is the default theme. Saving is one undoable step that also applies Custom to
+// the terminal or default it was opened from.
+const CUSTOM_THEME_GROUPS = Object.freeze([
+    ['Text and background', ['background', 'foreground', 'cursor', 'selectionBackground', 'accent']],
+    ['Colors', customThemeKeys.slice(5, 13)],
+    ['Bright colors', customThemeKeys.slice(13)]
+]);
+const CUSTOM_THEME_LABELS = Object.freeze({ background: 'Background', foreground: 'Text', cursor: 'Cursor', selectionBackground: 'Selection', accent: 'Accent' });
+const customThemeLabel = key => CUSTOM_THEME_LABELS[key] || key.replace(/^bright([A-Z])/, (_, letter) => `Bright ${letter.toLowerCase()}`).replace(/^./, letter => letter.toUpperCase());
+// Accepts #rgb, #rrggbb, or #rrggbbaa, with or without #; alpha is dropped.
+function hexColor(value) {
+    const match = typeof value === 'string' && value.trim().match(/^#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
+    if (!match) return null;
+    const hex = match[1].toLowerCase();
+    return '#' + (hex.length === 3 ? [...hex].map(digit => digit + digit).join('') : hex.slice(0, 6));
+}
+// A built-in theme's colors in the custom theme's form. Themes without an accent use their cursor, as the app does.
+const themePalette = theme => Object.fromEntries(customThemeKeys.map(key => [key, hexColor(theme[key] || (key === 'accent' ? theme.cursor : '')) || '#000000']));
+const IMPORTED_KEYS = Object.freeze({ purple: 'magenta', brightPurple: 'brightMagenta', cursorColor: 'cursor', selection: 'selectionBackground',
+    'terminalCursor.foreground': 'cursor' });
+function importedKey(key) {
+    if (IMPORTED_KEYS[key]) return IMPORTED_KEYS[key];
+    // VS Code names terminal colors like `terminal.ansiBrightBlack`.
+    const name = key.replace(/^terminal\./, '').replace(/^ansi(?=[A-Z])/, '').replace(/^./, letter => letter.toLowerCase());
+    return customThemeKeys.includes(name) ? name : IMPORTED_KEYS[name] || null;
+}
+// Reads the colors of a pasted Windows Terminal scheme, VS Code color customizations or theme, or xterm.js theme.
+function importedThemeColors(text) {
+    let data = JSON.parse(text);
+    if (Array.isArray(data?.schemes)) data = data.schemes[0];
+    data = data?.['workbench.colorCustomizations'] || data?.colors || data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+    const colors = {};
+    for (const [key, value] of Object.entries(data)) {
+        const name = importedKey(key), color = hexColor(value);
+        if (name && color) colors[name] = color;
+    }
+    return colors;
+}
+const themeDialog = $('#theme-dialog');
+const themeInputs = new Map();
+let themeTarget = null;
+function buildThemeInputs() {
+    if (themeInputs.size) return;
+    const sections = CUSTOM_THEME_GROUPS.map(([title, keys]) => {
+        const section = document.createElement('fieldset'), legend = document.createElement('legend'), grid = document.createElement('div');
+        section.className = 'theme-section'; legend.textContent = title; grid.className = 'theme-colors';
+        for (const key of keys) {
+            const cell = document.createElement('div'), swatch = document.createElement('input'), label = document.createElement('label'), hex = document.createElement('input');
+            cell.className = 'theme-color';
+            swatch.type = 'color'; swatch.id = `theme-color-${key}`; swatch.setAttribute('aria-label', customThemeLabel(key));
+            label.htmlFor = `theme-hex-${key}`; label.textContent = customThemeLabel(key);
+            hex.id = `theme-hex-${key}`; hex.className = 'theme-hex'; hex.maxLength = 9; hex.spellcheck = false; hex.autocomplete = 'off';
+            swatch.oninput = () => { hex.value = swatch.value; hex.removeAttribute('aria-invalid'); renderThemePreview(); };
+            hex.oninput = () => {
+                const color = hexColor(hex.value);
+                if (color) { swatch.value = color; hex.removeAttribute('aria-invalid'); renderThemePreview(); }
+                else hex.setAttribute('aria-invalid', 'true');
+            };
+            hex.onchange = () => { hex.value = swatch.value; hex.removeAttribute('aria-invalid'); };
+            cell.append(swatch, label, hex); grid.append(cell);
+            themeInputs.set(key, { swatch, hex });
+        }
+        section.append(legend, grid);
+        return section;
+    });
+    $('#theme-colors').replaceChildren(...sections);
+    // Start from offers every built-in theme, grouped as the menus group them.
+    for (const group of $('#workspace-theme').querySelectorAll('optgroup')) {
+        if (!group.querySelector('option[value="custom"]')) $('#theme-base').append(group.cloneNode(true));
+    }
+}
+const customThemeColors = () => Object.fromEntries(customThemeKeys.map(key => [key, hexColor(themeInputs.get(key).swatch.value) || '#000000']));
+function setThemeInputs(colors) {
+    for (const [key, color] of Object.entries(colors)) {
+        const input = themeInputs.get(key);
+        if (!input || !hexColor(color)) continue;
+        input.swatch.value = input.hex.value = hexColor(color);
+        input.hex.removeAttribute('aria-invalid');
+    }
+    renderThemePreview();
+}
+const relativeLuminance = hex => hex.slice(1, 7).match(/../g).map(part => parseInt(part, 16) / 255)
+    .map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4).reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0);
+const contrastRatio = (a, b) => (Math.max(relativeLuminance(a), relativeLuminance(b)) + .05) / (Math.min(relativeLuminance(a), relativeLuminance(b)) + .05);
+function renderThemePreview() {
+    const colors = customThemeColors(), preview = $('#theme-preview');
+    preview.style.setProperty('--preview-bg', colors.background);
+    preview.style.setProperty('--preview-fg', colors.foreground);
+    for (const key of customThemeKeys) preview.style.setProperty(`--preview-${key}`, colors[key]);
+    const ratio = contrastRatio(colors.foreground, colors.background);
+    $('#theme-contrast').textContent = ratio < 4.5 ? `Text contrast is ${ratio.toFixed(1)}:1. At least 4.5:1 keeps text easy to read.` : '';
+    $('#theme-contrast').hidden = ratio >= 4.5;
+}
+// `global` edits the theme for the workspace default, otherwise for `cards`. A workspace without a custom theme
+// starts from the theme those terminals or the app show now.
+function openCustomTheme(global, cards = []) {
+    if (!ready || boardBusy() || themeDialog.open) return;
+    buildThemeInputs();
+    closeTerminalStyle();
+    themeTarget = { global, cardIds: cards.map(card => card.id) };
+    const shown = global || !cards.length ? themeById(shownThemeId(workspace.terminalTheme || 'current')) : terminalTheme(cards[0]);
+    setThemeInputs(workspace.customTheme || themePalette(shown));
+    $('#theme-base').value = '';
+    $('#theme-import').value = ''; $('#theme-import-error').hidden = true;
+    $('#theme-dialog-description').textContent = global
+        ? 'Choose your own colors for the workspace default theme. Every terminal set to Custom uses them too.'
+        : 'Choose your own colors for this terminal. Every terminal set to Custom in this workspace uses them too.';
+    themeDialog.showModal();
+    themeInputs.get('background').swatch.focus?.();
+}
+function saveCustomTheme() {
+    const target = themeTarget, colors = customThemeColors();
+    themeTarget = null;
+    themeDialog.close();
+    if (!target || !ready || boardBusy()) return;
+    const cards = target.global ? [] : target.cardIds.map(findCard).filter(Boolean);
+    recordChange(() => {
+        setWorkspaceCustomTheme(colors);
+        if (target.global) setWorkspaceTerminalTheme('custom');
+        else for (const card of cards) card.theme = 'custom';
+    });
+    for (const canvas of canvasStates) for (const card of canvas.board.cards) renderTerminalAppearance(card);
+    renderThemeControls(); renderStyleToolbar(); changed();
+}
+$('#theme-base').onchange = () => { const theme = window.TerminalCanvasThemes[$('#theme-base').value]; if (theme) setThemeInputs(themePalette(theme)); };
+$('#theme-import-button').onclick = () => {
+    const error = $('#theme-import-error');
+    let colors;
+    try { colors = importedThemeColors($('#theme-import').value); }
+    catch { colors = null; }
+    error.hidden = !!colors && Object.keys(colors).length > 0;
+    if (!colors) error.textContent = 'That is not valid JSON.';
+    else if (!Object.keys(colors).length) error.textContent = 'No terminal colors were found in that JSON.';
+    else setThemeInputs(colors);
+};
+$('#theme-form').onsubmit = event => { event.preventDefault(); saveCustomTheme(); };
+themeDialog.addEventListener('close', () => { themeTarget = null; });
 // xterm measures the new cell size immediately, so the refit gives a running program its new rows and columns.
 function setTerminalFontSize(card, size) {
     const next = Math.max(TERMINAL_FONT.MIN, Math.min(TERMINAL_FONT.MAX, Math.round(size)));
@@ -2758,6 +2926,7 @@ function loadWorkspace(board, epoch) {
     locations = canvasExtended ? Locations.validLocations(board.locations, locationCanvases()) : [];
     locationReturn = null;
     setWorkspaceTerminalTheme(board.terminalTheme);
+    setWorkspaceCustomTheme(board.customTheme);
     setHooksPaused(!!board.hooksPaused);
     for (const canvas of canvasStates) {
         activeCanvas = canvas; workspace = canvas.board; workspace.name = board.name;
@@ -2770,7 +2939,7 @@ function loadWorkspace(board, epoch) {
 // Keep terminal metadata and each client's navigation out of layout conflict checks.
 function layoutKey(board) {
     const layout = {
-        name: board.name, terminalTheme: board.terminalTheme || 'current',
+        name: board.name, terminalTheme: board.terminalTheme || 'current', customTheme: board.customTheme || null,
         cards: board.cards.map(({ id, x, y, w, h, groups, color, fontSize, theme, claudeAccount }) => ({ id, x, y, w, h, groups, color, fontSize, theme, claudeAccount })),
         items: board.items.map(({ hook, ...item }) => item),
         canvases: board.canvases?.map(({ id, name, cardIds, itemIds, bundles }) => ({ id, name, cardIds, itemIds, bundles }))
@@ -2904,6 +3073,7 @@ function remoteWorkspace(board, epoch) {
     // Location slots stay this client's own, losing those on canvases the desktop deleted.
     pruneLocations();
     setWorkspaceTerminalTheme(board.terminalTheme);
+    setWorkspaceCustomTheme(board.customTheme);
     setHooksPaused(!!board.hooksPaused);
     for (const canvas of canvasStates) {
         activeCanvas = canvas; workspace = canvas.board;

@@ -16,7 +16,8 @@ const blend = (a, b, weight) => '#' + rgb(a).map((v, i) => Math.round((v * weigh
 const PORTED = Object.keys(themes).filter(id => themes[id].accent);
 
 test('every offered theme has a full palette and readable text, cursor, and ANSI colors', () => {
-    assert.deepEqual(Object.keys(themes), styles.TERMINAL_THEMES);
+    // Custom is the workspace's own palette, so it has no built-in one.
+    assert.deepEqual([...Object.keys(themes), 'custom'], styles.TERMINAL_THEMES);
     for (const [id, theme] of Object.entries(themes)) {
         if (PORTED.includes(id)) continue;
         for (const key of ['background', 'foreground', 'cursor', 'selectionBackground', ...ansi]) {
@@ -105,4 +106,10 @@ test('Dracula Official matches the Dracula palette and names its own interface c
     }
     assert.ok(contrast(ui.app['button-fg'], ui.app.button) >= 4.5, 'button text');
     assert.ok(contrast(official.foreground, ui.app.panel) >= 4.5 && contrast(official.foreground, ui.card.header) >= 4.5, 'text on bars');
+});
+
+test('the custom theme names every color a built-in theme passes to the terminal and the app', () => {
+    const keys = new Set(Object.values(themes).flatMap(theme => Object.keys(theme)));
+    for (const key of ['background', 'foreground', 'cursor', 'selectionBackground', 'accent', ...ansi]) assert.ok(keys.has(key), key);
+    assert.deepEqual(styles.CUSTOM_THEME_KEYS, ['background', 'foreground', 'cursor', 'selectionBackground', 'accent', ...ansi]);
 });

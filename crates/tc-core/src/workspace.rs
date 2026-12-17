@@ -13,7 +13,9 @@ use serde_json::{Map, Value, json};
 
 use crate::js::{has_c0_control, serialize_number, trim, truthy, utf16_len};
 use crate::session::{SessionMetadata, session_metadata};
-use crate::styles::{COLORED_TYPES, Color, FontSize, GROUP_DEPTH, TEXT_TYPES, TerminalTheme, terminal_font_size};
+use crate::styles::{
+    COLORED_TYPES, CUSTOM_THEME_KEYS, Color, FontSize, GROUP_DEPTH, TEXT_TYPES, TerminalTheme, terminal_font_size,
+};
 use crate::{Result, invalid};
 
 /// The current workspace format. Formats 1 and 2 are migrated on load.
@@ -347,6 +349,27 @@ pub struct Workspace {
     pub locations: Vec<Location>,
     /// `None` uses Current and omits the field when serializing.
     pub terminal_theme: Option<TerminalTheme>,
+    /// The palette of the `custom` theme. Kept whether or not a terminal uses it.
+    pub custom_theme: Option<CustomTheme>,
+}
+
+/// A workspace's own terminal palette: one lowercase `#rrggbb` color for each of
+/// [`CUSTOM_THEME_KEYS`], in that order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomTheme(Vec<String>);
+
+impl CustomTheme {
+    /// The color named `key`, one of [`CUSTOM_THEME_KEYS`].
+    pub fn get(&self, key: &str) -> Option<&str> {
+        let index = CUSTOM_THEME_KEYS.iter().position(|known| *known == key)?;
+        Some(&self.0[index])
+    }
+}
+
+impl Serialize for CustomTheme {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(CUSTOM_THEME_KEYS.iter().zip(&self.0))
+    }
 }
 
 impl Workspace {
@@ -396,6 +419,9 @@ impl Serialize for Workspace {
         }
         if let Some(theme) = self.terminal_theme {
             map.serialize_entry("terminalTheme", &theme)?;
+        }
+        if let Some(theme) = &self.custom_theme {
+            map.serialize_entry("customTheme", theme)?;
         }
         map.end()
     }
@@ -647,6 +673,27 @@ fn terminal_theme(value: Option<&Value>) -> Result<Option<TerminalTheme>> {
             .map(Some)
             .ok_or_else(|| crate::Error::Invalid("Unsupported terminal theme.".into())),
     }
+}
+
+/// A workspace's custom palette must name every color as `#rrggbb`; other fields are dropped.
+fn custom_theme(value: Option<&Value>) -> Result<Option<CustomTheme>> {
+    let colors = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(colors)) => colors,
+        Some(_) => return invalid("Invalid custom terminal theme."),
+    };
+    let hex = |value: &Value| {
+        value
+            .as_str()
+            .filter(|text| text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_ascii_lowercase)
+    };
+    CUSTOM_THEME_KEYS
+        .iter()
+        .map(|key| colors.get(*key).and_then(hex))
+        .collect::<Option<Vec<_>>>()
+        .map(|colors| Some(CustomTheme(colors)))
+        .ok_or_else(|| crate::Error::Invalid("Invalid custom terminal theme.".into()))
 }
 
 /// Validates a terminal card from a workspace in `version`'s format.
@@ -910,6 +957,7 @@ pub fn validate_workspace(raw: &Value) -> Result<Workspace> {
     }
     let terminal_theme =
         terminal_theme(field(Some(raw), "terminalTheme"))?.filter(|theme| *theme != TerminalTheme::Current);
+    let custom_theme = custom_theme(field(Some(raw), "customTheme"))?;
     // Run canvas extension validation after main's checks to preserve their error precedence.
     let (canvases, active_canvas) = validate_canvases(raw, &cards, &items)?;
     let hooks_paused = match raw.get("hooksPaused") {
@@ -928,6 +976,7 @@ pub fn validate_workspace(raw: &Value) -> Result<Workspace> {
         canvas_layout: None,
         locations: Vec::new(),
         terminal_theme,
+        custom_theme,
     };
     crate::pointers::validate_graph(&board)?;
     board.canvas_layout = canvas_layout(raw.get("canvasLayout"), &board.canvases, board.active_canvas.as_deref())?;
@@ -952,6 +1001,7 @@ pub fn create_workspace() -> Workspace {
         canvas_layout: None,
         locations: Vec::new(),
         terminal_theme: None,
+        custom_theme: None,
     }
 }
 

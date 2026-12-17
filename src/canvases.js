@@ -27,6 +27,7 @@ function workspaceSnapshot() {
     const snapshot = { version: 3, name: workspace.name, camera: workspace.camera,
         cards: canvasStates.flatMap(canvas => canvas.board.cards), items: canvasStates.flatMap(canvas => canvas.board.items) };
     if (workspace.terminalTheme) snapshot.terminalTheme = workspace.terminalTheme;
+    if (workspace.customTheme) snapshot.customTheme = workspace.customTheme;
     if (workspace.hooksPaused) snapshot.hooksPaused = true;
     if (canvasExtended) {
         snapshot.canvases = canvasStates.map(canvas => ({ id: canvas.id, name: canvas.name, camera: canvas.board.camera,
@@ -140,7 +141,7 @@ function switchCanvas(id) {
 function createCanvas(name = `Canvas ${canvasStates.length + 1}`) {
     if (boardBusy() || canvasLocked()) return false;
     const canvas = canvasState({ name });
-    canvasExtended = true; canvasStates.push(canvas); setWorkspaceTerminalTheme(workspace.terminalTheme); setHooksPaused(!!workspace.hooksPaused); switchCanvas(canvas.id);
+    canvasExtended = true; canvasStates.push(canvas); setWorkspaceTerminalTheme(workspace.terminalTheme); setWorkspaceCustomTheme(workspace.customTheme); setHooksPaused(!!workspace.hooksPaused); switchCanvas(canvas.id);
     return canvas;
 }
 function reorderCanvas(delta) {

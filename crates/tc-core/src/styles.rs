@@ -31,6 +31,7 @@ pub const COLORED_TYPES: [&str; 6] = ["text", "note", "shape", "frame", "line", 
 
 string_enum! {
     /// A built-in xterm palette. Cards may explicitly select Current over a workspace default.
+    /// Custom is the workspace's own palette, `customTheme`; without one it looks like Current.
     pub enum TerminalTheme {
         Current = "current",
         Midnight = "midnight",
@@ -83,8 +84,33 @@ string_enum! {
         Poimandres = "poimandres",
         Horizon = "horizon",
         Snazzy = "snazzy",
+        Custom = "custom",
     }
 }
+/// The colors of a workspace's custom theme, each `#rrggbb`, in the order they are saved.
+pub const CUSTOM_THEME_KEYS: [&str; 21] = [
+    "background",
+    "foreground",
+    "cursor",
+    "selectionBackground",
+    "accent",
+    "black",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "magenta",
+    "cyan",
+    "white",
+    "brightBlack",
+    "brightRed",
+    "brightGreen",
+    "brightYellow",
+    "brightBlue",
+    "brightMagenta",
+    "brightCyan",
+    "brightWhite",
+];
 /// Item types that keep a text size.
 pub const TEXT_TYPES: [&str; 3] = ["text", "note", "shape"];
 /// How deeply groups may nest.
