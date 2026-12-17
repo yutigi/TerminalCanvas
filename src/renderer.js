@@ -44,6 +44,7 @@ const paths = {
     columns: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
     rows: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/>',
     pin: '<path d="M9 3h6l-1 6 4 3v2H6v-2l4-3-1-6Z"/><path d="M12 14v7"/>',
+    palette: '<path d="M12 3a9 9 0 0 0 0 18c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.4A4.6 4.6 0 0 0 21 9.8C21 6 17 3 12 3Z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="14.5" cy="7.5" r="1"/>',
     magnet: '<path d="M6 3v9a6 6 0 0 0 12 0V3h-4v9a2 2 0 0 1-4 0V3H6Z"/><path d="M6 8h4m4 0h4"/>',
     grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
     shapes: '<rect x="3" y="3" width="8" height="8" rx="1"/><circle cx="17" cy="7" r="4"/><path d="m7 14 4 7H3l4-7Z"/><rect x="13" y="14" width="8" height="7" rx="1"/>'
@@ -1448,25 +1449,71 @@ function fitTerminal(s) {
 }
 const terminalFontSize = card => card.fontSize ?? TERMINAL_FONT.DEFAULT;
 const themeIds = window.TerminalCanvasItemStyles.TERMINAL_THEMES;
-const terminalTheme = card => window.TerminalCanvasThemes[card.theme || workspace.terminalTheme || 'current'];
+const customThemeKeys = window.TerminalCanvasItemStyles.CUSTOM_THEME_KEYS;
+// Custom is the workspace's own palette. Until one is saved, it looks like Current.
+const themeById = id => id === 'custom' ? workspace?.customTheme && { ...workspace.customTheme, cursorAccent: workspace.customTheme.background }
+    : window.TerminalCanvasThemes[id];
+const shownThemeId = id => themeById(id) ? id : 'current';
+const terminalThemeId = card => shownThemeId(card.theme || workspace.terminalTheme || 'current');
+const terminalTheme = card => themeById(terminalThemeId(card));
+const isLightColor = hex => hex.slice(1, 7).match(/../g).reduce((sum, part, i) => sum + parseInt(part, 16) * [.299, .587, .114][i], 0) > 140;
+// A theme other than Current colors the whole card: its title bar, folder row, border, and buttons follow the palette.
+// A theme's optional `ui` names exact interface colors; the stylesheet mixes any it leaves out.
+const THEME_UI_KEYS = Object.freeze({
+    app: ['panel', 'bar', 'raised', 'hover', 'border', 'line', 'canvas', 'active', 'active-line', 'button', 'button-fg'],
+    card: ['header', 'strip', 'line', 'hover']
+});
+function themeVariables(element, theme, prefix) {
+    element.style.setProperty(`--${prefix}-bg`, theme.background);
+    element.style.setProperty(`--${prefix}-fg`, theme.foreground);
+    element.style.setProperty(`--${prefix}-accent`, theme.accent || theme.cursor);
+    // An empty value removes the inline property, so a theme without it falls back to the mixed color.
+    for (const key of THEME_UI_KEYS[prefix]) element.style.setProperty(`--${prefix}-${key}`, theme.ui?.[prefix]?.[key] || '');
+}
+// xterm receives only its palette, not the app's accent or interface colors.
+const xtermTheme = ({ accent, ui, ...palette }) => palette;
 function renderTerminalAppearance(card) {
     const s = sessions.get(card.id); if (!s) return;
     applyItemStyle(card, s.element);
     const theme = terminalTheme(card);
+    s.element.classList.toggle('themed', terminalThemeId(card) !== 'current');
+    s.element.classList.toggle('light', isLightColor(theme.background));
+    themeVariables(s.element, theme, 'card');
     s.element.style.setProperty('--terminal-background', theme.background);
     // Updating options preserves the xterm instance, buffer, selection, and PTY.
-    if (s.terminal) s.terminal.options.theme = { ...theme };
+    if (s.terminal) s.terminal.options.theme = xtermTheme(theme);
 }
-function renderThemeControls() { $('#workspace-theme').value = workspace?.terminalTheme || 'current'; }
+// The workspace's default theme also colors the app around the canvas. Current keeps the original look.
+function renderAppTheme() {
+    const id = shownThemeId(workspace?.terminalTheme || 'current'), theme = themeById(id);
+    document.body.classList.toggle('app-themed', id !== 'current');
+    document.body.classList.toggle('app-light', id !== 'current' && isLightColor(theme.background));
+    themeVariables(document.body, theme, 'app');
+}
+function renderThemeControls() {
+    $('#workspace-theme').value = workspace?.terminalTheme || 'current';
+    $('#workspace-theme-edit').hidden = workspace?.terminalTheme !== 'custom';
+    renderAppTheme();
+}
 function setWorkspaceTerminalTheme(theme) {
     for (const canvas of canvasStates) {
         if (theme && theme !== 'current') canvas.board.terminalTheme = theme;
         else delete canvas.board.terminalTheme;
     }
 }
-function setTerminalTheme(theme, global = false) {
+// Every canvas shares the workspace's custom palette, as it shares the default theme.
+function setWorkspaceCustomTheme(colors) {
+    const palette = colors && Object.freeze(Object.fromEntries(customThemeKeys.map(key => [key, colors[key]])));
+    for (const canvas of canvasStates) {
+        if (palette) canvas.board.customTheme = palette;
+        else delete canvas.board.customTheme;
+    }
+}
+const customThemeJson = () => workspace?.customTheme && JSON.stringify(workspace.customTheme);
+// `theme` applies to the given terminals, or with `global` becomes every canvas's default.
+function setTerminalTheme(theme, global = false, cards = []) {
     if (!ready || boardBusy() || (theme !== '' && !themeIds.includes(theme))) return;
-    const cards = global ? canvasStates.flatMap(canvas => canvas.board.cards) : selectedItems(['terminal']);
+    if (global) cards = canvasStates.flatMap(canvas => canvas.board.cards);
     if (!global && !cards.length) return;
     recordChange(() => {
         if (global) setWorkspaceTerminalTheme(theme);
@@ -1479,8 +1526,216 @@ function setTerminalTheme(theme, global = false) {
     });
     renderThemeControls(); renderStyleToolbar(); changed();
 }
-$('#workspace-theme').onchange = () => { setTerminalTheme($('#workspace-theme').value, true); renderThemeControls(); };
-$('#terminal-theme').onchange = () => { setTerminalTheme($('#terminal-theme').value); renderStyleToolbar(); };
+// Choosing Custom before the workspace has one opens the editor; the menu keeps its choice until it is saved.
+function chooseTerminalTheme(theme, global) {
+    const cards = global ? [] : styledCards();
+    if (theme === 'custom' && !workspace.customTheme) openCustomTheme(global, cards);
+    else setTerminalTheme(theme, global, cards);
+    renderThemeControls(); renderTerminalStyle();
+}
+$('#workspace-theme').onchange = () => chooseTerminalTheme($('#workspace-theme').value, true);
+$('#workspace-theme-edit').onclick = () => openCustomTheme(true);
+// The Color & Theme button in a terminal's header opens this picker for that terminal alone.
+// Escape, a click outside, or moving the keyboard elsewhere closes it.
+let styledCard = null;
+const terminalStylePicker = $('#terminal-style');
+const styleButton = id => sessions.get(id)?.element.querySelector('[data-action="style"]');
+function renderTerminalStyle() {
+    if (!styledCard) return;
+    const card = findCard(styledCard), s = sessions.get(styledCard), button = styleButton(styledCard);
+    const anchor = button?.getBoundingClientRect();
+    if (!ready || !card || !s || s.element.hidden || !anchor?.width) { closeTerminalStyle(); return; }
+    terminalStylePicker.querySelectorAll('[data-color]').forEach(swatch => swatch.setAttribute('aria-pressed', String(swatch.dataset.color === (card.color || 'default'))));
+    $('#terminal-theme').value = card.theme || '';
+    $('#terminal-theme-edit').hidden = terminalThemeId(card) !== 'custom';
+    const size = terminalStylePicker.getBoundingClientRect();
+    const left = Math.max(8, Math.min(anchor.left + anchor.width - size.width, window.innerWidth - size.width - 8));
+    const below = anchor.top + anchor.height + 6;
+    const top = below + size.height > window.innerHeight - 8 ? Math.max(8, anchor.top - size.height - 6) : below;
+    terminalStylePicker.style.left = `${left}px`; terminalStylePicker.style.top = `${top}px`;
+}
+function openTerminalStyle(card) {
+    if (!ready || boardBusy() || findCard(card.id) !== card) return;
+    closeTerminalStyle();
+    styledCard = card.id;
+    terminalStylePicker.hidden = false;
+    styleButton(card.id)?.setAttribute('aria-expanded', 'true');
+    renderTerminalStyle();
+    if (!styledCard) return;
+    const current = terminalStylePicker.querySelector('[data-color][aria-pressed="true"]') || terminalStylePicker.querySelector('[data-color]');
+    current?.focus({ preventScroll: true });
+}
+function closeTerminalStyle({ restoreFocus = false } = {}) {
+    if (!styledCard) return;
+    const button = styleButton(styledCard);
+    styledCard = null;
+    terminalStylePicker.hidden = true;
+    button?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && button?.isConnected) button.focus({ preventScroll: true });
+}
+function toggleTerminalStyle(card) {
+    if (styledCard === card.id) closeTerminalStyle({ restoreFocus: true });
+    else openTerminalStyle(card);
+}
+const styledCards = () => { const card = styledCard && findCard(styledCard); return card ? [card] : []; };
+terminalStylePicker.querySelectorAll('[data-color]').forEach(swatch => swatch.onclick = () => {
+    if (ready && styledCards().length) setItemColor(swatch.dataset.color, styledCards());
+});
+$('#terminal-theme').onchange = () => chooseTerminalTheme($('#terminal-theme').value, false);
+$('#terminal-theme-edit').onclick = () => openCustomTheme(false, styledCards());
+// Keys typed in the picker stay there, so canvas shortcuts such as Delete never act on the board behind it.
+terminalStylePicker.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeTerminalStyle({ restoreFocus: true }); return; }
+    if (!event.ctrlKey && !event.metaKey) event.stopPropagation();
+});
+terminalStylePicker.addEventListener('focusout', event => {
+    if (event.relatedTarget && !terminalStylePicker.contains(event.relatedTarget)) closeTerminalStyle();
+});
+document.addEventListener('pointerdown', event => {
+    if (styledCard && !event.target?.closest?.('#terminal-style') && event.target?.closest?.('[data-action="style"]') !== styleButton(styledCard)) closeTerminalStyle();
+}, true);
+document.addEventListener('wheel', event => { if (styledCard && !event.target?.closest?.('#terminal-style')) closeTerminalStyle(); }, { capture: true, passive: true });
+window.addEventListener('resize', () => closeTerminalStyle());
+
+// The custom theme editor. Its colors become the workspace's `customTheme`, shared by every terminal set to Custom
+// and by the app when Custom is the default theme. Saving is one undoable step that also applies Custom to
+// the terminal or default it was opened from.
+const CUSTOM_THEME_GROUPS = Object.freeze([
+    ['Text and background', ['background', 'foreground', 'cursor', 'selectionBackground', 'accent']],
+    ['Colors', customThemeKeys.slice(5, 13)],
+    ['Bright colors', customThemeKeys.slice(13)]
+]);
+const CUSTOM_THEME_LABELS = Object.freeze({ background: 'Background', foreground: 'Text', cursor: 'Cursor', selectionBackground: 'Selection', accent: 'Accent' });
+const customThemeLabel = key => CUSTOM_THEME_LABELS[key] || key.replace(/^bright([A-Z])/, (_, letter) => `Bright ${letter.toLowerCase()}`).replace(/^./, letter => letter.toUpperCase());
+// Accepts #rgb, #rrggbb, or #rrggbbaa, with or without #; alpha is dropped.
+function hexColor(value) {
+    const match = typeof value === 'string' && value.trim().match(/^#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
+    if (!match) return null;
+    const hex = match[1].toLowerCase();
+    return '#' + (hex.length === 3 ? [...hex].map(digit => digit + digit).join('') : hex.slice(0, 6));
+}
+// A built-in theme's colors in the custom theme's form. Themes without an accent use their cursor, as the app does.
+const themePalette = theme => Object.fromEntries(customThemeKeys.map(key => [key, hexColor(theme[key] || (key === 'accent' ? theme.cursor : '')) || '#000000']));
+const IMPORTED_KEYS = Object.freeze({ purple: 'magenta', brightPurple: 'brightMagenta', cursorColor: 'cursor', selection: 'selectionBackground',
+    'terminalCursor.foreground': 'cursor' });
+function importedKey(key) {
+    if (IMPORTED_KEYS[key]) return IMPORTED_KEYS[key];
+    // VS Code names terminal colors like `terminal.ansiBrightBlack`.
+    const name = key.replace(/^terminal\./, '').replace(/^ansi(?=[A-Z])/, '').replace(/^./, letter => letter.toLowerCase());
+    return customThemeKeys.includes(name) ? name : IMPORTED_KEYS[name] || null;
+}
+// Reads the colors of a pasted Windows Terminal scheme, VS Code color customizations or theme, or xterm.js theme.
+function importedThemeColors(text) {
+    let data = JSON.parse(text);
+    if (Array.isArray(data?.schemes)) data = data.schemes[0];
+    data = data?.['workbench.colorCustomizations'] || data?.colors || data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+    const colors = {};
+    for (const [key, value] of Object.entries(data)) {
+        const name = importedKey(key), color = hexColor(value);
+        if (name && color) colors[name] = color;
+    }
+    return colors;
+}
+const themeDialog = $('#theme-dialog');
+const themeInputs = new Map();
+let themeTarget = null;
+function buildThemeInputs() {
+    if (themeInputs.size) return;
+    const sections = CUSTOM_THEME_GROUPS.map(([title, keys]) => {
+        const section = document.createElement('fieldset'), legend = document.createElement('legend'), grid = document.createElement('div');
+        section.className = 'theme-section'; legend.textContent = title; grid.className = 'theme-colors';
+        for (const key of keys) {
+            const cell = document.createElement('div'), swatch = document.createElement('input'), label = document.createElement('label'), hex = document.createElement('input');
+            cell.className = 'theme-color';
+            swatch.type = 'color'; swatch.id = `theme-color-${key}`; swatch.setAttribute('aria-label', customThemeLabel(key));
+            label.htmlFor = `theme-hex-${key}`; label.textContent = customThemeLabel(key);
+            hex.id = `theme-hex-${key}`; hex.className = 'theme-hex'; hex.maxLength = 9; hex.spellcheck = false; hex.autocomplete = 'off';
+            swatch.oninput = () => { hex.value = swatch.value; hex.removeAttribute('aria-invalid'); renderThemePreview(); };
+            hex.oninput = () => {
+                const color = hexColor(hex.value);
+                if (color) { swatch.value = color; hex.removeAttribute('aria-invalid'); renderThemePreview(); }
+                else hex.setAttribute('aria-invalid', 'true');
+            };
+            hex.onchange = () => { hex.value = swatch.value; hex.removeAttribute('aria-invalid'); };
+            cell.append(swatch, label, hex); grid.append(cell);
+            themeInputs.set(key, { swatch, hex });
+        }
+        section.append(legend, grid);
+        return section;
+    });
+    $('#theme-colors').replaceChildren(...sections);
+    // Start from offers every built-in theme, grouped as the menus group them.
+    for (const group of $('#workspace-theme').querySelectorAll('optgroup')) {
+        if (!group.querySelector('option[value="custom"]')) $('#theme-base').append(group.cloneNode(true));
+    }
+}
+const customThemeColors = () => Object.fromEntries(customThemeKeys.map(key => [key, hexColor(themeInputs.get(key).swatch.value) || '#000000']));
+function setThemeInputs(colors) {
+    for (const [key, color] of Object.entries(colors)) {
+        const input = themeInputs.get(key);
+        if (!input || !hexColor(color)) continue;
+        input.swatch.value = input.hex.value = hexColor(color);
+        input.hex.removeAttribute('aria-invalid');
+    }
+    renderThemePreview();
+}
+const relativeLuminance = hex => hex.slice(1, 7).match(/../g).map(part => parseInt(part, 16) / 255)
+    .map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4).reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0);
+const contrastRatio = (a, b) => (Math.max(relativeLuminance(a), relativeLuminance(b)) + .05) / (Math.min(relativeLuminance(a), relativeLuminance(b)) + .05);
+function renderThemePreview() {
+    const colors = customThemeColors(), preview = $('#theme-preview');
+    preview.style.setProperty('--preview-bg', colors.background);
+    preview.style.setProperty('--preview-fg', colors.foreground);
+    for (const key of customThemeKeys) preview.style.setProperty(`--preview-${key}`, colors[key]);
+    const ratio = contrastRatio(colors.foreground, colors.background);
+    $('#theme-contrast').textContent = ratio < 4.5 ? `Text contrast is ${ratio.toFixed(1)}:1. At least 4.5:1 keeps text easy to read.` : '';
+    $('#theme-contrast').hidden = ratio >= 4.5;
+}
+// `global` edits the theme for the workspace default, otherwise for `cards`. A workspace without a custom theme
+// starts from the theme those terminals or the app show now.
+function openCustomTheme(global, cards = []) {
+    if (!ready || boardBusy() || themeDialog.open) return;
+    buildThemeInputs();
+    closeTerminalStyle();
+    themeTarget = { global, cardIds: cards.map(card => card.id) };
+    const shown = global || !cards.length ? themeById(shownThemeId(workspace.terminalTheme || 'current')) : terminalTheme(cards[0]);
+    setThemeInputs(workspace.customTheme || themePalette(shown));
+    $('#theme-base').value = '';
+    $('#theme-import').value = ''; $('#theme-import-error').hidden = true;
+    $('#theme-dialog-description').textContent = global
+        ? 'Choose your own colors for the workspace default theme. Every terminal set to Custom uses them too.'
+        : 'Choose your own colors for this terminal. Every terminal set to Custom in this workspace uses them too.';
+    themeDialog.showModal();
+    themeInputs.get('background').swatch.focus?.();
+}
+function saveCustomTheme() {
+    const target = themeTarget, colors = customThemeColors();
+    themeTarget = null;
+    themeDialog.close();
+    if (!target || !ready || boardBusy()) return;
+    const cards = target.global ? [] : target.cardIds.map(findCard).filter(Boolean);
+    recordChange(() => {
+        setWorkspaceCustomTheme(colors);
+        if (target.global) setWorkspaceTerminalTheme('custom');
+        else for (const card of cards) card.theme = 'custom';
+    });
+    for (const canvas of canvasStates) for (const card of canvas.board.cards) renderTerminalAppearance(card);
+    renderThemeControls(); renderStyleToolbar(); changed();
+}
+$('#theme-base').onchange = () => { const theme = window.TerminalCanvasThemes[$('#theme-base').value]; if (theme) setThemeInputs(themePalette(theme)); };
+$('#theme-import-button').onclick = () => {
+    const error = $('#theme-import-error');
+    let colors;
+    try { colors = importedThemeColors($('#theme-import').value); }
+    catch { colors = null; }
+    error.hidden = !!colors && Object.keys(colors).length > 0;
+    if (!colors) error.textContent = 'That is not valid JSON.';
+    else if (!Object.keys(colors).length) error.textContent = 'No terminal colors were found in that JSON.';
+    else setThemeInputs(colors);
+};
+$('#theme-form').onsubmit = event => { event.preventDefault(); saveCustomTheme(); };
+themeDialog.addEventListener('close', () => { themeTarget = null; });
 // xterm measures the new cell size immediately, so the refit gives a running program its new rows and columns.
 function setTerminalFontSize(card, size) {
     const next = Math.max(TERMINAL_FONT.MIN, Math.min(TERMINAL_FONT.MAX, Math.round(size)));
@@ -1536,7 +1791,7 @@ function mount(card, canvas = activeCanvas) {
     const profile = profiles.find(p => p.id === card.profile);
     const el = document.createElement('article'); el.className = 'terminal-card'; el.dataset.id = card.id;
     el.style.zIndex = String(++topCardZIndex);
-    el.innerHTML = `<div class="card-grip" aria-hidden="true"></div><div class="card-header"><button type="button" class="card-title" title="Rename terminal"></button><span class="card-status"><i></i><span class="status-text">Ready</span></span><div class="card-actions"><button class="card-account-icon" data-action="account" title="Claude account: Default" aria-label="Claude account: Default">${icon('user')}</button><button class="icon-button" data-action="duplicate" title="Duplicate: new shell in current directory (Ctrl+Shift+D)" aria-label="Duplicate terminal (Ctrl+Shift+D)">${icon('copy')}</button><button class="icon-button" data-action="toggle" title="Start terminal" aria-label="Start terminal">${icon('play')}</button><button class="icon-button" data-action="fresh-shell" title="Start fresh shell" aria-label="Start fresh shell">${icon('terminal')}</button><button class="icon-button" data-action="pin" title="Pin beside the canvas" aria-label="Pin beside the canvas" aria-pressed="false">${icon('pin')}</button><button class="icon-button" data-action="focus" title="Focus terminal" aria-label="Focus terminal">${icon('maximize')}</button><button class="icon-button" data-action="close" title="Close terminal" aria-label="Close terminal">${icon('x')}</button></div></div><div class="card-directory">${icon('folder')}<span></span><button class="card-account" data-action="account"></button></div><div class="terminal-body"><div class="terminal-placeholder"><span class="placeholder-icon">${icon('terminal')}</span><p class="placeholder-copy"></p><button class="button" data-action="start">${icon('play')}Start terminal</button><button class="button" data-action="fresh">Start fresh shell</button></div></div><div class="card-resize" title="Drag to resize"></div>`;
+    el.innerHTML = `<div class="card-grip" aria-hidden="true"></div><div class="card-header"><button type="button" class="card-title" title="Rename terminal"></button><span class="card-status"><i></i><span class="status-text">Ready</span></span><div class="card-actions"><button class="card-account-icon" data-action="account" title="Claude account: Default" aria-label="Claude account: Default">${icon('user')}</button><button class="icon-button" data-action="style" title="Color &amp; Theme" aria-label="Color and theme" aria-haspopup="dialog" aria-expanded="false" aria-controls="terminal-style">${icon('palette')}</button><button class="icon-button" data-action="duplicate" title="Duplicate: new shell in current directory (Ctrl+Shift+D)" aria-label="Duplicate terminal (Ctrl+Shift+D)">${icon('copy')}</button><button class="icon-button" data-action="toggle" title="Start terminal" aria-label="Start terminal">${icon('play')}</button><button class="icon-button" data-action="fresh-shell" title="Start fresh shell" aria-label="Start fresh shell">${icon('terminal')}</button><button class="icon-button" data-action="pin" title="Pin beside the canvas" aria-label="Pin beside the canvas" aria-pressed="false">${icon('pin')}</button><button class="icon-button" data-action="focus" title="Focus terminal" aria-label="Focus terminal">${icon('maximize')}</button><button class="icon-button" data-action="close" title="Close terminal" aria-label="Close terminal">${icon('x')}</button></div></div><div class="card-directory">${icon('folder')}<span></span><button class="card-account" data-action="account"></button></div><div class="terminal-body"><div class="terminal-placeholder"><span class="placeholder-icon">${icon('terminal')}</span><p class="placeholder-copy"></p><button class="button" data-action="start">${icon('play')}Start terminal</button><button class="button" data-action="fresh">Start fresh shell</button></div></div><div class="card-resize" title="Drag to resize"></div>`;
     el.querySelector('.card-header').prepend(mark(profile));
     const title = el.querySelector('.card-title');
     let titleDragged = false;
@@ -1568,7 +1823,7 @@ function mount(card, canvas = activeCanvas) {
                     run(() => invoke('open-link', uri));
                 }
             },
-            theme: { ...terminalTheme(card) }
+            theme: xtermTheme(terminalTheme(card))
         });
         s.fit = new window.FitAddon.FitAddon(); s.terminal.loadAddon(s.fit); s.terminal.open(el.querySelector('.terminal-body'));
         s.terminal.onData(data => {
@@ -1665,6 +1920,7 @@ function mount(card, canvas = activeCanvas) {
         if (canvasMutation || s.closing) return;
         const action = button.dataset.action;
         if (bridge?.remote && action !== 'focus' && !remoteController()) return;
+        if (action === 'style') toggleTerminalStyle(card);
         if (action === 'duplicate') await duplicateTerminal(card);
         if (action === 'account') await openAccountDialog(card);
         // In a split view, a pane's Focus button narrows the view to that terminal alone.
@@ -2670,6 +2926,7 @@ function loadWorkspace(board, epoch) {
     locations = canvasExtended ? Locations.validLocations(board.locations, locationCanvases()) : [];
     locationReturn = null;
     setWorkspaceTerminalTheme(board.terminalTheme);
+    setWorkspaceCustomTheme(board.customTheme);
     setHooksPaused(!!board.hooksPaused);
     for (const canvas of canvasStates) {
         activeCanvas = canvas; workspace = canvas.board; workspace.name = board.name;
@@ -2682,7 +2939,7 @@ function loadWorkspace(board, epoch) {
 // Keep terminal metadata and each client's navigation out of layout conflict checks.
 function layoutKey(board) {
     const layout = {
-        name: board.name, terminalTheme: board.terminalTheme || 'current',
+        name: board.name, terminalTheme: board.terminalTheme || 'current', customTheme: board.customTheme || null,
         cards: board.cards.map(({ id, x, y, w, h, groups, color, fontSize, theme, claudeAccount }) => ({ id, x, y, w, h, groups, color, fontSize, theme, claudeAccount })),
         items: board.items.map(({ hook, ...item }) => item),
         canvases: board.canvases?.map(({ id, name, cardIds, itemIds, bundles }) => ({ id, name, cardIds, itemIds, bundles }))
@@ -2816,6 +3073,7 @@ function remoteWorkspace(board, epoch) {
     // Location slots stay this client's own, losing those on canvases the desktop deleted.
     pruneLocations();
     setWorkspaceTerminalTheme(board.terminalTheme);
+    setWorkspaceCustomTheme(board.customTheme);
     setHooksPaused(!!board.hooksPaused);
     for (const canvas of canvasStates) {
         activeCanvas = canvas; workspace = canvas.board;
@@ -2987,7 +3245,7 @@ function setTool(name) {
     });
 }
 document.querySelectorAll('[data-tool]').forEach(button => button.onclick = () => { if (ready) setTool(button.dataset.tool); });
-document.querySelectorAll('[data-color]').forEach(button => button.onclick = () => { if (ready) setItemColor(button.dataset.color); });
+document.querySelectorAll('#style-toolbar [data-color]').forEach(button => button.onclick = () => { if (ready) setItemColor(button.dataset.color); });
 document.querySelectorAll('[data-font-size]').forEach(button => button.onclick = () => { if (ready) setItemFontSize(button.dataset.fontSize); });
 $('#image-tool').onclick = () => run(async () => {
     if (bridge.remote) {
@@ -3028,7 +3286,7 @@ viewport.addEventListener('drop', event => {
 });
 document.querySelectorAll('[data-close]').forEach(button => button.onclick = () => button.closest('dialog').close());
 function info(title, body) { $('#info-title').textContent = title; $('#info-content').innerHTML = body; $('#info-dialog').showModal(); }
-$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Save the view to a location slot / jump to it, also while typing (again to go back; View lists them)</span><kbd>Ctrl Shift 1–9 / Ctrl 1–9</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Save / open workspace</span><kbd>Ctrl S / Ctrl O</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Hide / show top bar (header and canvas tabs)</span><kbd>Ctrl/Cmd Shift H</kbd><span>Hide / show terminal title bars (hover a card&rsquo;s top edge to reach a hidden one)</span><kbd>Ctrl/Cmd Shift T</kbd><span>Move / hide the Add to canvas toolbar (View shows it again)</span><kbd>Drag the grip on its tab / its &times; button</kbd><span>Restore hidden bars / switch canvases</span><kbd>View in the footer</kbd><span>Reveal sidebar search</span><kbd>/</kbd><span>Find terminal (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Frames grow to keep what you move or resize inside them / leave a frame</span><kbd>Drag / hold Alt or drag fully out</kbd><span>Fit a frame snugly around its contents</span><kbd>Fit button above a selected frame</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll or two-finger scroll over empty canvas to zoom at the pointer. Plain scrolling over terminals, board items, and controls keeps its usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">Sidebar search and Ctrl Alt Shift + arrow keys apply to the current canvas. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
+$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Save the view to a location slot / jump to it, also while typing (again to go back; View lists them)</span><kbd>Ctrl Shift 1–9 / Ctrl 1–9</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Save / open workspace</span><kbd>Ctrl S / Ctrl O</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Hide / show top bar (header and canvas tabs)</span><kbd>Ctrl/Cmd Shift H</kbd><span>Hide / show terminal title bars (hover a card&rsquo;s top edge to reach a hidden one)</span><kbd>Ctrl/Cmd Shift T</kbd><span>Move / hide the Add to canvas toolbar (View shows it again)</span><kbd>Drag the grip on its tab / its &times; button</kbd><span>Restore hidden bars / switch canvases</span><kbd>View in the footer</kbd><span>Reveal sidebar search</span><kbd>/</kbd><span>Find terminal (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Frames grow to keep what you move or resize inside them / leave a frame</span><kbd>Drag / hold Alt or drag fully out</kbd><span>Fit a frame snugly around its contents</span><kbd>Fit button above a selected frame</kbd><span>Color a terminal or change its theme</span><kbd>Palette button in its header</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll or two-finger scroll over empty canvas to zoom at the pointer. Plain scrolling over terminals, board items, and controls keeps its usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">Sidebar search and Ctrl Alt Shift + arrow keys apply to the current canvas. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
 $('#plugins').onclick = () => info('One canvas. More possibilities.', '<p class="info-copy">Terminal Canvas starts with a terminal card type and a desktop host API. This is the foundation for bringing other tools into the workspace.</p><p class="info-note"><strong>WebCanvas · Planned</strong><br>Browser cards alongside AI terminals, using isolated browser views. Plugin loading and browser integration are not implemented in this version.</p>');
 document.addEventListener('keydown', event => {
     if (!ready || event.isComposing || document.querySelector('dialog[open]')) return;

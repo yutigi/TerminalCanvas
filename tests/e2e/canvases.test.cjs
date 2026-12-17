@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { launch, until, key, screenshot, root, psQuote, hasOutputLine } = require('./harness.cjs');
+const { launch, until, key, click, screenshot, root, psQuote, hasOutputLine } = require('./harness.cjs');
 const { startTerminal, input } = require('./support.cjs');
 const windows = { skip: process.platform !== 'win32', timeout: 180000 };
 
@@ -87,7 +87,7 @@ test('native background canvases retain processes, backpressure, output, cwd and
     assert.notEqual(firstCanvas, secondCanvas);
     const second = await startTerminal(h.page, { title: 'Foreground shell', cwd: root });
     await h.page.selectOption('#workspace-theme', 'paper');
-    await h.page.evaluate(id => { select(id); setTerminalTheme('current'); }, second.id);
+    await h.page.evaluate(id => { select(id); setTerminalTheme('current', false, [findCard(id)]); }, second.id);
     assert.deepEqual(await h.page.evaluate(() => [...sessions.values()].map(s => s.terminal.options.theme.background)), ['#faf7f0', '#15191f']);
     await until(async () => (await h.state()).host.terminals.every(card => card.cwd), 'Shell folders did not become available.');
     // More than the 256,000-unit high-water mark; fewer than 5,000 visual lines of scrollback.
@@ -135,13 +135,54 @@ test('native background canvases retain processes, backpressure, output, cwd and
     assert.equal(await h.page.evaluate(() => sessions.size), 1);
 });
 
+// #87: the color and theme picker opens only from a terminal's Color & Theme button, never from selecting or typing.
+test('native Color & Theme picker opens for its terminal alone and closes with Escape or an outside click', windows, async t => {
+    const h = await launch({ clean: true }); t.after(() => h.dispose());
+    const first = await startTerminal(h.page, { title: 'Colored shell', cwd: root });
+    const second = await startTerminal(h.page, { title: 'Plain shell', cwd: root });
+    await h.page.evaluate(([first, second]) => {
+        Object.assign(findCard(first), { x: 0, y: 0 }); Object.assign(findCard(second), { x: 720, y: 0 });
+        renderGeometry(findCard(first)); renderGeometry(findCard(second));
+        workspace.camera = { x: 20, y: 60, z: .7 }; renderCamera();
+    }, [first.id, second.id]);
+    const picker = h.page.locator('#terminal-style'), toolbar = h.page.locator('#style-toolbar');
+    const card = id => h.page.locator(`.terminal-card[data-id="${id}"]`);
+    const center = async locator => { const box = await locator.boundingBox(); return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) }; };
+    const styleButton = card(first.id).locator('[data-action="style"]');
+    // Selecting either terminal, switching between them, and typing open nothing.
+    await click(h.page, await center(card(second.id).locator('.card-status')));
+    await click(h.page, await center(card(first.id).locator('.terminal-body')));
+    await h.page.keyboard.type("[Console]::WriteLine('PICKER_' + 'BEFORE')\r");
+    await until(async () => hasOutputLine(await h.output(first.id), 'PICKER_BEFORE'), 'Typing before opening the picker did not reach the shell.');
+    assert.deepEqual([await picker.isVisible(), await toolbar.isVisible()], [false, false]);
+    // The button opens the picker for its own terminal; choices change that terminal only.
+    await click(h.page, await center(styleButton));
+    assert.equal(await picker.isVisible(), true);
+    assert.equal(await styleButton.getAttribute('aria-expanded'), 'true');
+    await click(h.page, await center(picker.getByRole('button', { name: 'Green' })));
+    await h.page.selectOption('#terminal-theme', 'paper');
+    assert.deepEqual(await h.page.evaluate(() => workspace.cards.map(card => [card.color ?? null, card.theme ?? null])), [['green', 'paper'], [null, null]]);
+    await screenshot(h.page, 'terminal-color-theme-picker');
+    await key(h.page, 'Escape');
+    assert.equal(await picker.isVisible(), false, 'Escape closes the picker.');
+    assert.equal(await h.page.evaluate(() => document.activeElement?.dataset.action), 'style', 'Escape returns the keyboard to the button.');
+    // A click outside closes it, and the terminal takes typing again.
+    await click(h.page, await center(styleButton));
+    assert.equal(await picker.isVisible(), true);
+    await click(h.page, await center(card(first.id).locator('.terminal-body')));
+    assert.equal(await picker.isVisible(), false, 'A click outside closes the picker.');
+    await h.page.keyboard.type("[Console]::WriteLine('PICKER_' + 'AFTER')\r");
+    await until(async () => hasOutputLine(await h.output(first.id), 'PICKER_AFTER'), 'Typing after closing the picker did not reach the shell.');
+    assert.equal(await picker.isVisible(), false);
+});
+
 test('native recovery restores every canvas, last active canvas, order, items and focus with stopped terminals', windows, async () => {
     const h = await launch({ clean: true });
     let saved;
     try {
         const first = await startTerminal(h.page, { title: 'Remembered first', cwd: root });
         await h.page.evaluate(id => {
-            select(id); setTerminalTheme('paper'); setTerminalTheme('midnight', true);
+            select(id); setTerminalTheme('paper', false, [findCard(id)]); setTerminalTheme('midnight', true);
             workspace.camera = { x: 11, y: 22, z: .65 }; setFocus(id);
             createCanvas('Project two');
             addItem(makeItem('note', { x: 50, y: 60, w: 200, h: 200 }));
