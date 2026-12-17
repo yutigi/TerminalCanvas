@@ -67,7 +67,7 @@ window.captureLayout = async function (scene) {
         '#profile', '#terminal-title', '#cwd', '#command', '#browse-folder',
         // Give the new hint its own identity so the original command hint keeps a stable index.
         '.field-hint:not(#automatic-title-hint)', '#automatic-title-hint', '.dialog-footer', '.dialog-footer button', '.icon-button', '#find-terminal',
-        '.terminal-card', '.card-header', '.card-title', '.card-directory', '.card-account-icon', '.card-actions [data-action="pin"]',
+        '.terminal-card', '.card-header', '.card-title', '.card-directory', '.card-account-icon', '.card-actions [data-action="pin"]', '.card-actions [data-action="style"]',
         '.terminal-placeholder .button', '.minimap', '.canvas-item',
         '.canvas-manager', '#canvas-list', '#canvas-add', '#canvas-rename', '#canvas-earlier', '#canvas-later', '#canvas-delete',
         '#canvas-tabs', '#canvas-tab-add', '#canvas-tile',
@@ -79,7 +79,7 @@ window.captureLayout = async function (scene) {
         // Hidden controls do not shift visible identities; new actions use stable IDs.
         let index = 0;
         document.querySelectorAll(selector).forEach(element => {
-            if (selector === '.icon-button' && (element.closest('.canvas-controls, .canvas-caption') || element.id === 'find-terminal' || element.dataset.action === 'pin')) return;
+            if (selector === '.icon-button' && (element.closest('.canvas-controls, .canvas-caption') || element.id === 'find-terminal' || ['pin', 'style'].includes(element.dataset.action))) return;
             // The toolbar's move and hide tab hangs outside its box and leaves the eight creation tools in place.
             if (selector === '.create-toolbar button' && element.closest('.toolbar-tab')) return;
             const style = getComputedStyle(element);

@@ -501,28 +501,26 @@ async function cleanUpImages() {
     const skipped = result.failed ? ` ${result.failed} could not be deleted because another program is using ${result.failed === 1 ? 'it' : 'them'}.` : '';
     toast(`Deleted ${result.deleted} unused image${result.deleted === 1 ? '' : 's'} (${formatBytes(result.bytes)}).${skipped}`);
 }
-// The style toolbar edits the color of selected items and the text size of those that hold text.
+// The style toolbar edits the color of selected board items and the text size of those that hold text.
+// Terminals never bring it up: their color and theme open only from the Color & Theme button in their header.
 const selectedItems = types => [...selection].map(findElement).filter(item => item && types.includes(item.type));
+const TOOLBAR_TYPES = COLORED_TYPES.filter(type => type !== 'terminal');
 function renderStyleToolbar() {
     renderPointerControls();
+    renderTerminalStyle();
     const bar = $('#style-toolbar');
-    const colored = ready && !focused ? selectedItems(COLORED_TYPES) : [];
+    const colored = ready && !focused ? selectedItems(TOOLBAR_TYPES) : [];
     const texts = colored.filter(item => TEXT_TYPES.includes(item.type));
     bar.hidden = !colored.length;
     $('#style-sizes').hidden = $('#style-divider').hidden = !texts.length;
-    const terminals = colored.filter(item => item.type === 'terminal');
-    $('#style-themes').hidden = !terminals.length;
-    const theme = terminals.length && terminals.every(card => (card.theme || '') === (terminals[0].theme || '')) ? terminals[0].theme || '' : 'mixed';
-    $('#terminal-theme').value = theme;
     if (bar.hidden) return;
     const shared = (list, key, fallback) => (list.every(item => (item[key] || fallback) === (list[0][key] || fallback)) ? list[0][key] || fallback : null);
     const color = shared(colored, 'color', 'default'), size = texts.length ? shared(texts, 'fontSize', 'medium') : null;
     bar.querySelectorAll('[data-color]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.color === color)));
     bar.querySelectorAll('[data-font-size]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.fontSize === size)));
 }
-function setItemColor(color) {
+function setItemColor(color, items = selectedItems(TOOLBAR_TYPES)) {
     if (boardBusy()) return;
-    const items = selectedItems(COLORED_TYPES);
     if (!items.length || (color !== 'default' && !ITEM_COLORS.includes(color))) return;
     recordChange(() => {
         for (const item of items) {

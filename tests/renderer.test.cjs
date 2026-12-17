@@ -24,7 +24,7 @@ class Element {
     constructor() {
         this.children = []; this.queries = new Map(); this.value = ''; this.hidden = false; this.isConnected = true;
         const classes = new Set();
-        this.style = { setProperty() {} };
+        this.style = { vars: {}, setProperty(name, value) { this.vars[name] = value; } };
         this.classList = {
             toggle(name, force = !classes.has(name)) { if (force) classes.add(name); else classes.delete(name); return !!force; },
             add(...names) { names.forEach(name => classes.add(name)); }, remove(...names) { names.forEach(name => classes.delete(name)); },
@@ -244,7 +244,7 @@ test('workspace themes reach hidden canvases, survive save and reload, and respe
     vm.runInContext(`
         globalThis.terminalsBefore = [...sessions.values()].map(s => s.terminal);
         addItem(makeItem('note', { x: 10, y: 20, w: 100, h: 100 }));
-        switchCanvas('canvas-1'); setTerminalTheme('current'); setTerminalTheme('paper', true);
+        switchCanvas('canvas-1'); setTerminalTheme('current', false, [workspace.cards[0]]); setTerminalTheme('paper', true);
         switchCanvas('canvas-0'); undo();
     `, context);
     assert.equal(json(context, 'workspace.items.length'), 0);
@@ -502,6 +502,7 @@ async function boot(workspace, { initialized = true, respond, terminals = false,
     elements.get('#toast').hidden = true;
     elements.get('#canvas-menu').hidden = true;
     elements.get('#view-menu').hidden = true;
+    elements.get('#terminal-style').hidden = true;
     elements.get('#minimap-map').clientWidth = 198;
     elements.get('#minimap-map').clientHeight = 120;
     const calls = [];
@@ -1509,16 +1510,18 @@ test('the style toolbar colors selected items and sizes only items that hold tex
     const { elements, context } = await boot(workspace);
     const bar = elements.get('#style-toolbar'), sizes = elements.get('#style-sizes');
     assert.equal(bar.hidden, true, 'nothing selected');
+    vm.runInContext(`select(${JSON.stringify(card.id)})`, context);
+    assert.equal(bar.hidden, true, 'a selected terminal never brings up the style toolbar (#87)');
     vm.runInContext(`select(${JSON.stringify(card.id)}); select("pic", { additive: true })`, context);
-    assert.equal(bar.hidden, false, 'terminals take a color even alongside images');
-    assert.equal(sizes.hidden, true, 'terminal text size still uses its own controls');
+    assert.equal(bar.hidden, true, 'nor does a terminal beside an image');
     vm.runInContext('select("pic")', context);
     assert.equal(bar.hidden, true, 'images have no style');
     vm.runInContext('select("frame"); select("wire", { additive: true })', context);
     assert.deepEqual([bar.hidden, sizes.hidden], [false, true], 'frames and lines take a color but no text size');
-    vm.runInContext('select("a"); select("box", { additive: true }); select("wire", { additive: true }); select("pic", { additive: true })', context);
+    vm.runInContext(`select("a"); select("box", { additive: true }); select("wire", { additive: true }); select("pic", { additive: true }); select(${JSON.stringify(card.id)}, { additive: true })`, context);
     assert.deepEqual([bar.hidden, sizes.hidden], [false, false]);
     vm.runInContext('setItemColor("blue"); setItemFontSize("huge")', context);
+    assert.equal(json(context, '"color" in workspace.cards[0]'), false, 'the toolbar leaves a selected terminal alone');
     const style = () => json(context, 'workspace.items.map(i => [i.id, i.color ?? null, i.fontSize ?? null])');
     assert.deepEqual(style(), [['a', 'blue', 'huge'], ['box', 'blue', 'huge'], ['frame', null, null], ['pic', null, null], ['wire', 'blue', null]]);
     vm.runInContext('setItemColor("magenta"); setItemFontSize("12px")', context);
@@ -1529,18 +1532,20 @@ test('the style toolbar colors selected items and sizes only items that hold tex
     assert.equal(bar.hidden, true, 'focus mode hides the style toolbar');
 });
 
-test('terminal card colors share the item palette, clear to absent, and undo across mixed selections', async () => {
+test('terminal card colors come from the Color & Theme picker, share the item palette, clear to absent, and undo', async () => {
     const board = createWorkspace(); board.cards.push(createCard()); board.items.push(note('a', 700, 0));
     const { context, elements } = await boot(board, { terminals: true });
     vm.runInContext('select(workspace.cards[0].id); select("a", { additive: true }); setItemColor("purple")', context);
+    assert.deepEqual(json(context, '[workspace.cards[0].color ?? null, workspace.items[0].color]'), [null, 'purple'], 'the style toolbar colors only board items');
+    vm.runInContext('openTerminalStyle(workspace.cards[0]); setItemColor("purple", styledCards())', context);
     assert.deepEqual(json(context, '[workspace.cards[0].color, workspace.items[0].color]'), ['purple', 'purple']);
     const session = vm.runInContext('sessions.get(workspace.cards[0].id)', context);
     assert.ok(session.element.classList.contains('color-purple'));
     assert.ok(elements.get('#outline').children[0].classList.contains('color-purple'));
     assert.ok(elements.get('#minimap-cards').children[0].classList.contains('color-purple'));
-    vm.runInContext('setItemColor("purple"); setItemColor("invalid")', context);
-    assert.equal(json(context, 'boardHistory.undo.length'), 1, 'repeated and invalid colors add no step');
-    vm.runInContext('setItemColor("default")', context);
+    vm.runInContext('setItemColor("purple", styledCards()); setItemColor("invalid", styledCards())', context);
+    assert.equal(json(context, 'boardHistory.undo.length'), 2, 'repeated and invalid colors add no step');
+    vm.runInContext('setItemColor("default", styledCards())', context);
     assert.equal(json(context, '"color" in workspace.cards[0]'), false);
     assert.equal(session.element.classList.contains('colored'), false);
     vm.runInContext('undo()', context);
@@ -1567,9 +1572,9 @@ test('workspace themes and per-terminal overrides apply live and undo without re
     assert.deepEqual(backgrounds(), [current, current]);
     elements.get('#workspace-theme').value = 'midnight'; elements.get('#workspace-theme').onchange();
     assert.deepEqual(backgrounds(), [midnight, current], 'an explicit Current overrides the workspace default');
-    vm.runInContext('select(workspace.cards[1].id); setTerminalTheme("paper")', context);
+    vm.runInContext('openTerminalStyle(workspace.cards[1]); setTerminalTheme("paper", false, styledCards())', context);
     assert.deepEqual(backgrounds(), [midnight, paper]);
-    vm.runInContext('setTerminalTheme("paper"); setTerminalTheme("invalid")', context);
+    vm.runInContext('setTerminalTheme("paper", false, styledCards()); setTerminalTheme("invalid", false, styledCards())', context);
     assert.equal(json(context, 'boardHistory.undo.length'), 2);
     elements.get('#terminal-theme').value = ''; elements.get('#terminal-theme').onchange();
     assert.equal(json(context, '"theme" in workspace.cards[1]'), false);
@@ -1593,18 +1598,78 @@ test('workspace themes and per-terminal overrides apply live and undo without re
     assert.equal(json(context, 'JSON.parse(JSON.stringify(workspace)).terminalTheme'), 'midnight');
 });
 
+test('a theme other than Current colors its whole card, and the workspace default colors the app', async () => {
+    const board = createWorkspace(); board.cards.push(createCard(), createCard({ theme: 'current' }), createCard({ theme: 'sand' }));
+    const { context, document } = await boot(board, { terminals: true });
+    const themes = require('../src/terminal-themes.js');
+    const cards = () => json(context, '[...sessions.values()].map(s => s.element.classList.contains("themed"))');
+    const vars = element => Object.fromEntries(['bg', 'fg', 'accent'].map(name => [name, element.style.vars?.[`--${element === document.body ? 'app' : 'card'}-${name}`]]));
+    const body = document.body;
+    assert.deepEqual(cards(), [false, false, true], 'Current keeps the original card colors');
+    assert.equal(body.classList.contains('app-themed'), false, 'a Current workspace keeps the original app colors');
+    vm.runInContext('setTerminalTheme("ocean", true)', context);
+    assert.deepEqual(cards(), [true, false, true], 'an inherited theme colors the card; an explicit Current does not');
+    assert.deepEqual([body.classList.contains('app-themed'), body.classList.contains('app-light')], [true, false]);
+    assert.deepEqual(vars(body), { bg: themes.ocean.background, fg: themes.ocean.foreground, accent: themes.ocean.cursor });
+    const sand = vm.runInContext('sessions.get(workspace.cards[2].id).element', context);
+    assert.deepEqual(vars(sand), { bg: themes.sand.background, fg: themes.sand.foreground, accent: themes.sand.cursor });
+    vm.runInContext('setTerminalTheme("mist", true)', context);
+    assert.equal(body.classList.contains('app-light'), true, 'light themes switch the app to light colors');
+    vm.runInContext('undo(); undo()', context);
+    assert.equal(body.classList.contains('app-themed'), false, 'undo restores the original app colors');
+    assert.deepEqual(cards(), [false, false, true]);
+});
+
 test('mixed terminal themes, grouped selection, and global history keep new terminals and closed terminals safe', async () => {
     const board = createWorkspace();
     board.cards.push(createCard({ theme: 'paper', groups: ['g'] }), createCard({ groups: ['g'] }));
     const { context, elements } = await boot(board, { terminals: true });
-    vm.runInContext('select(workspace.cards[0].id)', context);
-    assert.equal(elements.get('#terminal-theme').value, 'mixed');
-    vm.runInContext('setTerminalTheme("midnight")', context);
+    vm.runInContext('select(workspace.cards[0].id); openTerminalStyle(workspace.cards[0])', context);
+    assert.equal(elements.get('#terminal-theme').value, 'paper', 'the picker shows its own terminal, not the grouped selection');
+    elements.get('#terminal-theme').value = 'midnight'; elements.get('#terminal-theme').onchange();
     assert.equal(elements.get('#terminal-theme').value, 'midnight');
+    assert.equal(json(context, '"theme" in workspace.cards[1]'), false, 'only the intended terminal changes');
     vm.runInContext('setTerminalTheme("paper", true); removeCard(workspace.cards[0]); undo(); undo()', context);
+    assert.equal(json(context, 'styledCard'), null, 'closing the terminal closes its picker');
     assert.equal(json(context, 'workspace.cards.length'), 1, 'undo never recreates the closed card');
     assert.equal(json(context, '"theme" in workspace.cards[0]'), false);
     assert.equal(json(context, '"terminalTheme" in workspace'), false);
+});
+
+// #87: selecting, focusing, or typing in terminals never opens the picker; only the header's Color & Theme button does.
+test('the Color & Theme button opens a picker for its terminal alone that Escape and outside clicks close', async () => {
+    const board = createWorkspace();
+    board.cards.push(createCard({ title: 'One', color: 'blue', theme: 'midnight' }), createCard({ title: 'Two', x: 900 }));
+    const { context, elements, document } = await boot(board, { terminals: true });
+    const picker = elements.get('#terminal-style'), bar = elements.get('#style-toolbar');
+    const [first, second] = board.cards.map(card => card.id);
+    Object.assign(context, { first, second });
+    const button = id => vm.runInContext(`sessions.get(${JSON.stringify(id)}).element.querySelector('[data-action="style"]')`, context);
+    vm.runInContext('select(first); select(second, { additive: true }); select(second); setFocus(first); setFocus(null)', context);
+    vm.runInContext('sessions.get(second).terminal.dataHandler?.("typed")', context);
+    assert.deepEqual([picker.hidden, bar.hidden], [true, true], 'selecting, focusing, switching, and typing open nothing');
+    vm.runInContext('toggleTerminalStyle(anyCard(first))', context);
+    assert.equal(picker.hidden, false);
+    assert.equal(button(first).attributes.get('aria-expanded'), 'true');
+    assert.equal(elements.get('#terminal-theme').value, 'midnight');
+    elements.get('#terminal-theme').value = 'paper'; elements.get('#terminal-theme').onchange();
+    vm.runInContext('setItemColor("green", styledCards())', context);
+    assert.deepEqual(json(context, 'workspace.cards.map(card => [card.color ?? null, card.theme ?? null])'), [['green', 'paper'], [null, null]], 'only the intended terminal changes');
+    picker.dispatch('keydown', { key: 'Escape' });
+    assert.equal(picker.hidden, true, 'Escape closes the picker');
+    assert.equal(button(first).attributes.get('aria-expanded'), 'false');
+    assert.equal(button(first).focusCount, 1, 'Escape returns the keyboard to the button');
+    vm.runInContext('toggleTerminalStyle(anyCard(second))', context);
+    assert.equal(elements.get('#terminal-theme').value, '', 'a terminal without its own theme shows Workspace default');
+    document.dispatch('pointerdown', { target: { closest: () => null } });
+    assert.equal(picker.hidden, true, 'a click outside closes the picker');
+    vm.runInContext('toggleTerminalStyle(anyCard(second)); toggleTerminalStyle(anyCard(second))', context);
+    assert.equal(picker.hidden, true, 'the button toggles the picker');
+    vm.runInContext('toggleTerminalStyle(anyCard(second))', context);
+    elements.get('#terminal-theme').value = ''; elements.get('#terminal-theme').onchange();
+    assert.equal(json(context, '"theme" in workspace.cards[1]'), false, 'Workspace default is stored as an absent field');
+    vm.runInContext('removeCard(anyCard(second))', context);
+    assert.equal(picker.hidden, true, 'closing the terminal closes its picker');
 });
 
 test('saved coloring loads before mounting, new cards inherit, and older workspaces reset the theme controls', async () => {
@@ -3951,7 +4016,7 @@ test('Ctrl+Alt+Shift+arrow keys on the board select the nearest terminal without
     let now = state();
     assert.equal(now.selected, id('A'));
     assert.deepEqual(now.highlighted, [id('A')]);
-    assert.deepEqual(now.camera, { x: 100, y: 72, z: .8 }, 'selection reveals the terminal below its newly visible style toolbar');
+    assert.deepEqual(now.camera, { x: 100, y: 48, z: .8 }, 'a selected terminal brings up no style toolbar, so the view stays');
     assert.ok(viewport.focusCount >= 1, 'the keyboard stays on the board');
     // B is far to the right, beyond the view: the canvas pans just enough, keeping zoom.
     navigationKey(context, 'ArrowRight', NAV_CHORD);
@@ -3959,7 +4024,7 @@ test('Ctrl+Alt+Shift+arrow keys on the board select the nearest terminal without
     assert.equal(now.selected, id('B'));
     assert.deepEqual(now.highlighted, [id('B')]);
     assert.equal(now.camera.z, .8);
-    assert.equal(now.camera.y, 72);
+    assert.equal(now.camera.y, 48);
     assert.equal(now.camera.x + (2000 + 660) * .8, 1100 - 24, 'the right edge lands just inside the view');
     // No terminal further right: the selection stays where it is.
     navigationKey(context, 'ArrowRight', NAV_CHORD);
@@ -4164,7 +4229,7 @@ test('a terminal revealed from the keyboard clears the minimap and toolbars', as
     assert.equal(camera.z, 1);
     const shown = { x: camera.x + 500, y: camera.y + 900, w: 660, h: 430 };
     const overlays = json(context, 'canvasOverlays()');
-    assert.equal(overlays.length, 4, 'terminal selection now shows the style toolbar too');
+    assert.equal(overlays.length, 3, 'terminal selection shows no style toolbar');
     for (const box of overlays) assert.equal(vm.runInContext('Geometry', context).intersects(shown, box), false, JSON.stringify({ shown, box }));
     assert.ok(shown.x >= 24 && shown.y >= 24 && shown.x + shown.w <= 1100 - 24 && shown.y + shown.h <= 720 - 24, JSON.stringify(shown));
 });
@@ -4441,7 +4506,7 @@ test('switcher live titles and reveal preserve terminal colors, themes, and runn
     elements.get('#terminal-switcher').dispatch('keydown', { key: 'Enter' });
     assert.equal(json(context, 'selected'), active);
     assert.equal(json(context, 'workspace.camera.z'), .65);
-    assert.equal(elements.get('#terminal-theme').value, 'paper');
+    assert.equal(elements.get('#terminal-style').hidden, true, 'revealing a terminal never opens its color and theme picker');
     assert.ok(live[1].element.classList.contains('color-red'));
     assert.deepEqual(live.map(s => s.terminal.options.theme.background), ['#101827', '#faf7f0']);
     for (let i = 0; i < live.length; i++) {

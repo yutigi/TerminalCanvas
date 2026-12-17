@@ -35,6 +35,23 @@ string_enum! {
         Current = "current",
         Midnight = "midnight",
         Paper = "paper",
+        Ocean = "ocean",
+        Forest = "forest",
+        Ember = "ember",
+        Plum = "plum",
+        Graphite = "graphite",
+        Sand = "sand",
+        Mist = "mist",
+        Dracula = "dracula",
+        OneDark = "one-dark",
+        Monokai = "monokai",
+        SolarizedDark = "solarized-dark",
+        SolarizedLight = "solarized-light",
+        Nord = "nord",
+        GruvboxDark = "gruvbox-dark",
+        TokyoNight = "tokyo-night",
+        CatppuccinMocha = "catppuccin-mocha",
+        GithubDark = "github-dark",
     }
 }
 /// Item types that keep a text size.

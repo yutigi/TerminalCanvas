@@ -117,6 +117,8 @@ dialog{border:1px solid #3e4751;border-radius:13px;background:#1c2128;color:var(
 .size-button:hover{background:#333a43;color:#d9e2d6}
 .size-button[aria-pressed="true"]{background:#364030;color:var(--accent)}
 .viewport.focus-mode .style-toolbar{display:none}
+.terminal-style{position:fixed;z-index:40;display:flex;align-items:center;gap:10px;border:1px solid #39404a;background:#21262df5;border-radius:9px;padding:6px 8px;box-shadow:0 8px 25px #0006}.terminal-style[hidden]{display:none}.terminal-style .style-group{display:flex;align-items:center;gap:4px}.terminal-style .swatch:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.card-actions [data-action="style"][aria-expanded="true"]{background:#3b4350;color:var(--accent)}
 [data-color="red"],.color-red{--item-color:#e59a91;--item-tint:#f4c4bd}
 [data-color="orange"],.color-orange{--item-color:#e8b07a;--item-tint:#f6cf9f}
 [data-color="yellow"],.color-yellow{--item-color:#dfc68c;--item-tint:#f2df8c}
@@ -282,7 +284,7 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 .terminal-card.bundled{container-type:inline-size}
 .dock .terminal-card,.viewport.split-mode .terminal-card.focused{container-type:inline-size}
 @container (max-width:440px){.card-status .status-text{display:none}}
-@container (max-width:340px){.card-header .card-account-icon,.card-header [data-action="duplicate"],.card-header [data-action="fresh-shell"],.card-directory .card-account{display:none}}
+@container (max-width:340px){.card-header .card-account-icon,.card-header [data-action="style"],.card-header [data-action="duplicate"],.card-header [data-action="fresh-shell"],.card-directory .card-account{display:none}}
 @container (max-width:220px){.card-header{gap:4px;padding:0 6px}}
 @container (max-width:180px){.card-header [data-action="toggle"]{display:none}}
 .canvas-toolbar .snap-grid{width:64px;height:30px;padding:0 4px;border:1px solid #39404a;border-radius:5px;background:#21262d;color:#b4bfcf;font-size:10px}.canvas-toolbar .snap-grid[hidden]{display:none}
@@ -325,3 +327,84 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 .create-toolbar .toolbar-tab svg{width:11px;height:11px}
 .create-toolbar .toolbar-grip{cursor:grab;touch-action:none}
 .create-toolbar.moving .toolbar-grip{cursor:grabbing}
+/* Terminal themes (#87). A theme other than Current colors the whole terminal card, and the workspace's
+   default theme colors the app around the canvas. Each palette supplies only a background, a foreground,
+   and an accent; every surface mixes from those, so light and dark themes both keep readable text.
+   Current sets neither class, so the original look is unchanged. */
+.terminal-card.themed{--card-header:color-mix(in srgb,var(--card-fg) 9%,var(--card-bg));--card-strip:color-mix(in srgb,var(--card-fg) 5%,var(--card-bg));--card-line:color-mix(in srgb,var(--card-fg) 20%,var(--card-bg));--card-muted:color-mix(in srgb,var(--card-fg) 68%,var(--card-bg));--card-hover:color-mix(in srgb,var(--card-fg) 16%,var(--card-bg));background:var(--card-bg);border-color:var(--card-line)}
+.terminal-card.themed.selected{border-color:var(--card-accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--card-accent) 30%,transparent),0 18px 50px #0005}
+.terminal-card.themed .card-header{background:var(--card-header);color:var(--card-fg)}
+.terminal-card.themed .card-title,.terminal-card.themed.colored .card-title{color:var(--card-fg)}
+.terminal-card.themed button.card-title:hover{color:var(--card-accent)}
+.terminal-card.themed button.card-title:focus-visible{outline-color:var(--card-accent)}
+.terminal-card.themed .card-status,.terminal-card.themed.colored .card-status{color:var(--card-muted)}
+.terminal-card.themed .card-status i{background:var(--card-muted)}
+.terminal-card.themed.running .card-status,.terminal-card.themed.colored.running .card-status{color:var(--card-accent)}
+.terminal-card.themed.running .card-status i{background:var(--card-accent)}
+.terminal-card.themed :is(.icon-button,.card-account-icon,.card-account){color:var(--card-muted)}
+.terminal-card.themed :is(.icon-button,.card-account-icon,.card-account):hover{background:var(--card-hover);color:var(--card-fg)}
+.terminal-card.themed :is(.card-account-icon,.card-account).set{color:color-mix(in srgb,#d98048 75%,var(--card-fg))}
+.terminal-card.themed .card-actions :is([data-action="pin"][aria-pressed="true"],[data-action="style"][aria-expanded="true"]){color:var(--card-accent)}
+.terminal-card.themed .card-actions [data-action="style"][aria-expanded="true"]{background:var(--card-hover)}
+.terminal-card.themed .card-directory{background:var(--card-strip);border-bottom-color:var(--card-line);color:var(--card-muted)}
+.terminal-card.themed .terminal-placeholder{background:var(--card-bg)}
+.terminal-card.themed .terminal-placeholder p{color:var(--card-muted)}
+.terminal-card.themed .terminal-placeholder code{color:var(--card-fg);background:var(--card-hover)}
+.terminal-card.themed .placeholder-icon{color:var(--card-accent)}
+.terminal-card.themed .terminal-placeholder .button{background:var(--card-header);border-color:var(--card-line);color:var(--card-fg)}
+.terminal-card.themed .terminal-placeholder .button:hover{background:var(--card-hover)}
+.terminal-card.themed .terminal-body .xterm-viewport{scrollbar-color:var(--card-line) var(--card-bg)}
+.terminal-card.themed.colored{border-color:var(--item-color)}
+.terminal-card.themed.colored .card-header{background:color-mix(in srgb,var(--item-color) 22%,var(--card-header))}
+.app-themed{--bg:var(--app-bg);--text:var(--app-fg);--accent:var(--app-accent);--line:color-mix(in srgb,var(--app-fg) 14%,var(--app-bg));--muted:color-mix(in srgb,var(--app-fg) 68%,var(--app-bg));--app-panel:color-mix(in srgb,var(--app-fg) 4%,var(--app-bg));--app-raised:color-mix(in srgb,var(--app-fg) 8%,var(--app-bg));--app-hover:color-mix(in srgb,var(--app-fg) 14%,var(--app-bg));--app-border:color-mix(in srgb,var(--app-fg) 24%,var(--app-bg));--app-soft:color-mix(in srgb,var(--app-fg) 84%,var(--app-bg));--app-faint:color-mix(in srgb,var(--app-fg) 56%,var(--app-bg));--app-canvas:color-mix(in srgb,var(--app-bg) 93%,#000);--app-active:color-mix(in srgb,var(--app-accent) 20%,var(--app-bg));--app-active-line:color-mix(in srgb,var(--app-accent) 45%,var(--app-bg))}
+.app-themed.app-light{color-scheme:light;--app-canvas:color-mix(in srgb,var(--app-bg) 96%,#000)}
+:where(.app-themed) .sidebar,:where(.app-themed) .topbar,:where(.app-themed) .canvas-bar,:where(.app-themed) footer,:where(.app-themed) .dock-resize{background:var(--app-panel);border-color:var(--line)}
+:where(.app-themed) .viewport,:where(.app-themed) .dock,:where(.app-themed) .minimap-map{background-color:var(--app-canvas)}
+:where(.app-themed) .viewport{background-image:radial-gradient(color-mix(in srgb,var(--app-fg) 22%,transparent) .8px,transparent .8px)}
+:where(.app-themed) .brand-light,:where(.app-themed) .canvas-caption strong,:where(.app-themed) .theme-control,:where(.app-themed) .canvas-manager,:where(.app-themed) .help-grid,:where(.app-themed) .info-copy,:where(.app-themed) .field-label,:where(.app-themed) .tmux-status,:where(.app-themed) .pointer-setup-status,:where(.app-themed) #pointer-status{color:var(--app-soft)}
+:where(.app-themed) .section-label,:where(.app-themed) .tiny-label,:where(.app-themed) .breadcrumb,:where(.app-themed) .breadcrumb span,:where(.app-themed) .save-state,:where(.app-themed) .local-label,:where(.app-themed) .outline-empty,:where(.app-themed) .canvas-bar,:where(.app-themed) footer,:where(.app-themed) .field-hint,:where(.app-themed) .field-label>span,:where(.app-themed) .settings-menu-label,:where(.app-themed) .settings-menu small,:where(.app-themed) .agent-target-detail,:where(.app-themed) .empty-features,:where(.app-themed) kbd,:where(.app-themed) .minimap-heading span:last-child,:where(.app-themed) .view-locations-empty{color:var(--app-faint)}
+:where(.app-themed) .nav-item,:where(.app-themed) .profile-button,:where(.app-themed) .outline-item,:where(.app-themed) .search,:where(.app-themed) .bar-actions button,:where(.app-themed) .workspace-tab,:where(.app-themed) .footer-button,:where(.app-themed) .footer-toggle,:where(.app-themed) .topbar-hide,:where(.app-themed) .view-menu .view-location-action,:where(.app-themed) .dialog-description,:where(.app-themed) .switcher-detail,:where(.app-themed) .empty-state>p,:where(.app-themed) .empty-eyebrow,:where(.app-themed) .eyebrow,:where(.app-themed) .minimap-heading,:where(.app-themed) .canvas-menu-heading,:where(.app-themed) .canvas-preview-tab-strip,:where(.app-themed) .bundle-header,:where(.app-themed) .bundle-unbundle,:where(.app-themed) .frame-title,:where(.app-themed) .frame-fit,:where(.app-themed) .canvas-line{color:var(--muted)}
+:where(.app-themed) .workspace-badge,:where(.app-themed) .plugin-card,:where(.app-themed) .agent-target{background:var(--app-raised);border-color:var(--line);color:var(--app-soft)}
+:where(.app-themed) .workspace-mark{background:var(--app-hover);border-color:var(--app-border);color:var(--text)}
+:where(.app-themed) .nav-item:hover,:where(.app-themed) .profile-button:hover,:where(.app-themed) .outline-item:hover,:where(.app-themed) .workspace-tab:hover,:where(.app-themed) .footer-button:hover,:where(.app-themed) .footer-toggle:hover,:where(.app-themed) .bundle-unbundle:hover,:where(.app-themed) .canvas-caption .icon-button:hover,:where(.app-themed) .outline-item.selected,:where(.app-themed) .workspace-tab[data-tiled="true"],:where(.app-themed) .footer-button[aria-expanded="true"],:where(.app-themed) .switcher-option:hover{background:var(--app-hover);color:var(--text)}
+:where(.app-themed) .nav-item.active,:where(.app-themed) .workspace-tab[aria-selected="true"],:where(.app-themed) .switcher-option[aria-selected="true"],:where(.app-themed) .footer-toggle[aria-pressed="true"],:where(.app-themed) [aria-checked="true"]>.setting-state,:where(.app-themed) .agent-target-status.current{background:var(--app-active);border-color:var(--app-active-line);color:var(--text)}
+:where(.app-themed) .badge,:where(.app-themed) .setting-state,:where(.app-themed) .agent-target-status{background:var(--app-hover);color:var(--app-soft)}
+:where(.app-themed) .search,:where(.app-themed) .footer-toggle{border-color:var(--app-border)}
+:where(.app-themed) .search input::placeholder,:where(.app-themed) dialog input::placeholder{color:var(--app-faint)}
+:where(.app-themed) .board-icon,:where(.app-themed) .dialog-symbol{background:var(--app-active);border-color:var(--app-active-line);color:var(--accent)}
+:where(.app-themed) .button,:where(.app-themed) .split-layout .button{background:var(--app-raised);border-color:var(--app-border);color:var(--app-soft)}
+:where(.app-themed) .button:hover{background:var(--app-hover);border-color:color-mix(in srgb,var(--app-fg) 36%,var(--app-bg));color:var(--text)}
+:where(.app-themed) .button.primary{background:var(--accent);border-color:var(--accent);color:var(--app-bg)}
+:where(.app-themed) .button.primary:hover{background:color-mix(in srgb,var(--accent) 85%,var(--app-fg));border-color:transparent}
+:where(.app-themed) .split-layout .button[aria-pressed="true"],:where(.app-themed) .pointer-controls .pointer-configure{background:var(--app-active);border-color:var(--app-active-line);color:var(--text)}
+:where(.app-themed) .theme-control select,:where(.app-themed) .canvas-manager select,:where(.app-themed) .canvas-toolbar .snap-grid,:where(.app-themed) dialog input,:where(.app-themed) dialog select,:where(.app-themed) #pointer-text,:where(.app-themed) .pointer-command,:where(.app-themed) .tmux-command,:where(.app-themed) .frame-title-editor{background:var(--app-bg);border-color:var(--app-border);color:var(--text)}
+:where(.app-themed) .canvas-toolbar,:where(.app-themed) .create-toolbar,:where(.app-themed) .create-toolbar .toolbar-tab,:where(.app-themed) .style-toolbar,:where(.app-themed) .terminal-style,:where(.app-themed) .minimap,:where(.app-themed) .canvas-menu,:where(.app-themed) .settings-menu,:where(.app-themed) .canvas-preview-activate span,:where(.app-themed) .dock-tab-strip{background:var(--app-raised);border-color:var(--app-border)}
+:where(.app-themed) .canvas-toolbar button,:where(.app-themed) .create-toolbar button,:where(.app-themed) .size-button{color:var(--muted)}
+:where(.app-themed) .canvas-toolbar button:hover,:where(.app-themed) .create-toolbar button:hover,:where(.app-themed) .size-button:hover{background:var(--app-hover);color:var(--text)}
+:where(.app-themed) .canvas-toolbar button.active,:where(.app-themed) .canvas-toolbar button[aria-pressed="true"],:where(.app-themed) .create-toolbar button.active,:where(.app-themed) .size-button[aria-pressed="true"],:where(.app-themed) .canvas-menu button:hover,:where(.app-themed) .canvas-menu button:focus{background:var(--app-active);color:var(--accent)}
+:where(.app-themed) .settings-menu [role^="menuitem"]{color:var(--text)}
+:where(.app-themed) .settings-menu [role^="menuitem"]:is(:hover,:focus-visible){background:var(--app-hover)}
+:where(.app-themed) dialog{background:var(--app-raised);border-color:var(--app-border)}
+:where(.app-themed) .dialog-footer{border-top-color:var(--line)}
+:where(.app-themed) .info-note,:where(.app-themed) .pointer-route,:where(.app-themed) .toast{background:var(--app-active);border-color:var(--app-active-line);color:var(--text)}
+:where(.app-themed) .help-grid kbd,:where(.app-themed) .info-copy strong,:where(.app-themed) .agent-target-name,:where(.app-themed) .pointer-fields .field-label,:where(.app-themed) .empty-state h1{color:var(--text)}
+:where(.app-themed) .status-dot,:where(.app-themed) .canvas-caption .status-dot,:where(.app-themed) footer .status-dot,:where(.app-themed) .local-label .status-dot{background:var(--accent)}
+:where(.app-themed) .footer-brand svg,:where(.app-themed) .plugin-symbol{color:var(--accent)}
+:where(.app-themed) .selection-box,:where(.app-themed) .selection-box.grouped{border-color:var(--app-active-line)}
+:where(.app-themed) .selection-box.grouped::before{color:var(--muted)}
+:where(.app-themed) .item-shape{background:color-mix(in srgb,var(--app-raised) 90%,transparent);border-color:var(--muted);color:var(--text)}
+:where(.app-themed) .item-frame,:where(.app-themed) .frame-fit,:where(.app-themed) .item-image.missing .image-missing{border-color:var(--app-border)}
+:where(.app-themed) .item-frame{background:color-mix(in srgb,var(--app-fg) 2%,transparent)}
+:where(.app-themed) .frame-fit,:where(.app-themed) .item-image,:where(.app-themed) .line-handle,:where(.app-themed) .item-resize{background:var(--app-bg);fill:var(--app-bg)}
+:where(.app-themed) .item-text:not(.selected):hover{outline-color:var(--app-border)}
+:where(.app-themed) .pointer-label{fill:var(--text);stroke:var(--app-canvas)}
+:where(.app-themed) .minimap-card{background:color-mix(in srgb,var(--profile-color),var(--app-bg) 78%)}
+:where(.app-themed) .minimap-frame{border-color:var(--app-border)}
+:where(.app-themed) .split-divider::after,:where(.app-themed) .dock-resize::after{background:var(--app-border)}
+:where(.app-themed) .bundle-frame{background:var(--app-panel);border-color:var(--app-border)}
+:where(.app-themed) .bundle-frame.selected{border-color:var(--accent)}
+:where(.app-themed) ::-webkit-scrollbar-thumb{background:var(--app-border)}
+:where(.app-themed) .button.danger{background:#59322f;border-color:#86504a;color:#ffd2cc}:where(.app-themed) .button.danger:hover{background:#6b3b36;border-color:#86504a;color:#ffd2cc}
+/* Profile colors are pastel: on a light theme they are darkened toward its text so badges stay legible. */
+.app-light :is(.sidebar,.canvas-bar,dialog) .profile-mark,.terminal-card.themed.light .profile-mark{color:color-mix(in srgb,var(--profile-color) 50%,#1d232b);border-color:color-mix(in srgb,var(--profile-color) 60%,transparent)}
+:where(.app-themed) .minimap-card.colored{background:color-mix(in srgb,var(--item-color) 28%,var(--app-bg))}

@@ -7,7 +7,8 @@
         COLORS: Object.freeze(['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray']),
         FONT_SIZES: Object.freeze(['small', 'large', 'huge']),
         COLORED_TYPES: Object.freeze(['text', 'note', 'shape', 'frame', 'line', 'terminal']),
-        TERMINAL_THEMES: Object.freeze(['current', 'midnight', 'paper']),
+        TERMINAL_THEMES: Object.freeze(['current', 'midnight', 'paper', 'ocean', 'forest', 'ember', 'plum', 'graphite', 'sand', 'mist',
+            'dracula', 'one-dark', 'monokai', 'solarized-dark', 'solarized-light', 'nord', 'gruvbox-dark', 'tokyo-night', 'catppuccin-mocha', 'github-dark']),
         TEXT_TYPES: Object.freeze(['text', 'note', 'shape']),
         GROUP_DEPTH: 8,
         TERMINAL_FONT_SIZE: Object.freeze({ MIN: 8, DEFAULT: 12, MAX: 32 })
