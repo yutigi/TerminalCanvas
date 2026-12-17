@@ -1613,9 +1613,16 @@ test('a theme other than Current colors its whole card, and the workspace defaul
     assert.deepEqual(vars(body), { bg: themes.ocean.background, fg: themes.ocean.foreground, accent: themes.ocean.cursor });
     const sand = vm.runInContext('sessions.get(workspace.cards[2].id).element', context);
     assert.deepEqual(vars(sand), { bg: themes.sand.background, fg: themes.sand.foreground, accent: themes.sand.cursor });
+    vm.runInContext('setTerminalTheme("dracula-official", true)', context);
+    const first = vm.runInContext('sessions.get(workspace.cards[0].id)', context);
+    assert.deepEqual([body.style.vars['--app-panel'], body.style.vars['--app-bar'], body.style.vars['--app-button'], body.style.vars['--app-accent']],
+        ['#21222c', '#191a21', '#44475a', '#ff79c6'], 'Dracula Official names its exact interface colors');
+    assert.equal(first.element.style.vars['--card-header'], '#191a21');
+    assert.equal('ui' in first.terminal.options.theme || 'accent' in first.terminal.options.theme, false, 'xterm gets only its palette');
     vm.runInContext('setTerminalTheme("mist", true)', context);
     assert.equal(body.classList.contains('app-light'), true, 'light themes switch the app to light colors');
-    vm.runInContext('undo(); undo()', context);
+    assert.deepEqual([body.style.vars['--app-panel'], first.element.style.vars['--card-header']], ['', ''], 'other themes fall back to mixed colors');
+    vm.runInContext('undo(); undo(); undo()', context);
     assert.equal(body.classList.contains('app-themed'), false, 'undo restores the original app colors');
     assert.deepEqual(cards(), [false, false, true]);
 });

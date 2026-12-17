@@ -356,9 +356,11 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 .terminal-card.themed .terminal-body .xterm-viewport{scrollbar-color:var(--card-line) var(--card-bg)}
 .terminal-card.themed.colored{border-color:var(--item-color)}
 .terminal-card.themed.colored .card-header{background:color-mix(in srgb,var(--item-color) 22%,var(--card-header))}
-.app-themed{--bg:var(--app-bg);--text:var(--app-fg);--accent:var(--app-accent);--line:color-mix(in srgb,var(--app-fg) 14%,var(--app-bg));--muted:color-mix(in srgb,var(--app-fg) 68%,var(--app-bg));--app-panel:color-mix(in srgb,var(--app-fg) 4%,var(--app-bg));--app-raised:color-mix(in srgb,var(--app-fg) 8%,var(--app-bg));--app-hover:color-mix(in srgb,var(--app-fg) 14%,var(--app-bg));--app-border:color-mix(in srgb,var(--app-fg) 24%,var(--app-bg));--app-soft:color-mix(in srgb,var(--app-fg) 84%,var(--app-bg));--app-faint:color-mix(in srgb,var(--app-fg) 56%,var(--app-bg));--app-canvas:color-mix(in srgb,var(--app-bg) 93%,#000);--app-active:color-mix(in srgb,var(--app-accent) 20%,var(--app-bg));--app-active-line:color-mix(in srgb,var(--app-accent) 45%,var(--app-bg))}
+.app-themed{--bg:var(--app-bg);--text:var(--app-fg);--accent:var(--app-accent);--line:var(--app-line,color-mix(in srgb,var(--app-fg) 14%,var(--app-bg)));--muted:color-mix(in srgb,var(--app-fg) 68%,var(--app-bg));--app-panel:color-mix(in srgb,var(--app-fg) 4%,var(--app-bg));--app-raised:color-mix(in srgb,var(--app-fg) 8%,var(--app-bg));--app-hover:color-mix(in srgb,var(--app-fg) 14%,var(--app-bg));--app-border:color-mix(in srgb,var(--app-fg) 24%,var(--app-bg));--app-soft:color-mix(in srgb,var(--app-fg) 84%,var(--app-bg));--app-faint:color-mix(in srgb,var(--app-fg) 56%,var(--app-bg));--app-canvas:color-mix(in srgb,var(--app-bg) 93%,#000);--app-active:color-mix(in srgb,var(--app-accent) 20%,var(--app-bg));--app-active-line:color-mix(in srgb,var(--app-accent) 45%,var(--app-bg))}
 .app-themed.app-light{color-scheme:light;--app-canvas:color-mix(in srgb,var(--app-bg) 96%,#000)}
 :where(.app-themed) .sidebar,:where(.app-themed) .topbar,:where(.app-themed) .canvas-bar,:where(.app-themed) footer,:where(.app-themed) .dock-resize{background:var(--app-panel);border-color:var(--line)}
+/* A theme may name exact interface colors, as Dracula Official does; others mix them from the palette. */
+:where(.app-themed) .topbar,:where(.app-themed) .canvas-bar,:where(.app-themed) footer{background:var(--app-bar,var(--app-panel))}
 :where(.app-themed) .viewport,:where(.app-themed) .dock,:where(.app-themed) .minimap-map{background-color:var(--app-canvas)}
 :where(.app-themed) .viewport{background-image:radial-gradient(color-mix(in srgb,var(--app-fg) 22%,transparent) .8px,transparent .8px)}
 :where(.app-themed) .brand-light,:where(.app-themed) .canvas-caption strong,:where(.app-themed) .theme-control,:where(.app-themed) .canvas-manager,:where(.app-themed) .help-grid,:where(.app-themed) .info-copy,:where(.app-themed) .field-label,:where(.app-themed) .tmux-status,:where(.app-themed) .pointer-setup-status,:where(.app-themed) #pointer-status{color:var(--app-soft)}
@@ -374,8 +376,8 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 :where(.app-themed) .board-icon,:where(.app-themed) .dialog-symbol{background:var(--app-active);border-color:var(--app-active-line);color:var(--accent)}
 :where(.app-themed) .button,:where(.app-themed) .split-layout .button{background:var(--app-raised);border-color:var(--app-border);color:var(--app-soft)}
 :where(.app-themed) .button:hover{background:var(--app-hover);border-color:color-mix(in srgb,var(--app-fg) 36%,var(--app-bg));color:var(--text)}
-:where(.app-themed) .button.primary{background:var(--accent);border-color:var(--accent);color:var(--app-bg)}
-:where(.app-themed) .button.primary:hover{background:color-mix(in srgb,var(--accent) 85%,var(--app-fg));border-color:transparent}
+:where(.app-themed) .button.primary{background:var(--app-button,var(--accent));border-color:var(--app-button,var(--accent));color:var(--app-button-fg,var(--app-bg))}
+:where(.app-themed) .button.primary:hover{background:color-mix(in srgb,var(--app-button,var(--accent)) 85%,var(--app-fg));border-color:transparent}
 :where(.app-themed) .split-layout .button[aria-pressed="true"],:where(.app-themed) .pointer-controls .pointer-configure{background:var(--app-active);border-color:var(--app-active-line);color:var(--text)}
 :where(.app-themed) .theme-control select,:where(.app-themed) .canvas-manager select,:where(.app-themed) .canvas-toolbar .snap-grid,:where(.app-themed) dialog input,:where(.app-themed) dialog select,:where(.app-themed) #pointer-text,:where(.app-themed) .pointer-command,:where(.app-themed) .tmux-command,:where(.app-themed) .frame-title-editor{background:var(--app-bg);border-color:var(--app-border);color:var(--text)}
 :where(.app-themed) .canvas-toolbar,:where(.app-themed) .create-toolbar,:where(.app-themed) .create-toolbar .toolbar-tab,:where(.app-themed) .style-toolbar,:where(.app-themed) .terminal-style,:where(.app-themed) .minimap,:where(.app-themed) .canvas-menu,:where(.app-themed) .settings-menu,:where(.app-themed) .canvas-preview-activate span,:where(.app-themed) .dock-tab-strip{background:var(--app-raised);border-color:var(--app-border)}
@@ -408,3 +410,13 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 /* Profile colors are pastel: on a light theme they are darkened toward its text so badges stay legible. */
 .app-light :is(.sidebar,.canvas-bar,dialog) .profile-mark,.terminal-card.themed.light .profile-mark{color:color-mix(in srgb,var(--profile-color) 50%,#1d232b);border-color:color-mix(in srgb,var(--profile-color) 60%,transparent)}
 :where(.app-themed) .minimap-card.colored{background:color-mix(in srgb,var(--item-color) 28%,var(--app-bg))}
+/* Light themes darken the item palette, so colored text labels, shape borders, frames, and lines stay
+   legible on a light canvas; the swatches show the same darker colors. Note tints stay pastel. */
+.app-light :is([data-color="red"],.color-red){--item-color:#b3372b}
+.app-light :is([data-color="orange"],.color-orange){--item-color:#9c4c0d}
+.app-light :is([data-color="yellow"],.color-yellow){--item-color:#7f6100}
+.app-light :is([data-color="green"],.color-green){--item-color:#386f26}
+.app-light :is([data-color="blue"],.color-blue){--item-color:#2c5faf}
+.app-light :is([data-color="purple"],.color-purple){--item-color:#7046a3}
+.app-light :is([data-color="gray"],.color-gray){--item-color:#58616e}
+.app-themed .item-shape.colored{background:color-mix(in srgb,var(--item-color) 12%,var(--app-bg))}

@@ -1453,11 +1453,20 @@ const terminalThemeId = card => card.theme || workspace.terminalTheme || 'curren
 const terminalTheme = card => window.TerminalCanvasThemes[terminalThemeId(card)];
 const isLightColor = hex => hex.slice(1, 7).match(/../g).reduce((sum, part, i) => sum + parseInt(part, 16) * [.299, .587, .114][i], 0) > 140;
 // A theme other than Current colors the whole card: its title bar, folder row, border, and buttons follow the palette.
+// A theme's optional `ui` names exact interface colors; the stylesheet mixes any it leaves out.
+const THEME_UI_KEYS = Object.freeze({
+    app: ['panel', 'bar', 'raised', 'hover', 'border', 'line', 'canvas', 'active', 'active-line', 'button', 'button-fg'],
+    card: ['header', 'strip', 'line', 'hover']
+});
 function themeVariables(element, theme, prefix) {
     element.style.setProperty(`--${prefix}-bg`, theme.background);
     element.style.setProperty(`--${prefix}-fg`, theme.foreground);
     element.style.setProperty(`--${prefix}-accent`, theme.accent || theme.cursor);
+    // An empty value removes the inline property, so a theme without it falls back to the mixed color.
+    for (const key of THEME_UI_KEYS[prefix]) element.style.setProperty(`--${prefix}-${key}`, theme.ui?.[prefix]?.[key] || '');
 }
+// xterm receives only its palette, not the app's accent or interface colors.
+const xtermTheme = ({ accent, ui, ...palette }) => palette;
 function renderTerminalAppearance(card) {
     const s = sessions.get(card.id); if (!s) return;
     applyItemStyle(card, s.element);
@@ -1467,7 +1476,7 @@ function renderTerminalAppearance(card) {
     themeVariables(s.element, theme, 'card');
     s.element.style.setProperty('--terminal-background', theme.background);
     // Updating options preserves the xterm instance, buffer, selection, and PTY.
-    if (s.terminal) s.terminal.options.theme = { ...theme };
+    if (s.terminal) s.terminal.options.theme = xtermTheme(theme);
 }
 // The workspace's default theme also colors the app around the canvas. Current keeps the original look.
 function renderAppTheme() {
@@ -1646,7 +1655,7 @@ function mount(card, canvas = activeCanvas) {
                     run(() => invoke('open-link', uri));
                 }
             },
-            theme: { ...terminalTheme(card) }
+            theme: xtermTheme(terminalTheme(card))
         });
         s.fit = new window.FitAddon.FitAddon(); s.terminal.loadAddon(s.fit); s.terminal.open(el.querySelector('.terminal-body'));
         s.terminal.onData(data => {
