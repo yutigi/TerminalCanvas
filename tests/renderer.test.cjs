@@ -3582,7 +3582,7 @@ test('hiding the top bar grows the canvas without moving the board, refits termi
     assert.equal(json(context, 'workspace.camera.z'), .65);
     for (const callback of frames.splice(0)) callback();
     assert.equal(json(context, 'resizes.at(-1).rows'), 30, 'running terminals refit to the taller canvas');
-    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')), { topBarHidden: true, terminalTitlesHidden: false });
+    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')), { topBarHidden: true, terminalTitlesHidden: false, createToolbarHidden: false, createToolbarPosition: null });
 
     // Both kinds of chrome hidden: the View menu restores either one.
     button.click(); elements.get('#view-sidebar-toggle').click();
@@ -3725,7 +3725,7 @@ test('terminal title bars hide from the footer or View menu, refit terminals, pe
     assert.equal(elements.get('#titlebars-menu-label').textContent, 'Show terminal title bars');
     for (const callback of frames.splice(0)) callback();
     assert.equal(json(context, 'resizes.at(-1).rows'), 28, 'running terminals take the rows the title bars gave up');
-    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')), { topBarHidden: false, terminalTitlesHidden: true });
+    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')), { topBarHidden: false, terminalTitlesHidden: true, createToolbarHidden: false, createToolbarPosition: null });
     // The View menu restores them too, and neither control touches the top bar or the board.
     elements.get('#view-menu-button').click(); elements.get('#titlebars-menu').click();
     assert.equal(document.body.classList.contains('terminal-titles-hidden'), false);
@@ -3789,6 +3789,118 @@ test('top bar preferences tolerate invalid or blocked storage', async () => {
     assert.equal(app.elements.get('#topbar').hidden, true);
     assert.doesNotThrow(() => app.elements.get('#titlebars-toggle').click());
     assert.equal(app.document.body.classList.contains('terminal-titles-hidden'), true);
+});
+// The Add to canvas toolbar (#86) measures 45 by 120 at the left edge of a 1100 by 720 canvas.
+function createToolbarApp(app, box = { left: 16, top: 300 }) {
+    app.elements.get('#create-toolbar').getBoundingClientRect = () => ({ ...box, width: 45, height: 120 });
+    return { toolbar: app.elements.get('#create-toolbar'), grip: app.elements.get('#create-toolbar-grip') };
+}
+test('dragging the toolbar grip moves only the toolbar, keeps it in view, and persists its place', async () => {
+    const storage = viewStorage(), board = createWorkspace(); board.cards.push(createCard()); board.camera = { x: 30, y: 50, z: .65 };
+    const app = await boot(board, { localStorage: storage });
+    const { context, calls } = app, { toolbar, grip } = createToolbarApp(app);
+    const before = json(context, '{ cards: workspace.cards, camera: workspace.camera, selection: [...selection] }');
+    assert.equal(toolbar.classList.contains('placed'), false, 'the toolbar starts at its default spot');
+    let stopped = false;
+    grip.dispatch('pointerdown', { clientX: 30, clientY: 250, stopPropagation() { stopped = true; } });
+    assert.equal(stopped, true, 'the canvas never sees a grip drag');
+    grip.dispatch('pointermove', { clientX: 32, clientY: 251 });
+    assert.equal(toolbar.classList.contains('placed'), false, 'a click-sized wobble does not move it');
+    // Left 516 and top 200: fractions of the 1039 by 557 pixels its edges may range over.
+    grip.dispatch('pointermove', { clientX: 530, clientY: 150 });
+    assert.equal(toolbar.classList.contains('placed'), true);
+    assert.deepEqual(json(context, 'viewPreferences.createToolbarPosition'), { x: .4889, y: .2962 });
+    grip.dispatch('pointerup', { clientX: 530, clientY: 150 });
+    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')).createToolbarPosition, { x: .4889, y: .2962 });
+    // Past any edge it stops at the edge, so a later window size still shows it.
+    for (const [clientX, clientY, place] of [[9000, 9000, { x: 1, y: 1 }], [-9000, -9000, { x: 0, y: 0 }]]) {
+        grip.dispatch('pointerdown', { clientX: 30, clientY: 250 });
+        grip.dispatch('pointermove', { clientX, clientY });
+        grip.dispatch('pointerup', { clientX, clientY });
+        assert.deepEqual(json(context, 'viewPreferences.createToolbarPosition'), place);
+    }
+    assert.deepEqual(json(context, '{ cards: workspace.cards, camera: workspace.camera, selection: [...selection] }'), before, 'the board stays put');
+    assert.equal(json(context, 'boardHistory.undo.length'), 0, 'moving the toolbar adds no undo history');
+    assert.deepEqual(calls.map(call => call.action), ['initialize'], 'moving the toolbar neither autosaves nor touches terminals');
+
+    // The arrow keys move it 16 pixels, 64 with Shift; Home and a double-click put it back.
+    let prevented = false;
+    grip.dispatch('keydown', { key: 'ArrowRight', preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.deepEqual(json(context, 'viewPreferences.createToolbarPosition'), { x: .0231, y: .4758 });
+    grip.dispatch('keydown', { key: 'ArrowDown', shiftKey: true });
+    assert.deepEqual(json(context, 'viewPreferences.createToolbarPosition'), { x: .0077, y: .5907 });
+    grip.dispatch('keydown', { key: 'ArrowDown', ctrlKey: true });
+    assert.deepEqual(json(context, 'viewPreferences.createToolbarPosition'), { x: .0077, y: .5907 }, 'shortcuts with modifiers pass through');
+    const restarted = await boot(createWorkspace(), { localStorage: storage });
+    assert.equal(restarted.elements.get('#create-toolbar').classList.contains('placed'), true, 'its place survives a restart');
+    grip.dispatch('keydown', { key: 'Home' });
+    assert.equal(json(context, 'viewPreferences.createToolbarPosition'), null);
+    assert.equal(toolbar.classList.contains('placed'), false);
+    grip.dispatch('keydown', { key: 'ArrowUp' });
+    grip.dispatch('dblclick');
+    assert.equal(toolbar.classList.contains('placed'), false);
+    assert.equal(JSON.parse(storage.getItem('terminal-canvas.view.v1')).createToolbarPosition, null);
+});
+test('the toolbar hides from its tab, shows again from the View menu, and its tools keep working', async () => {
+    const storage = viewStorage(), board = createWorkspace(); board.cards.push(createCard());
+    const app = await boot(board, { localStorage: storage });
+    const { context, elements, document, calls } = app, { toolbar, grip } = createToolbarApp(app);
+    const cards = json(context, 'workspace.cards');
+    const viewport = elements.get('#viewport');
+    navigationKey(context, 'r', { key: 'r', target: viewport });
+    assert.equal(json(context, 'activeTool'), 'rect');
+    toolbar.append(grip); grip.focus();
+    elements.get('#create-toolbar-hide').click();
+    assert.equal(toolbar.hidden, true);
+    assert.equal(json(context, 'activeTool'), 'select', 'no drawing tool stays on out of sight');
+    assert.equal(document.activeElement, elements.get('#view-menu-button'), 'focus goes where the toolbar comes back');
+    assert.match(elements.get('#toast').textContent, /View/);
+    assert.equal(elements.get('#create-toolbar-menu-label').textContent, 'Show Add to canvas toolbar');
+    assert.equal(elements.get('#create-toolbar-menu').getAttribute('aria-checked'), 'true');
+    assert.equal(JSON.parse(storage.getItem('terminal-canvas.view.v1')).createToolbarHidden, true);
+    navigationKey(context, 'n', { key: 'n', target: viewport });
+    assert.equal(json(context, 'activeTool'), 'note', 'tool shortcuts still work while it is hidden');
+    const restarted = await boot(createWorkspace(), { localStorage: storage });
+    assert.equal(restarted.elements.get('#create-toolbar').hidden, true, 'hiding survives a restart');
+
+    elements.get('#view-menu-button').click();
+    elements.get('#create-toolbar-menu').click();
+    assert.equal(toolbar.hidden, false);
+    assert.equal(elements.get('#view-menu').hidden, true, 'choosing the item closes the menu');
+    assert.equal(elements.get('#create-toolbar-menu-label').textContent, 'Hide Add to canvas toolbar');
+    assert.equal(elements.get('#create-toolbar-menu').getAttribute('aria-checked'), 'false');
+    navigationKey(context, 'a', { key: 'a', target: viewport });
+    assert.equal(json(context, 'activeTool'), 'arrow');
+    elements.get('#view-menu-button').click();
+    elements.get('#create-toolbar-menu').click();
+    assert.equal(toolbar.hidden, true, 'the View menu hides it too');
+    assert.deepEqual(json(context, 'workspace.cards'), cards, 'hiding never changes the board layout');
+    assert.equal(json(context, 'boardHistory.undo.length'), 0);
+    assert.deepEqual(calls.map(call => call.action), ['initialize'], 'hiding neither autosaves nor stops terminals');
+});
+test('toolbar preferences ignore invalid storage and survive blocked storage', async () => {
+    for (const value of ['{"createToolbarHidden":"true"}', '{"createToolbarPosition":{"x":2,"y":0}}', '{"createToolbarPosition":{"x":"0.5","y":0.5}}',
+        '{"createToolbarPosition":[0,0]}', '{"createToolbarPosition":{"x":0.5}}', '{"createToolbarPosition":{"x":-0.1,"y":0.5}}']) {
+        const app = await boot(createWorkspace(), { localStorage: viewStorage(value) });
+        assert.equal(app.elements.get('#create-toolbar').hidden, false, value);
+        assert.equal(app.elements.get('#create-toolbar').classList.contains('placed'), false, value);
+    }
+    const valid = await boot(createWorkspace(), { localStorage: viewStorage('{"createToolbarPosition":{"x":1,"y":0,"extra":true}}') });
+    assert.deepEqual(json(valid.context, 'viewPreferences.createToolbarPosition'), { x: 1, y: 0 });
+    const app = await boot(createWorkspace(), { localStorage: { getItem() { throw Error('blocked'); }, setItem() { throw Error('full'); } } });
+    const { grip } = createToolbarApp(app);
+    assert.doesNotThrow(() => app.elements.get('#create-toolbar-hide').click());
+    assert.equal(app.elements.get('#create-toolbar').hidden, true);
+    assert.doesNotThrow(() => grip.dispatch('keydown', { key: 'ArrowRight' }));
+});
+test('the toolbar tab follows the eight creation tools and the View menu restores the toolbar', () => {
+    const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
+    const toolbar = html.match(/<div id="create-toolbar"[\s\S]*?<div class="toolbar-tab">([\s\S]*?)<\/div><\/div>/);
+    assert.ok(toolbar, 'the tab is the last child of the toolbar, so the tools keep their order');
+    assert.equal([...toolbar[0].split('<div class="toolbar-tab">')[0].matchAll(/<button/g)].length, 8);
+    assert.match(toolbar[1], /id="create-toolbar-grip"[^>]*aria-label="Move toolbar"[\s\S]*?id="create-toolbar-hide"[^>]*aria-label="Hide toolbar"/);
+    assert.match(html, /id="view-menu"[\s\S]*?id="create-toolbar-menu"[^>]*role="menuitemcheckbox"[^>]*aria-controls="create-toolbar"/);
 });
 test('View menu markup sits in the footer, outside the chrome it hides', () => {
     const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');

@@ -44,7 +44,9 @@ const paths = {
     columns: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
     rows: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/>',
     pin: '<path d="M9 3h6l-1 6 4 3v2H6v-2l4-3-1-6Z"/><path d="M12 14v7"/>',
-    magnet: '<path d="M6 3v9a6 6 0 0 0 12 0V3h-4v9a2 2 0 0 1-4 0V3H6Z"/><path d="M6 8h4m4 0h4"/>'
+    magnet: '<path d="M6 3v9a6 6 0 0 0 12 0V3h-4v9a2 2 0 0 1-4 0V3H6Z"/><path d="M6 8h4m4 0h4"/>',
+    grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
+    shapes: '<rect x="3" y="3" width="8" height="8" rx="1"/><circle cx="17" cy="7" r="4"/><path d="m7 14 4 7H3l4-7Z"/><rect x="13" y="14" width="8" height="7" rx="1"/>'
 };
 function icon(name) { return `<svg viewBox="0 0 24 24" aria-hidden="true">${paths[name] || paths.terminal}</svg>`; }
 document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
@@ -85,13 +87,20 @@ function saveSidebarPreferences() {
 // menu restore it.
 const VIEW_PREFERENCE_KEY = 'terminal-canvas.view.v1';
 // Terminal title bars (each card's title and folder rows) can be hidden too, so terminals fill their cards.
-const viewPreferences = { topBarHidden: false, terminalTitlesHidden: false };
+// The Add to canvas toolbar can be hidden and moved; `createToolbarPosition` is null at its default spot.
+const viewPreferences = { topBarHidden: false, terminalTitlesHidden: false, createToolbarHidden: false, createToolbarPosition: null };
 try {
     const saved = JSON.parse(window.localStorage.getItem(VIEW_PREFERENCE_KEY));
     for (const key of Object.keys(viewPreferences)) {
-        if (typeof saved?.[key] === 'boolean') viewPreferences[key] = saved[key];
+        if (typeof viewPreferences[key] === 'boolean' && typeof saved?.[key] === 'boolean') viewPreferences[key] = saved[key];
     }
+    viewPreferences.createToolbarPosition = toolbarPosition(saved?.createToolbarPosition);
 } catch { /* Missing, malformed, or unavailable storage keeps every bar visible. */ }
+// A saved toolbar place is a fraction from 0 to 1 on each axis, or nothing.
+function toolbarPosition(value) {
+    const fraction = n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
+    return value && typeof value === 'object' && fraction(value.x) && fraction(value.y) ? { x: value.x, y: value.y } : null;
+}
 // Where keyboard focus goes when the control holding it is hidden: the sidebar's own toggle while
 // the top bar shows it, otherwise the footer's View button.
 const chromeFocusTarget = () => viewPreferences.topBarHidden ? $('#view-menu-button') : $('#sidebar-toggle');
@@ -191,6 +200,81 @@ function setTerminalTitlesHidden(hidden) {
 }
 renderTerminalTitles();
 $('#titlebars-toggle').onclick = () => setTerminalTitlesHidden(!viewPreferences.terminalTitlesHidden);
+// The Add to canvas toolbar (#86) can be dragged by the grip on its tab, or moved with the arrow keys
+// there, and hidden by the tab's other button; the View menu shows it again. Its place is kept as a
+// fraction of the room around it (0 at the left or top edge, 1 at the right or bottom), so no window or
+// pane size leaves it out of view. Moving or hiding it never changes the board, its history, or terminals.
+const createToolbar = $('#create-toolbar'), createToolbarGrip = $('#create-toolbar-grip');
+// The toolbar keeps this far from the canvas edges; the tab above it needs this much more at the top.
+const TOOLBAR_EDGE = 8, TOOLBAR_TAB = 27;
+function renderCreateToolbar() {
+    const hidden = viewPreferences.createToolbarHidden, place = viewPreferences.createToolbarPosition;
+    if (hidden && createToolbar.contains(document.activeElement)) $('#view-menu-button').focus();
+    createToolbar.hidden = hidden;
+    createToolbar.classList.toggle('placed', !!place);
+    createToolbar.style.setProperty('--toolbar-x', String(place?.x ?? 0));
+    createToolbar.style.setProperty('--toolbar-y', String(place?.y ?? 0));
+    $('#create-toolbar-menu-label').textContent = hidden ? 'Show Add to canvas toolbar' : 'Hide Add to canvas toolbar';
+    $('#create-toolbar-menu').setAttribute('aria-checked', String(hidden));
+}
+function setCreateToolbarHidden(hidden) {
+    viewPreferences.createToolbarHidden = hidden;
+    saveViewPreferences();
+    // A drawing tool left on with its button out of sight would turn the next canvas click into an item.
+    if (hidden && CREATION_TOOLS.includes(activeTool)) setTool('select');
+    renderCreateToolbar();
+}
+// Where the toolbar is now, in view pixels, and the range its left and top edges may take.
+function createToolbarRoom() {
+    const box = createToolbar.getBoundingClientRect(), area = viewport.getBoundingClientRect();
+    return {
+        left: box.left - area.left, top: box.top - area.top,
+        x: { min: TOOLBAR_EDGE, max: viewport.clientWidth - box.width - TOOLBAR_EDGE },
+        y: { min: TOOLBAR_EDGE + TOOLBAR_TAB, max: viewport.clientHeight - box.height - TOOLBAR_EDGE }
+    };
+}
+const toolbarFraction = (value, { min, max }) => max > min ? Math.round(Math.max(0, Math.min(1, (value - min) / (max - min))) * 10000) / 10000 : 0;
+function placeCreateToolbar(room, left, top) {
+    viewPreferences.createToolbarPosition = { x: toolbarFraction(left, room.x), y: toolbarFraction(top, room.y) };
+    renderCreateToolbar();
+}
+function resetCreateToolbar() {
+    viewPreferences.createToolbarPosition = null;
+    saveViewPreferences(); renderCreateToolbar();
+}
+renderCreateToolbar();
+createToolbarGrip.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    // The toolbar alone moves: never the canvas under it, a selection, or a terminal.
+    event.stopPropagation();
+    const room = createToolbarRoom();
+    let started = false;
+    createToolbar.classList.add('moving');
+    beginDrag(createToolbarGrip, event, (dx, dy) => {
+        if (!started && Math.abs(dx) + Math.abs(dy) <= 3) return;
+        started = true;
+        placeCreateToolbar(room, room.left + dx, room.top + dy);
+    }, () => {
+        createToolbar.classList.remove('moving');
+        if (started) saveViewPreferences();
+    });
+});
+createToolbarGrip.addEventListener('dblclick', resetCreateToolbar);
+const TOOLBAR_KEYS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+createToolbarGrip.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const direction = TOOLBAR_KEYS[event.key];
+    if (!direction && event.key !== 'Home') return;
+    event.preventDefault(); event.stopPropagation();
+    if (!direction) { resetCreateToolbar(); return; }
+    const room = createToolbarRoom(), step = event.shiftKey ? 64 : 16;
+    placeCreateToolbar(room, room.left + direction[0] * step, room.top + direction[1] * step);
+    saveViewPreferences();
+});
+$('#create-toolbar-hide').onclick = () => {
+    setCreateToolbarHidden(true);
+    toast('Toolbar hidden. Show it again from View in the footer.');
+};
 // The footer's View menu stays reachable whatever chrome is hidden: it toggles the top bar and the
 // sidebar and lists the canvases, so canvas navigation never depends on the hidden tab strip.
 function renderViewMenuCanvases() {
@@ -233,6 +317,7 @@ $('#view-menu-button').onclick = () => setViewMenu($('#view-menu').hidden);
 $('#topbar-toggle').onclick = () => { setTopBarHidden(!viewPreferences.topBarHidden); closeViewMenu(); };
 $('#view-sidebar-toggle').onclick = () => { setSidebarCollapsed(!$('#sidebar').hidden); closeViewMenu(); };
 $('#titlebars-menu').onclick = () => { setTerminalTitlesHidden(!viewPreferences.terminalTitlesHidden); closeViewMenu(); };
+$('#create-toolbar-menu').onclick = () => { setCreateToolbarHidden(!viewPreferences.createToolbarHidden); closeViewMenu(); };
 $('#view-menu').addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     event.preventDefault(); event.stopPropagation();
@@ -2943,7 +3028,7 @@ viewport.addEventListener('drop', event => {
 });
 document.querySelectorAll('[data-close]').forEach(button => button.onclick = () => button.closest('dialog').close());
 function info(title, body) { $('#info-title').textContent = title; $('#info-content').innerHTML = body; $('#info-dialog').showModal(); }
-$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Save the view to a location slot / jump to it, also while typing (again to go back; View lists them)</span><kbd>Ctrl Shift 1–9 / Ctrl 1–9</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Save / open workspace</span><kbd>Ctrl S / Ctrl O</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Hide / show top bar (header and canvas tabs)</span><kbd>Ctrl/Cmd Shift H</kbd><span>Hide / show terminal title bars (hover a card&rsquo;s top edge to reach a hidden one)</span><kbd>Ctrl/Cmd Shift T</kbd><span>Restore hidden bars / switch canvases</span><kbd>View in the footer</kbd><span>Reveal sidebar search</span><kbd>/</kbd><span>Find terminal (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Frames grow to keep what you move or resize inside them / leave a frame</span><kbd>Drag / hold Alt or drag fully out</kbd><span>Fit a frame snugly around its contents</span><kbd>Fit button above a selected frame</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll or two-finger scroll over empty canvas to zoom at the pointer. Plain scrolling over terminals, board items, and controls keeps its usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">Sidebar search and Ctrl Alt Shift + arrow keys apply to the current canvas. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
+$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Save the view to a location slot / jump to it, also while typing (again to go back; View lists them)</span><kbd>Ctrl Shift 1–9 / Ctrl 1–9</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Save / open workspace</span><kbd>Ctrl S / Ctrl O</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Hide / show top bar (header and canvas tabs)</span><kbd>Ctrl/Cmd Shift H</kbd><span>Hide / show terminal title bars (hover a card&rsquo;s top edge to reach a hidden one)</span><kbd>Ctrl/Cmd Shift T</kbd><span>Move / hide the Add to canvas toolbar (View shows it again)</span><kbd>Drag the grip on its tab / its &times; button</kbd><span>Restore hidden bars / switch canvases</span><kbd>View in the footer</kbd><span>Reveal sidebar search</span><kbd>/</kbd><span>Find terminal (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Frames grow to keep what you move or resize inside them / leave a frame</span><kbd>Drag / hold Alt or drag fully out</kbd><span>Fit a frame snugly around its contents</span><kbd>Fit button above a selected frame</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll or two-finger scroll over empty canvas to zoom at the pointer. Plain scrolling over terminals, board items, and controls keeps its usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">Sidebar search and Ctrl Alt Shift + arrow keys apply to the current canvas. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
 $('#plugins').onclick = () => info('One canvas. More possibilities.', '<p class="info-copy">Terminal Canvas starts with a terminal card type and a desktop host API. This is the foundation for bringing other tools into the workspace.</p><p class="info-note"><strong>WebCanvas · Planned</strong><br>Browser cards alongside AI terminals, using isolated browser views. Plugin loading and browser integration are not implemented in this version.</p>');
 document.addEventListener('keydown', event => {
     if (!ready || event.isComposing || document.querySelector('dialog[open]')) return;
