@@ -3034,11 +3034,63 @@ test('a terminal keeps the Claude account chosen for it and starts with it', asy
     await vm.runInContext('openAccountDialog(workspace.cards[0])', context);
     assert.equal(elements.get('#account-select').value, 'Work');
     elements.get('#account-select').value = '';
-    elements.get('#account-form').onsubmit({ preventDefault() {} });
+    elements.get('#account-form').onsubmit({ preventDefault() {} }); await flush();
     assert.equal(json(context, '"claudeAccount" in workspace.cards[0]'), false);
     assert.equal(control().textContent, 'Claude · Default');
+    assert.equal(elements.get('#confirm-dialog').open, true);
+    assert.match(elements.get('#confirm-description').textContent, /restart to use the default Claude sign-in/);
+    assert.deepEqual([elements.get('#confirm-ok').textContent, elements.get('#confirm-cancel').textContent], ['Restart now', 'Later']);
+    elements.get('#confirm-cancel').onclick(); await flush();
+    assert.equal(calls.some(c => c.action === 'stop'), false, 'Later leaves the terminal running');
     assert.equal(elements.get('#toast').hidden, false);
     assert.match(elements.get('#toast').textContent, /default Claude sign-in the next time it starts/);
+});
+
+test('changing the account of a running terminal can restart it with that account', async () => {
+    const board = createWorkspace(); board.cards.push(createCard({ profile: 'claude' }));
+    const respond = action => action === 'claude-accounts' ? { accounts: ['Work'] } : null;
+    const { context, calls, elements } = await boot(board, { respond, terminals: true });
+    const choose = async value => {
+        await vm.runInContext('openAccountDialog(workspace.cards[0])', context);
+        elements.get('#account-select').value = value;
+        elements.get('#account-form').onsubmit({ preventDefault() {} }); await flush();
+    };
+    await choose('Work');
+    assert.notEqual(elements.get('#confirm-dialog').open, true, 'a stopped terminal has nothing to restart');
+    await vm.runInContext('start(workspace.cards[0])', context);
+    await choose('Work');
+    assert.notEqual(elements.get('#confirm-dialog').open, true, 'the same account needs no restart');
+    await choose('');
+    const before = calls.length;
+    elements.get('#confirm-ok').onclick(); await flush();
+    const restart = calls.slice(before).filter(c => ['stop', 'start'].includes(c.action));
+    assert.deepEqual(restart.map(c => c.action), ['stop', 'start']);
+    assert.equal('claudeAccount' in restart[1].payload.card, false);
+    assert.equal(vm.runInContext('[...sessions.values()][0].status', context), 'running');
+    // Other confirmations keep their own button.
+    vm.runInContext("void confirmAction('Title', 'Text')", context);
+    assert.equal(elements.get('#confirm-cancel').textContent, 'Cancel');
+    elements.get('#confirm-cancel').onclick();
+});
+
+test('a browser restarts a terminal only once the desktop has its new account', async () => {
+    for (const conflict of [false, true]) {
+        const board = createWorkspace(), card = createCard({ profile: 'claude' }), saved = []; board.cards.push(card);
+        const respond = (action, { command } = {}) => action !== 'remote-terminal' ? null
+            : command.action === 'layout' ? saved.push(command.workspace.cards[0].claudeAccount) && { workspace: JSON.parse(JSON.stringify(conflict ? board : command.workspace)), ...(conflict ? { warning: 'The desktop changed first.' } : {}) }
+            : command.action === 'workspace-action' ? { accounts: ['Work'] } : { ok: true };
+        const { context, calls, elements, onEvent } = await boot(board, { remote: true, respond, terminals: true });
+        vm.runInContext('layoutDigest = async () => "digest"', context);
+        onEvent({ type: 'remote-terminals', terminals: [{ id: card.id, running: true, generation: 1, cols: 80, rows: 24 }] });
+        await vm.runInContext('openAccountDialog(workspace.cards[0])', context);
+        elements.get('#account-select').value = 'Work';
+        elements.get('#account-form').onsubmit({ preventDefault() {} }); await flush();
+        assert.equal(elements.get('#confirm-dialog').open, true);
+        elements.get('#confirm-ok').onclick(); await flush(); await flush();
+        const sent = calls.filter(c => c.action === 'remote-terminal').map(c => c.payload.command);
+        assert.deepEqual(sent.map(command => command.action), ['workspace-action', 'layout', ...(conflict ? [] : ['stop', 'start'])]);
+        assert.deepEqual(saved, ['Work']);
+    }
 });
 
 test('an account shows who it is signed in as and signs in with the browser in its own terminal', async () => {

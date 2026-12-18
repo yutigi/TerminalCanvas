@@ -94,6 +94,14 @@ pub fn signed_in(root: &Path, name: &str) -> Option<String> {
     (!email.is_empty() && utf16_len(email) <= 320 && !crate::js::has_c0_control(email)).then(|| email.to_owned())
 }
 
+/// Whether Claude Code keeps the conversation `session_id` in the configuration folder `config`.
+/// Conversations are files under one folder per project, and only their own account can resume them.
+pub fn has_conversation(config: &Path, session_id: &str) -> bool {
+    let file = format!("{session_id}.jsonl");
+    fs::read_dir(config.join("projects"))
+        .is_ok_and(|projects| projects.flatten().any(|project| project.path().join(&file).is_file()))
+}
+
 /// Creates an account's folder unless an account with that name, in any case, already exists.
 /// Returns the account's name as stored.
 pub fn create(root: &Path, name: &str) -> Result<String> {
@@ -404,6 +412,20 @@ mod tests {
             validate_name(Some(&json!(5))).unwrap_err().to_string(),
             "Account names use 1 to 40 letters, digits, spaces, hyphens, or underscores."
         );
+    }
+
+    #[test]
+    fn a_conversation_is_found_in_any_project_of_its_own_folder() {
+        let root = std::env::temp_dir().join(format!("tc-accounts-{}", uuid::Uuid::new_v4()));
+        let (work, personal) = (folder(&root, "Work"), folder(&root, "Personal"));
+        fs::create_dir_all(work.join("projects/C--one")).unwrap();
+        fs::create_dir_all(work.join("projects/C--two")).unwrap();
+        fs::create_dir_all(&personal).unwrap();
+        fs::write(work.join("projects/C--two/saved.jsonl"), "").unwrap();
+        assert!(has_conversation(&work, "saved"));
+        assert!(!has_conversation(&work, "other"));
+        assert!(!has_conversation(&personal, "saved"));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

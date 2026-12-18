@@ -1746,11 +1746,12 @@ function setTerminalFontSize(card, size) {
     if (s?.terminal) { s.terminal.options.fontSize = next; fitTerminal(s); }
     changed();
 }
-function confirmAction(title, description, label = 'Continue') {
+function confirmAction(title, description, label = 'Continue', cancel = 'Cancel') {
     if (confirmation) return Promise.resolve(false);
     $('#confirm-title').textContent = title;
     $('#confirm-description').textContent = description;
     $('#confirm-ok').textContent = label;
+    $('#confirm-cancel').textContent = cancel;
     $('#confirm-dialog').showModal();
     return new Promise(resolve => { confirmation = resolve; });
 }
@@ -2592,17 +2593,38 @@ $('#account-add').onclick = addAccount;
 $('#account-name').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); addAccount(); } });
 $('#account-select').onchange = fillEndpoint;
 $('#endpoint-url').oninput = renderAccountStatus;
-// Saves the dialog's choice on its card. Returns the card, or null when it was closed meanwhile.
-function applyAccountChoice() {
+// Saves the dialog's choice on its card, and offers to restart a running terminal, whose shell keeps
+// the account it started with. Returns the card, or null when it was closed meanwhile.
+function applyAccountChoice({ offerRestart = true } = {}) {
     const card = accountCard, value = $('#account-select').value;
     accountCard = null; $('#account-dialog').close();
     if (!card || findCard(card.id) !== card) return null;
     if ((card.claudeAccount || '') === value) return card;
     if (value) card.claudeAccount = value; else delete card.claudeAccount;
     renderAccount(card); changed();
-    const s = sessions.get(card.id);
-    if (['running', 'starting'].includes(s?.status)) toast(`“${card.title}” will use ${value ? `the Claude account “${value}”` : 'the default Claude sign-in'} the next time it starts.`);
+    const status = sessions.get(card.id)?.status;
+    if (status === 'running' && offerRestart) run(() => offerAccountRestart(card));
+    else if (['running', 'starting'].includes(status)) accountAppliesLater(card);
     return card;
+}
+const accountLabel = name => name ? `the Claude account “${name}”` : 'the default Claude sign-in';
+function accountAppliesLater(card) {
+    toast(`“${card.title}” will use ${accountLabel(card.claudeAccount)} the next time it starts.`);
+}
+async function offerAccountRestart(card) {
+    const { id, claudeAccount } = card;
+    if (!await confirmAction('Restart this terminal?', `“${card.title}” needs a restart to use ${accountLabel(claudeAccount)}. Its running shell and child processes will be stopped. Terminal output is not saved.`, 'Restart now', 'Later')) {
+        accountAppliesLater(card); return;
+    }
+    // A browser's choice must reach the desktop first. Saving refreshes its cards, and a layout
+    // conflict can undo the choice, so the terminal is stopped only if it still has this account.
+    if (bridge.remote) await saveRemoteLayout();
+    const current = anyCard(id), s = sessions.get(id);
+    if (!current || !s || s.closing || canvasMutation || current.claudeAccount !== claudeAccount) return;
+    if (s.status === 'running') await stopTerminal(current);
+    // A browser learns that the terminal stopped only later, so it asks the desktop directly.
+    if (bridge.remote) await controlTerminal({ action: 'start', id, fresh: false });
+    else if (anyCard(id) === current) await start(current);
 }
 $('#account-form').onsubmit = event => {
     event.preventDefault();
@@ -2626,7 +2648,7 @@ $('#account-form').onsubmit = event => {
 $('#account-signin').onclick = () => {
     const name = $('#account-select').value;
     if (!name || accountBusy) return;
-    const card = applyAccountChoice();
+    const card = applyAccountChoice({ offerRestart: false });
     run(() => openAccountSignIn(card, name));
 };
 function openAccountSignIn(beside, name) {

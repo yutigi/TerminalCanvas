@@ -450,7 +450,12 @@ account at a local model server, another provider, or a router instead of Claude
 3. Enter an API key if the endpoint needs one, and the model name it uses. **Fast model** handles
    background work and defaults to the same model.
 4. For a local model, set **Context limit** to the context size the server loads it with.
-5. Save, then start the terminal, or restart it if it is already running.
+5. Save, then start the terminal. If it is already running, choose **Restart now** when asked.
+
+A terminal keeps the account it started with until it restarts. Conversations also stay with their
+account: after a change, a terminal with a saved Claude conversation opens a fresh shell in the same
+folder instead of resuming it. Change the account back to resume that conversation, as long as you
+have not started a new one in the terminal.
 
 The endpoint must accept the Anthropic Messages API; put a router in front of a server that only
 offers the OpenAI API. It applies to Claude Code only, not Codex or Gemini CLI, and to every terminal

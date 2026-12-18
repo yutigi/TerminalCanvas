@@ -257,7 +257,7 @@
             <label class="field-label" for="account-select">Account</label><select id="account-select"></select>
             <div class="account-signin"><p id="account-status" class="field-hint" role="status"></p><button class="button" type="button" id="account-signin"></button></div>
             <label class="field-label" for="account-name">Add an account <span>optional</span></label><div class="folder-field"><input id="account-name" maxlength="40" placeholder="e.g. Work" spellcheck="false" autocomplete="off"><button class="button" type="button" id="account-add"><span data-icon="plus"></span>Add</button></div>
-            <p class="field-hint">Each account keeps its own browser sign-in, settings, and session history, so you sign in once per account. A change takes effect the next time the terminal starts.</p>
+            <p class="field-hint">Each account keeps its own browser sign-in, settings, and session history, so you sign in once per account. A running terminal has to restart to change accounts.</p>
             <details id="account-endpoint" class="account-endpoint" hidden><summary>Custom endpoint</summary>
                 <p class="field-hint">Send this account's requests to a local model server, another provider, or a router instead of Claude. It must accept the Anthropic Messages API. Clear every field to go back to the Claude sign-in.</p>
                 <label class="field-label" for="endpoint-url">Address</label><input id="endpoint-url" type="text" inputmode="url" maxlength="2048" list="endpoint-urls" placeholder="http://localhost:11434" spellcheck="false" autocomplete="off">
