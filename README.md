@@ -8,7 +8,7 @@ WebCanvas integration remains planned.
 
 ## Run locally
 
-Use Rust 1.95 (pinned by `rust-toolchain.toml`) and Node.js 22.12+ for development tools.
+Use Rust 1.95 (pinned by `rust-toolchain.toml`) and Node.js 22.12+ for development tools. The golden fixture check needs Node.js older than 22.24, which decodes malformed base64 differently.
 Nothing in the shipped application requires Node, Electron, or node-pty.
 
 Platform requirements:
