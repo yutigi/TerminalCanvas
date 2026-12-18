@@ -3064,6 +3064,64 @@ test('an account shows who it is signed in as and signs in with the browser in i
     assert.match(elements.get('#toast').textContent, /browser/);
 });
 
+test('an account saves a custom endpoint and keeps its key on the host', async () => {
+    const board = createWorkspace(); board.cards.push(createCard({ profile: 'claude' }));
+    let endpoints = {}, fail = false;
+    const respond = (action, payload) => {
+        if (action !== 'claude-accounts') return null;
+        if (fail) return { error: 'Enter the endpoint as an address.' };
+        if (payload.endpoint) {
+            const { account, url, model, fastModel, contextTokens, key } = payload.endpoint;
+            endpoints = url ? { [account]: { url, model, fastModel, contextTokens, hasKey: !!key } } : {};
+        }
+        return { accounts: ['Local'], signedIn: {}, endpoints };
+    };
+    const { context, calls, elements } = await boot(board, { respond, terminals: true });
+    const open = () => vm.runInContext('openAccountDialog(workspace.cards[0])', context);
+    const submit = async () => { elements.get('#account-form').onsubmit({ preventDefault() {} }); await flush(); };
+    const saves = () => structuredClone(calls.filter(c => c.payload?.endpoint).map(c => c.payload.endpoint));
+    await open();
+    assert.equal(elements.get('#account-endpoint').hidden, true, 'the default account has no endpoint');
+    elements.get('#account-select').value = 'Local'; elements.get('#account-select').onchange();
+    assert.equal(elements.get('#account-endpoint').hidden, false);
+    elements.get('#endpoint-url').value = ' http://localhost:4000 '; elements.get('#endpoint-url').oninput();
+    assert.match(elements.get('#account-status').textContent, /custom endpoint http:\/\/localhost:4000/);
+    assert.equal(elements.get('#account-signin').disabled, true);
+    elements.get('#endpoint-key').value = 'secret'; elements.get('#endpoint-model').value = 'qwen';
+    elements.get('#endpoint-context').value = ' 65536 ';
+    // A refused endpoint keeps the dialog and what was typed.
+    fail = true; await submit();
+    assert.equal(elements.get('#account-dialog').open, true);
+    assert.equal(elements.get('#account-error').hidden, false);
+    assert.equal(elements.get('#endpoint-key').value, 'secret');
+    assert.equal(json(context, '"claudeAccount" in workspace.cards[0]'), false);
+    fail = false; await submit();
+    assert.deepEqual(saves().at(-1), { account: 'Local', url: 'http://localhost:4000', model: 'qwen', fastModel: '', contextTokens: '65536', key: 'secret' });
+    assert.equal(elements.get('#account-dialog').open, false);
+    assert.equal(json(context, 'workspace.cards[0].claudeAccount'), 'Local');
+    assert.doesNotMatch(json(context, 'JSON.stringify(workspace)'), /secret|localhost/);
+    // Reopening shows the endpoint without its key; saving it unchanged sends nothing.
+    const count = saves().length;
+    await open();
+    assert.equal(elements.get('#endpoint-url').value, 'http://localhost:4000');
+    assert.equal(elements.get('#endpoint-context').value, '65536');
+    assert.equal(elements.get('#endpoint-key').value, '');
+    assert.match(elements.get('#endpoint-key').placeholder, /Saved/);
+    elements.get('#endpoint-url').value = 'http://other'; elements.get('#endpoint-url').oninput();
+    assert.doesNotMatch(elements.get('#endpoint-key').placeholder, /Saved/);
+    elements.get('#endpoint-url').value = 'http://localhost:4000'; await submit();
+    assert.equal(saves().length, count);
+    // Changing only the context limit saves it.
+    await open(); elements.get('#endpoint-context').value = '32768'; await submit();
+    assert.equal(saves().length, count + 1);
+    assert.equal(saves().at(-1).contextTokens, '32768');
+    // Clearing the fields removes the endpoint.
+    await open();
+    for (const field of ['url', 'model', 'context']) elements.get(`#endpoint-${field}`).value = '';
+    await submit();
+    assert.deepEqual(saves().at(-1), { account: 'Local', url: '', model: '', fastModel: '', contextTokens: '' });
+});
+
 test('duplicated, reviewed, and requested terminals carry a Claude account; new ones use the default', async () => {
     const board = createWorkspace(); board.cards.push(createCard({ claudeAccount: 'Work' }));
     let warning = null;

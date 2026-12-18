@@ -258,8 +258,20 @@
             <div class="account-signin"><p id="account-status" class="field-hint" role="status"></p><button class="button" type="button" id="account-signin"></button></div>
             <label class="field-label" for="account-name">Add an account <span>optional</span></label><div class="folder-field"><input id="account-name" maxlength="40" placeholder="e.g. Work" spellcheck="false" autocomplete="off"><button class="button" type="button" id="account-add"><span data-icon="plus"></span>Add</button></div>
             <p class="field-hint">Each account keeps its own browser sign-in, settings, and session history, so you sign in once per account. A change takes effect the next time the terminal starts.</p>
+            <details id="account-endpoint" class="account-endpoint" hidden><summary>Custom endpoint</summary>
+                <p class="field-hint">Send this account's requests to a local model server, another provider, or a router instead of Claude. It must accept the Anthropic Messages API. Clear every field to go back to the Claude sign-in.</p>
+                <label class="field-label" for="endpoint-url">Address</label><input id="endpoint-url" type="text" inputmode="url" maxlength="2048" list="endpoint-urls" placeholder="http://localhost:11434" spellcheck="false" autocomplete="off">
+                <datalist id="endpoint-urls"><option value="http://localhost:11434">Ollama</option><option value="http://localhost:1234">LM Studio</option><option value="http://localhost:4000">LiteLLM</option><option value="https://openrouter.ai/api">OpenRouter</option></datalist>
+                <label class="field-label" for="endpoint-key">API key <span>optional</span></label><input id="endpoint-key" type="password" maxlength="4096" spellcheck="false" autocomplete="off">
+                <label class="field-label" for="endpoint-model">Model <span>optional</span></label><input id="endpoint-model" maxlength="200" placeholder="The model name the endpoint uses" spellcheck="false" autocomplete="off">
+                <label class="field-label" for="endpoint-fast-model">Fast model <span>optional</span></label><input id="endpoint-fast-model" maxlength="200" placeholder="For background work; the same model when empty" spellcheck="false" autocomplete="off">
+                <label class="field-label" for="endpoint-context">Context limit in tokens <span>optional</span></label><input id="endpoint-context" type="text" inputmode="numeric" maxlength="12" list="endpoint-contexts" placeholder="e.g. 65536; assumed to be 1M when empty" spellcheck="false" autocomplete="off">
+                <datalist id="endpoint-contexts"><option value="32768"></option><option value="65536"></option><option value="131072"></option><option value="200000"></option><option value="262144"></option></datalist>
+                <p class="field-hint">Use the context size your server loads the model with, at least 32000. Claude Code compacts the conversation before it is full. Claude model names keep their own limit.</p>
+                <p class="field-hint">Every terminal using this account shares the endpoint. The key is stored unencrypted in the account's <code>settings.json</code> on this computer.</p>
+            </details>
             <p id="account-error" class="form-error" role="alert" hidden></p>
-            <div class="dialog-footer"><button type="button" class="button" data-close>Cancel</button><button type="submit" class="button primary">Save</button></div>
+            <div class="dialog-footer"><button type="button" class="button" data-close>Cancel</button><button type="submit" id="account-save" class="button primary">Save</button></div>
         </form>
     </dialog>
     <dialog id="terminal-switcher" aria-labelledby="switcher-title" aria-describedby="switcher-help">

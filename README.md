@@ -437,6 +437,40 @@ except that a terminal started without integration (see above) has only `TC_CARD
 an instruction snippet for `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, sandbox notes, and the security
 model. A new terminal does not inherit the requesting agent's sandbox.
 
+### Claude accounts and custom endpoints
+
+The account button in a terminal's header or folder row chooses the Claude Code account it uses.
+Each account has its own sign-in, settings, and session history. **Custom endpoint** points an
+account at a local model server, another provider, or a router instead of Claude:
+
+1. Add an account, for example `Local`, and open **Custom endpoint**.
+2. Enter the address, such as `http://localhost:11434` (Ollama), `http://localhost:1234` (LM Studio),
+   `http://localhost:4000` (LiteLLM), or `https://openrouter.ai/api` (OpenRouter). Leave out `/v1`,
+   which Claude Code adds itself.
+3. Enter an API key if the endpoint needs one, and the model name it uses. **Fast model** handles
+   background work and defaults to the same model.
+4. For a local model, set **Context limit** to the context size the server loads it with.
+5. Save, then start the terminal, or restart it if it is already running.
+
+The endpoint must accept the Anthropic Messages API; put a router in front of a server that only
+offers the OpenAI API. It applies to Claude Code only, not Codex or Gemini CLI, and to every terminal
+using the account. Clear all fields to return to the Claude sign-in.
+
+Claude Code assumes a context window of 1M tokens for a model name it does not know. **Context limit**
+sets the real size for the account (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), so conversations are compacted
+before the model runs out of room. With different main and fast models, use the smaller size. The
+minimum is 32,000 tokens, because Claude Code's own prompt takes about 18,000; MCP servers and long
+instruction files need more. Below 128,000, a quarter of the window is also reserved for output
+(`CLAUDE_CODE_MAX_OUTPUT_TOKENS`), unless you set that value yourself. The limit needs a model name,
+and Claude Code ignores it for Claude model names, whose size it knows. It does not change the
+server: Ollama, for example, has its own context length setting, which should be at least as large.
+
+Settings are saved as `env` values in that account's `settings.json` in the app's data folder
+(`claude-accounts/<name>/`), never in the workspace, and the rest of the file is kept. The key is
+stored there unencrypted. The app never shows a saved key again and drops it when the address
+changes. Without a key, Claude Code sends a placeholder, so your Claude sign-in or an inherited
+`ANTHROPIC_API_KEY` does not go to the endpoint.
+
 ### Terminal titles
 
 New terminals use automatic names when you leave the suggested launch name untouched. The initial

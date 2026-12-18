@@ -2504,20 +2504,41 @@ function openLaunch(profileId = 'shell', { fontSize, claudeAccount, color, theme
 /* ---------- Claude accounts ---------- */
 // Each account is a separate Claude Code configuration folder the host sets as CLAUDE_CONFIG_DIR
 // when the card's shell starts. A card without `claudeAccount` uses the shell's usual sign-in.
-// `claudeSignedIn` maps an account to the email it signed in with, for display only.
-let claudeAccounts = [], claudeSignedIn = {}, accountCard = null, accountBusy = false;
-async function loadClaudeAccounts(create) {
-    const result = await invoke('claude-accounts', create === undefined ? {} : { create });
+// `claudeSignedIn` maps an account to the email it signed in with, for display only, and
+// `claudeEndpoints` to its custom endpoint. The host keeps the endpoint's key and reports `hasKey`.
+let claudeAccounts = [], claudeSignedIn = {}, claudeEndpoints = {}, accountCard = null, accountBusy = false;
+async function loadClaudeAccounts(payload = {}) {
+    const result = await invoke('claude-accounts', payload);
     claudeAccounts = Array.isArray(result?.accounts) ? result.accounts.filter(name => typeof name === 'string') : [];
     claudeSignedIn = result?.signedIn && typeof result.signedIn === 'object' ? result.signedIn : {};
+    claudeEndpoints = result?.endpoints && typeof result.endpoints === 'object' ? result.endpoints : {};
     return result || {};
+}
+const NO_ENDPOINT = { url: '', model: '', fastModel: '', contextTokens: '', hasKey: false };
+const savedEndpoint = () => ({ ...NO_ENDPOINT, ...claudeEndpoints[$('#account-select').value] });
+const endpointFields = () => ({ url: $('#endpoint-url').value.trim(), key: $('#endpoint-key').value.trim(), model: $('#endpoint-model').value.trim(), fastModel: $('#endpoint-fast-model').value.trim(), contextTokens: $('#endpoint-context').value.trim() });
+function endpointEdited() {
+    const fields = endpointFields(), saved = savedEndpoint();
+    return !!$('#account-select').value && (!!fields.key || ['url', 'model', 'fastModel', 'contextTokens'].some(name => fields[name] !== saved[name]));
+}
+function fillEndpoint() {
+    const saved = savedEndpoint();
+    $('#account-endpoint').hidden = !$('#account-select').value; $('#account-endpoint').open = !!saved.url;
+    $('#endpoint-url').value = saved.url; $('#endpoint-key').value = '';
+    $('#endpoint-model').value = saved.model; $('#endpoint-fast-model').value = saved.fastModel;
+    $('#endpoint-context').value = saved.contextTokens;
+    $('#account-error').hidden = true; renderAccountStatus();
 }
 function renderAccountStatus() {
     const name = $('#account-select').value, email = name && typeof claudeSignedIn[name] === 'string' ? claudeSignedIn[name] : '';
+    const saved = savedEndpoint(), url = name ? endpointFields().url : '';
     $('#account-status').textContent = !name ? 'Uses the sign-in your shell already has.'
+        : url ? `Uses the custom endpoint ${url}, so no Claude sign-in is needed.`
         : email ? `Signed in as ${email}.` : 'Not signed in yet. Sign in once with your browser; the sign-in is kept for this account.';
     $('#account-signin').innerHTML = icon('user') + (email ? 'Sign in again' : 'Sign in with browser');
-    $('#account-signin').disabled = !name || accountBusy;
+    $('#account-signin').disabled = !name || !!url || accountBusy;
+    // The host drops a saved key when the address changes, so it never reaches another server.
+    $('#endpoint-key').placeholder = saved.hasKey && url === saved.url ? 'Saved. Leave empty to keep it' : 'Not needed by most local servers';
 }
 function accountOption(label, value) {
     const option = document.createElement('option'); option.value = value; option.textContent = label;
@@ -2549,7 +2570,7 @@ async function openAccountDialog(card) {
     if (findCard(card.id) !== card || document.querySelector('dialog[open]')) return;
     accountCard = card;
     $('#account-description').textContent = `Choose the Claude Code sign-in “${card.title}” uses.`;
-    fillAccountSelect($('#account-select'), card.claudeAccount); renderAccountStatus();
+    fillAccountSelect($('#account-select'), card.claudeAccount); fillEndpoint();
     $('#account-name').value = ''; $('#account-error').hidden = true;
     $('#account-dialog').showModal();
 }
@@ -2559,8 +2580,8 @@ function addAccount() {
     accountBusy = true; $('#account-add').disabled = true; renderAccountStatus();
     run(async () => {
         try {
-            const result = await loadClaudeAccounts(name);
-            fillAccountSelect($('#account-select'), result.created || name);
+            const result = await loadClaudeAccounts({ create: name });
+            fillAccountSelect($('#account-select'), result.created || name); fillEndpoint();
             $('#account-name').value = ''; $('#account-error').hidden = true;
         } catch (error) {
             $('#account-error').textContent = error.message; $('#account-error').hidden = false;
@@ -2569,7 +2590,8 @@ function addAccount() {
 }
 $('#account-add').onclick = addAccount;
 $('#account-name').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); addAccount(); } });
-$('#account-select').onchange = renderAccountStatus;
+$('#account-select').onchange = fillEndpoint;
+$('#endpoint-url').oninput = renderAccountStatus;
 // Saves the dialog's choice on its card. Returns the card, or null when it was closed meanwhile.
 function applyAccountChoice() {
     const card = accountCard, value = $('#account-select').value;
@@ -2582,7 +2604,23 @@ function applyAccountChoice() {
     if (['running', 'starting'].includes(s?.status)) toast(`“${card.title}” will use ${value ? `the Claude account “${value}”` : 'the default Claude sign-in'} the next time it starts.`);
     return card;
 }
-$('#account-form').onsubmit = event => { event.preventDefault(); applyAccountChoice(); };
+$('#account-form').onsubmit = event => {
+    event.preventDefault();
+    if (accountBusy) return;
+    if (!endpointEdited()) { applyAccountChoice(); return; }
+    const card = accountCard, { key, ...fields } = endpointFields();
+    accountBusy = true; $('#account-save').disabled = true; $('#account-select').disabled = true; renderAccountStatus();
+    run(async () => {
+        try {
+            await loadClaudeAccounts({ endpoint: { account: $('#account-select').value, ...fields, ...(key ? { key } : {}) } });
+            // The dialog may have closed, or opened for another terminal, while the host saved.
+            if (accountCard === card && $('#account-dialog').open) applyAccountChoice();
+        } catch (error) {
+            if (accountCard !== card) throw error;
+            $('#account-error').textContent = error.message; $('#account-error').hidden = false;
+        } finally { accountBusy = false; $('#account-save').disabled = false; $('#account-select').disabled = false; renderAccountStatus(); }
+    });
+};
 // Browser sign-in, as Claude Code's own `claude auth login` does it, in a terminal beside the card
 // that runs as the account: the sign-in lands in that account's folder and stays there.
 $('#account-signin').onclick = () => {
@@ -2623,7 +2661,7 @@ async function openCommandTerminal({ beside = null, title, command, claudeAccoun
         await start(card);
     } finally { canvasMutation = false; }
 }
-$('#account-dialog').addEventListener('close', () => { accountCard = null; });
+$('#account-dialog').addEventListener('close', () => { accountCard = null; $('#endpoint-key').value = ''; });
 // The agent setup installs the Terminal Canvas skill where AI agents load skills for every session.
 // The first launch offers it once; Set up agents in the sidebar offers it again at any time.
 const AGENT_STATUS = { current: 'INSTALLED', outdated: 'UPDATE', missing: 'NOT INSTALLED' };

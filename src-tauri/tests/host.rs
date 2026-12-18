@@ -741,14 +741,17 @@ async fn claude_accounts_are_listed_added_and_kept_by_the_cards_that_use_them() 
         let host = h.host.clone();
         async move { host.command("claude-accounts", Some(&payload)).await }
     };
-    assert_eq!(list(None).await.unwrap(), json!({ "accounts": [], "signedIn": {} }));
+    assert_eq!(
+        list(None).await.unwrap(),
+        json!({ "accounts": [], "signedIn": {}, "endpoints": {} })
+    );
     assert_eq!(
         list(Some(" Work ")).await.unwrap(),
-        json!({ "accounts": ["Work"], "signedIn": {}, "created": "Work" })
+        json!({ "accounts": ["Work"], "signedIn": {}, "endpoints": {}, "created": "Work" })
     );
     assert_eq!(
         list(Some("work")).await.unwrap(),
-        json!({ "accounts": ["Work"], "signedIn": {}, "created": "Work" }),
+        json!({ "accounts": ["Work"], "signedIn": {}, "endpoints": {}, "created": "Work" }),
         "names differing only in case are one account"
     );
     assert_eq!(
@@ -777,7 +780,33 @@ async fn claude_accounts_are_listed_added_and_kept_by_the_cards_that_use_them() 
     .unwrap();
     assert_eq!(
         list(None).await.unwrap(),
-        json!({ "accounts": ["Personal", "Work"], "signedIn": { "Work": "work@example.com" } })
+        json!({ "accounts": ["Personal", "Work"], "signedIn": { "Work": "work@example.com" }, "endpoints": {} })
+    );
+    // An endpoint is saved for one account, and its key never comes back.
+    let save = |endpoint: Value| {
+        let host = h.host.clone();
+        async move {
+            host.command("claude-accounts", Some(&json!({ "endpoint": endpoint })))
+                .await
+        }
+    };
+    let saved = save(json!({ "account": "Work", "url": "http://localhost:4000/v1", "key": "sk-secret", "model": "m", "contextTokens": "65536" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        saved["endpoints"],
+        json!({ "Work": { "url": "http://localhost:4000", "model": "m", "fastModel": "", "contextTokens": "65536", "hasKey": true } })
+    );
+    assert!(!saved.to_string().contains("sk-secret"));
+    assert!(save(json!({ "account": "Work", "url": "localhost" })).await.is_err());
+    assert!(
+        save(json!({ "account": "../x", "url": "http://localhost" }))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        save(json!({ "account": "Work" })).await.unwrap()["endpoints"],
+        json!({})
     );
 }
 
