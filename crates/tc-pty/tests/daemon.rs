@@ -307,6 +307,17 @@ fn a_kept_terminal_recovers_from_a_lost_view_or_a_dead_shell() {
         previous_exit: None,
     }));
 
+    // A restart right after Stop, or a fresh start over a kept shell, gets a new shell rather than
+    // the one that is still ending.
+    let before = manager.process_id(&started.id);
+    manager.stop(&started.id);
+    let restarted = manager.start(&kept, None, None, None).unwrap();
+    assert_ne!(restarted.pid, before);
+    manager.stop_within(&started.id, Duration::from_secs(1));
+    let fresh = manager.start(&kept, None, None, Some(&json!("fresh"))).unwrap();
+    assert_ne!(fresh.pid, restarted.pid);
+    assert_eq!(daemon.terminals().len(), 2);
+
     manager.stop(&started.id);
     manager.stop(&second.id);
     let deadline = Instant::now() + Duration::from_secs(10);

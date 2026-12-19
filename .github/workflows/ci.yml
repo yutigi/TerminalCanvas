@@ -38,7 +38,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           # npm 10 (Node 22) accepts package-lock.json; npm 11 asks for optional Windows packages.
-          node-version: 22
+          # Pinned: Node 22.24 decodes malformed base64 differently from the golden fixtures, which
+          # freeze the JavaScript host's behavior that the Rust decoder matches.
+          node-version: 22.23.5
           cache: npm
 
       - name: Install the Rust toolchain from rust-toolchain.toml
