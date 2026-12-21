@@ -2474,7 +2474,7 @@ test('wheel zoom updates only the active canvas and switching restores each came
 });
 
 function wheelSurface(selector, root = new Element()) {
-    if (selector === '.terminal-card') root.classList.add('terminal-card');
+    if (selector.startsWith('.')) root.classList.add(selector.slice(1));
     const target = new Element();
     target.closest = selectors => selectors.split(',').some(value => value.trim() === selector) ? root : null;
     return target;
@@ -2762,6 +2762,22 @@ test('a Mac trackpad pan can start over a terminal and continue onto empty canva
     assert.deepEqual(json(h.context, 'workspace.camera'), { ...before, x: before.x - 3, y: before.y - 47 });
 });
 
+test('a Mac trackpad pan can start on a bundle frame, whose tab strip keeps its own scrolling', async () => {
+    const h = await boot(createWorkspace(), { platform: 'darwin' }), wheel = canvasWheel(h);
+    const frame = wheelSurface('.bundle-frame'), strip = wheelSurface('.bundle-tab-strip');
+    // The strip sits inside the frame, so both match.
+    const own = strip.closest;
+    strip.closest = selectors => own(selectors) || frame.closest(selectors);
+    const before = json(h.context, 'workspace.camera');
+    assert.equal(wheel({ target: frame, deltaY: 7 }).defaultPrevented, true);
+    assert.equal(wheel({ deltaX: 3, deltaY: 40 }).defaultPrevented, true, 'the pan continues onto empty canvas');
+    const panned = { ...before, x: before.x - 3, y: before.y - 47 };
+    assert.deepEqual(json(h.context, 'workspace.camera'), panned);
+    assert.equal(wheel({ target: strip, deltaX: 9, deltaY: 0, timeStamp: 1000 }).defaultPrevented, false);
+    assert.equal(wheel({ target: frame, deltaY: 40, timeStamp: 2000 }).defaultPrevented, false, 'a mouse wheel does not pan or zoom');
+    assert.deepEqual(json(h.context, 'workspace.camera'), panned);
+});
+
 test('a mouse wheel on a Mac keeps zooming empty canvas', async () => {
     for (const deltaY of [-4.000244140625, -40, -120]) {
         const h = await boot(createWorkspace(), { platform: 'darwin' }), wheel = canvasWheel(h);
@@ -2857,7 +2873,7 @@ test('macOS guidance describes trackpad panning and pinch zoom', async () => {
     assert.notEqual(windows.elements.get('#footer-hint').textContent, mac.elements.get('#footer-hint').textContent);
     windows.elements.get('#help').onclick();
     assert.match(windows.elements.get('#info-content').innerHTML, /two-finger scroll on a Mac trackpad.*Zoom at pointer on a Mac trackpad<\/span><kbd>Pinch/);
-    assert.match(windows.elements.get('#info-content').innerHTML, /On a Mac trackpad, two-finger scrolling over empty canvas or a terminal card pans/);
+    assert.match(windows.elements.get('#info-content').innerHTML, /On a Mac trackpad, two-finger scrolling over empty canvas, a terminal card, or a bundle pans/);
 });
 
 test('a canvas gesture consumes crossings into terminals until 200 ms without input', async () => {
