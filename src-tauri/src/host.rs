@@ -1132,14 +1132,27 @@ impl Host {
                 saved.await?;
                 Ok(json!({ "card": card }))
             }
-            // Lists the Claude Code accounts; with `create`, first adds that account.
+            // Lists the Claude Code accounts; with `create`, first adds that account; with
+            // `endpoint` (`account` and its settings), first saves that account's endpoint.
             "claude-accounts" => {
                 let root = self.paths.claude_accounts();
                 let create = match field(payload, "create") {
                     Some(name) => Some(tc_core::accounts::validate_name(Some(name)).map_err(message)?),
                     None => None,
                 };
+                let endpoint = match field(payload, "endpoint") {
+                    Some(value) => Some((
+                        tc_core::accounts::validate_name(value.get("account")).map_err(message)?,
+                        tc_core::accounts::validate_endpoint(value).map_err(message)?,
+                    )),
+                    None => None,
+                };
                 tokio::task::spawn_blocking(move || {
+                    if let Some((name, endpoint)) = endpoint {
+                        tc_core::accounts::create(&root, &name)
+                            .and_then(|name| tc_core::accounts::set_endpoint(&root, &name, &endpoint))
+                            .map_err(|error| format!("Could not save the endpoint: {error}"))?;
+                    }
                     let created = create
                         .map(|name| tc_core::accounts::create(&root, &name))
                         .transpose()
@@ -1150,7 +1163,11 @@ impl Host {
                         .iter()
                         .filter_map(|name| Some((name.clone(), json!(tc_core::accounts::signed_in(&root, name)?))))
                         .collect();
-                    let mut result = json!({ "accounts": accounts, "signedIn": signed_in });
+                    let endpoints: Map<String, Value> = accounts
+                        .iter()
+                        .filter_map(|name| Some((name.clone(), tc_core::accounts::endpoint(&root, name)?)))
+                        .collect();
+                    let mut result = json!({ "accounts": accounts, "signedIn": signed_in, "endpoints": endpoints });
                     if let Some(created) = created {
                         result["created"] = json!(created);
                     }

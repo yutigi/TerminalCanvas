@@ -13,7 +13,9 @@ use serde_json::{Map, Value, json};
 
 use crate::js::{has_c0_control, serialize_number, trim, truthy, utf16_len};
 use crate::session::{SessionMetadata, session_metadata};
-use crate::styles::{COLORED_TYPES, Color, FontSize, GROUP_DEPTH, TEXT_TYPES, TerminalTheme, terminal_font_size};
+use crate::styles::{
+    COLORED_TYPES, CUSTOM_THEME_KEYS, Color, FontSize, GROUP_DEPTH, TEXT_TYPES, TerminalTheme, terminal_font_size,
+};
 use crate::{Result, invalid};
 
 /// The current workspace format. Formats 1 and 2 are migrated on load.
@@ -32,6 +34,8 @@ pub mod limits {
 pub const ITEM_TYPES: [&str; 6] = ["text", "note", "shape", "frame", "image", "line"];
 pub const ITEM_SIZE_MIN: f64 = 8.0;
 pub const ITEM_SIZE_MAX: f64 = 8000.0;
+/// Frames grow to hold what they contain, so one may span the whole board.
+pub const FRAME_SIZE_MAX: f64 = 2.0 * limits::COORDINATE;
 
 string_enum! {
     pub enum ProfileId {
@@ -234,6 +238,16 @@ pub struct Canvas {
     pub split: Option<Split>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dock: Option<Dock>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bundles: Vec<Bundle>,
+}
+
+/// Terminals sharing one card on the canvas, in nested splits and tabs laid out like the dock. Each
+/// member keeps the card's rectangle as its own, so readers without bundles see overlapping cards.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Bundle {
+    pub id: String,
+    pub layout: DockNode,
 }
 
 /// Terminals pinned beside the canvas in nested splits. `width` is the dock's share of the room it
@@ -272,6 +286,23 @@ pub enum PaneNode<T> {
         #[serde(serialize_with = "serialize_numbers")]
         sizes: Vec<f64>,
     },
+}
+
+/// Location snapshots use the slots 1 to this number, one per digit key.
+pub const LOCATION_SLOTS: u8 = 9;
+
+/// A camera position saved to a numbered slot, like a camera bookmark in a strategy game. Jumping
+/// to it reveals its canvas, sets its camera, and types in `card_id` when that terminal is running.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Location {
+    pub slot: u8,
+    pub canvas_id: String,
+    pub camera: Camera,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
 }
 
 /// Dock splits nest at most this deep.
@@ -314,8 +345,31 @@ pub struct Workspace {
     pub canvases: Vec<Canvas>,
     pub active_canvas: Option<String>,
     pub canvas_layout: Option<PaneNode<CanvasPane>>,
+    /// Saved camera positions, at most one per slot, each on one of `canvases`. Optional view state.
+    pub locations: Vec<Location>,
     /// `None` uses Current and omits the field when serializing.
     pub terminal_theme: Option<TerminalTheme>,
+    /// The palette of the `custom` theme. Kept whether or not a terminal uses it.
+    pub custom_theme: Option<CustomTheme>,
+}
+
+/// A workspace's own terminal palette: one lowercase `#rrggbb` color for each of
+/// [`CUSTOM_THEME_KEYS`], in that order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomTheme(Vec<String>);
+
+impl CustomTheme {
+    /// The color named `key`, one of [`CUSTOM_THEME_KEYS`].
+    pub fn get(&self, key: &str) -> Option<&str> {
+        let index = CUSTOM_THEME_KEYS.iter().position(|known| *known == key)?;
+        Some(&self.0[index])
+    }
+}
+
+impl Serialize for CustomTheme {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(CUSTOM_THEME_KEYS.iter().zip(&self.0))
+    }
 }
 
 impl Workspace {
@@ -360,8 +414,14 @@ impl Serialize for Workspace {
         if let Some(layout) = &self.canvas_layout {
             map.serialize_entry("canvasLayout", layout)?;
         }
+        if !self.locations.is_empty() {
+            map.serialize_entry("locations", &self.locations)?;
+        }
         if let Some(theme) = self.terminal_theme {
             map.serialize_entry("terminalTheme", &theme)?;
+        }
+        if let Some(theme) = &self.custom_theme {
+            map.serialize_entry("customTheme", theme)?;
         }
         map.end()
     }
@@ -615,6 +675,27 @@ fn terminal_theme(value: Option<&Value>) -> Result<Option<TerminalTheme>> {
     }
 }
 
+/// A workspace's custom palette must name every color as `#rrggbb`; other fields are dropped.
+fn custom_theme(value: Option<&Value>) -> Result<Option<CustomTheme>> {
+    let colors = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(colors)) => colors,
+        Some(_) => return invalid("Invalid custom terminal theme."),
+    };
+    let hex = |value: &Value| {
+        value
+            .as_str()
+            .filter(|text| text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_ascii_lowercase)
+    };
+    CUSTOM_THEME_KEYS
+        .iter()
+        .map(|key| colors.get(*key).and_then(hex))
+        .collect::<Option<Vec<_>>>()
+        .map(|colors| Some(CustomTheme(colors)))
+        .ok_or_else(|| crate::Error::Invalid("Invalid custom terminal theme.".into()))
+}
+
 /// Validates a terminal card from a workspace in `version`'s format.
 pub fn validate_card(card: &Value, version: u32) -> Result<Card> {
     if field(Some(card), "type").and_then(Value::as_str) != Some("terminal") {
@@ -703,8 +784,13 @@ pub fn validate_item(raw: &Value, version: u32) -> Result<Item> {
         }
     } else {
         let (x, y) = position(fields, "item")?;
+        let max = if item_type == "frame" {
+            FRAME_SIZE_MAX
+        } else {
+            ITEM_SIZE_MAX
+        };
         let size = |key| {
-            finite(field(fields, key), ITEM_SIZE_MIN, ITEM_SIZE_MAX)
+            finite(field(fields, key), ITEM_SIZE_MIN, max)
                 .ok_or_else(|| crate::Error::Invalid("Invalid item size.".into()))
         };
         let rect = Rect {
@@ -871,6 +957,7 @@ pub fn validate_workspace(raw: &Value) -> Result<Workspace> {
     }
     let terminal_theme =
         terminal_theme(field(Some(raw), "terminalTheme"))?.filter(|theme| *theme != TerminalTheme::Current);
+    let custom_theme = custom_theme(field(Some(raw), "customTheme"))?;
     // Run canvas extension validation after main's checks to preserve their error precedence.
     let (canvases, active_canvas) = validate_canvases(raw, &cards, &items)?;
     let hooks_paused = match raw.get("hooksPaused") {
@@ -887,10 +974,13 @@ pub fn validate_workspace(raw: &Value) -> Result<Workspace> {
         canvases,
         active_canvas,
         canvas_layout: None,
+        locations: Vec::new(),
         terminal_theme,
+        custom_theme,
     };
     crate::pointers::validate_graph(&board)?;
     board.canvas_layout = canvas_layout(raw.get("canvasLayout"), &board.canvases, board.active_canvas.as_deref())?;
+    board.locations = locations(raw.get("locations"), &board.canvases)?;
     Ok(board)
 }
 
@@ -909,7 +999,9 @@ pub fn create_workspace() -> Workspace {
         canvases: Vec::new(),
         active_canvas: None,
         canvas_layout: None,
+        locations: Vec::new(),
         terminal_theme: None,
+        custom_theme: None,
     }
 }
 
@@ -961,27 +1053,86 @@ fn split(raw: &Value, card_ids: &[String]) -> Result<Split> {
 fn canvas_dock(raw: &Value, card_ids: &[String]) -> Result<Dock> {
     let width = finite(raw.get("width"), 0.05, 0.95);
     let mut available: HashSet<_> = card_ids.iter().map(String::as_str).collect();
-    let mut leaf = |raw: &Map<String, Value>| {
-        let id = raw.get("cardId")?.as_str()?;
-        let tabs = match raw.get("tabs") {
-            None | Some(Value::Null) if available.remove(id) => None,
-            Some(Value::Array(tabs)) if tabs.len() >= 2 => {
-                let ids = tabs.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
-                if !ids.contains(&id) || !ids.iter().all(|id| available.remove(*id)) {
-                    return None;
-                }
-                Some(ids.into_iter().map(str::to_owned).collect())
-            }
-            _ => return None,
-        };
-        Some(DockTerminal {
-            card_id: id.to_owned(),
-            tabs,
-        })
-    };
-    match (width, pane_node(raw.get("layout"), "cardId", &mut leaf, 0)) {
+    match (
+        width,
+        pane_node(
+            raw.get("layout"),
+            "cardId",
+            &mut |raw| dock_terminal_leaf(&mut available, raw),
+            0,
+        ),
+    ) {
         (Some(width), Some(layout)) => Ok(Dock { width, layout }),
         _ => invalid("Invalid canvas dock."),
+    }
+}
+
+/// A pane of a dock or bundle layout: one terminal, or two or more tabs, each taken from `available`.
+fn dock_terminal_leaf(available: &mut HashSet<&str>, raw: &Map<String, Value>) -> Option<DockTerminal> {
+    let id = raw.get("cardId")?.as_str()?;
+    let tabs = match raw.get("tabs") {
+        None | Some(Value::Null) if available.remove(id) => None,
+        Some(Value::Array(tabs)) if tabs.len() >= 2 => {
+            let ids = tabs.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+            if !ids.contains(&id) || !ids.iter().all(|id| available.remove(*id)) {
+                return None;
+            }
+            Some(ids.into_iter().map(str::to_owned).collect())
+        }
+        _ => return None,
+    };
+    Some(DockTerminal {
+        card_id: id.to_owned(),
+        tabs,
+    })
+}
+
+/// A canvas's bundles: distinct IDs, each holding two or more terminals of `card_ids`. A terminal
+/// belongs to at most one bundle and is never pinned in the dock at the same time.
+fn canvas_bundles(raw: Option<&Value>, card_ids: &[String], dock: Option<&Dock>) -> Result<Vec<Bundle>> {
+    let fail = || invalid("Invalid canvas bundle.");
+    let list = match raw {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(list)) => list,
+        Some(_) => return fail(),
+    };
+    let pinned: HashSet<&str> = dock.map(|dock| dock_terminals(&dock.layout)).unwrap_or_default();
+    let mut available: HashSet<&str> = card_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !pinned.contains(id))
+        .collect();
+    let mut ids = HashSet::new();
+    let mut bundles = Vec::with_capacity(list.len());
+    for raw in list {
+        let id = identifier(raw.get("id"), "canvas bundle")?;
+        if !ids.insert(id.clone()) {
+            return fail();
+        }
+        let Some(layout) = pane_node(
+            raw.get("layout"),
+            "cardId",
+            &mut |raw| dock_terminal_leaf(&mut available, raw),
+            0,
+        ) else {
+            return fail();
+        };
+        if dock_terminals(&layout).len() < 2 {
+            return fail();
+        }
+        bundles.push(Bundle { id, layout });
+    }
+    Ok(bundles)
+}
+
+/// Every terminal of a dock or bundle layout, hidden tabs included.
+fn dock_terminals(node: &DockNode) -> HashSet<&str> {
+    match node {
+        PaneNode::Leaf(DockTerminal { card_id, tabs }) => match tabs {
+            Some(tabs) => tabs.iter().map(String::as_str).collect(),
+            None => HashSet::from([card_id.as_str()]),
+        },
+        PaneNode::Split { children, .. } => children.iter().flat_map(dock_terminals).collect(),
     }
 }
 
@@ -1005,6 +1156,58 @@ fn canvas_layout(
         Some(layout @ PaneNode::Split { .. }) if active.is_some_and(|id| !available.contains(id)) => Ok(Some(layout)),
         _ => invalid("Invalid canvas layout."),
     }
+}
+
+/// Location snapshots: distinct slots from 1 to 9, each with a canvas ID, a camera within the canvas
+/// limits, an optional name, and an optional terminal. A slot whose canvas is gone is dropped, and so
+/// is a terminal no longer on its canvas, so deleting either never makes a workspace unreadable.
+fn locations(raw: Option<&Value>, canvases: &[Canvas]) -> Result<Vec<Location>> {
+    let fail = || invalid("Invalid location snapshot.");
+    let list = match raw {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(list)) if list.len() <= usize::from(LOCATION_SLOTS) => list,
+        Some(_) => return fail(),
+    };
+    let mut slots = HashSet::new();
+    let mut locations = Vec::with_capacity(list.len());
+    for raw in list {
+        let slot = raw
+            .get("slot")
+            .and_then(Value::as_u64)
+            .filter(|slot| (1..=u64::from(LOCATION_SLOTS)).contains(slot));
+        let Some(slot) = slot.and_then(|slot| u8::try_from(slot).ok()) else {
+            return fail();
+        };
+        if !slots.insert(slot) {
+            return fail();
+        }
+        let canvas_id = identifier(raw.get("canvasId"), "location snapshot")?;
+        let camera = raw.get("camera");
+        let coordinate = |key| finite(field(camera, key), -limits::COORDINATE, limits::COORDINATE);
+        let (Some(x), Some(y), Some(z)) = (coordinate("x"), coordinate("y"), finite(field(camera, "z"), 0.35, 1.5))
+        else {
+            return fail();
+        };
+        let name = match raw.get("name") {
+            None | Some(Value::Null) => None,
+            value => Some(text(value, 100, "location snapshot")?).filter(|name| !name.is_empty()),
+        };
+        let card_id = match raw.get("cardId") {
+            None | Some(Value::Null) => None,
+            value => Some(identifier(value, "location snapshot")?),
+        };
+        let Some(canvas) = canvases.iter().find(|canvas| canvas.id == canvas_id) else {
+            continue;
+        };
+        locations.push(Location {
+            slot,
+            card_id: card_id.filter(|id| canvas.card_ids.contains(id)),
+            canvas_id,
+            camera: Camera { x, y, z },
+            name,
+        });
+    }
+    Ok(locations)
 }
 
 /// `depth` splits enclose `raw`. Shares are positive and at most 1; the renderer scales them.
@@ -1114,6 +1317,7 @@ fn validate_canvases(raw: &Value, cards: &[Card], items: &[Item]) -> Result<(Vec
             None | Some(Value::Null) => None,
             Some(value) => Some(canvas_dock(value, &card_ids)?),
         };
+        let bundles = canvas_bundles(canvas.get("bundles"), &card_ids, dock.as_ref())?;
         canvases.push(Canvas {
             id,
             name,
@@ -1124,6 +1328,7 @@ fn validate_canvases(raw: &Value, cards: &[Card], items: &[Item]) -> Result<(Vec
             focused,
             split,
             dock,
+            bundles,
         });
     }
     if owners.len() != cards.len() + items.len() {
@@ -1233,6 +1438,32 @@ mod tests {
             let card = validate_card(&card, VERSION).unwrap();
             assert_eq!(card.title_mode, None);
             assert_eq!(card.title_revision, 0);
+        }
+    }
+
+    #[test]
+    fn frames_may_span_the_board_while_other_items_keep_their_size_limit() {
+        let item = |kind: &str, w: f64| {
+            let mut raw =
+                json!({ "id": "a", "type": kind, "x": 0, "y": 0, "w": w, "h": 100, "title": "Frame", "text": "" });
+            if kind == "shape" {
+                raw["shape"] = json!("rect");
+            }
+            validate_item(&raw, VERSION)
+        };
+        assert!(item("frame", ITEM_SIZE_MAX + 1.0).is_ok());
+        assert!(item("frame", FRAME_SIZE_MAX).is_ok());
+        assert_eq!(
+            item("frame", FRAME_SIZE_MAX + 1.0).unwrap_err().to_string(),
+            "Invalid item size."
+        );
+        for kind in ["text", "note", "shape"] {
+            assert!(item(kind, ITEM_SIZE_MAX).is_ok(), "{kind}");
+            assert_eq!(
+                item(kind, ITEM_SIZE_MAX + 1.0).unwrap_err().to_string(),
+                "Invalid item size.",
+                "{kind}"
+            );
         }
     }
 

@@ -24,7 +24,7 @@ class Element {
     constructor() {
         this.children = []; this.queries = new Map(); this.value = ''; this.hidden = false; this.isConnected = true;
         const classes = new Set();
-        this.style = { setProperty() {} };
+        this.style = { vars: {}, setProperty(name, value) { this.vars[name] = value; } };
         this.classList = {
             toggle(name, force = !classes.has(name)) { if (force) classes.add(name); else classes.delete(name); return !!force; },
             add(...names) { names.forEach(name => classes.add(name)); }, remove(...names) { names.forEach(name => classes.delete(name)); },
@@ -244,7 +244,7 @@ test('workspace themes reach hidden canvases, survive save and reload, and respe
     vm.runInContext(`
         globalThis.terminalsBefore = [...sessions.values()].map(s => s.terminal);
         addItem(makeItem('note', { x: 10, y: 20, w: 100, h: 100 }));
-        switchCanvas('canvas-1'); setTerminalTheme('current'); setTerminalTheme('paper', true);
+        switchCanvas('canvas-1'); setTerminalTheme('current', false, [workspace.cards[0]]); setTerminalTheme('paper', true);
         switchCanvas('canvas-0'); undo();
     `, context);
     assert.equal(json(context, 'workspace.items.length'), 0);
@@ -502,6 +502,7 @@ async function boot(workspace, { initialized = true, respond, terminals = false,
     elements.get('#toast').hidden = true;
     elements.get('#canvas-menu').hidden = true;
     elements.get('#view-menu').hidden = true;
+    elements.get('#terminal-style').hidden = true;
     elements.get('#minimap-map').clientWidth = 198;
     elements.get('#minimap-map').clientHeight = 120;
     const calls = [];
@@ -1413,6 +1414,58 @@ test('moving a frame carries enclosed items and free lines but not items outside
     assert.deepEqual([items.free.start, items.free.end], [{ x: 110, y: 320 }, { x: 210, y: 320 }]);
     assert.deepEqual(items.wire.start, { id: 'inside' }, 'attached ends stay attached');
 });
+test('frames grow to keep a dragged item, in one undo step, and Alt drags it out instead', async () => {
+    const workspace = createWorkspace();
+    workspace.camera = { x: 0, y: 0, z: 1 };
+    workspace.items.push(
+        { id: 'outer', type: 'frame', x: 0, y: 0, w: 1000, h: 800, title: 'Outer' },
+        { id: 'inner', type: 'frame', x: 40, y: 40, w: 400, h: 300, title: 'Inner' },
+        note('note', 60, 60)
+    );
+    const { context, window } = await boot(workspace, { localStorage: snapStorage({ enabled: false, grid: 24 }) });
+    const frames = () => json(context, 'workspace.items.filter(i => i.type === "frame").map(({ id, x, y, w, h }) => ({ id, x, y, w, h }))');
+    const before = frames();
+    const element = vm.runInContext('itemViews.get("note").element', context);
+    element.dispatch('pointerdown', { clientX: 0, clientY: 0 });
+    element.dispatch('pointermove', { clientX: 300, clientY: 100 });
+    assert.deepEqual(frames()[1], { id: 'inner', x: 40, y: 40, w: 544, h: 344 }, 'the frame grows while dragging');
+    window.dispatch('keydown', { key: 'Alt', preventDefault() {} });
+    assert.deepEqual(frames(), before, 'holding Alt lets the note leave the frame');
+    window.dispatch('keyup', { key: 'Alt', preventDefault() {} });
+    element.dispatch('pointerup', { clientX: 300, clientY: 100 });
+    assert.deepEqual(frames()[1], { id: 'inner', x: 40, y: 40, w: 544, h: 344 });
+    assert.deepEqual(frames()[0], before[0], 'the outer frame still holds the grown inner one');
+    assert.equal(json(context, 'boardHistory.undo.length'), 1);
+    vm.runInContext('undo()', context);
+    assert.deepEqual(frames(), before, 'one undo restores the note and the frame');
+    assert.deepEqual(json(context, '[workspace.items[2].x, workspace.items[2].y]'), [60, 60]);
+});
+test('a frame fits snugly around its contents from its fit button, as one undo step', async () => {
+    const workspace = createWorkspace();
+    workspace.items.push(
+        { id: 'outer', type: 'frame', x: 0, y: 0, w: 1000, h: 800, title: 'Outer' },
+        { id: 'inner', type: 'frame', x: 40, y: 40, w: 400, h: 300, title: 'Inner' },
+        note('note', 60, 60),
+        { id: 'empty', type: 'frame', x: 3000, y: 0, w: 400, h: 300, title: 'Empty' }
+    );
+    const { elements, context } = await boot(workspace);
+    const fit = id => {
+        const button = vm.runInContext(`itemViews.get(${JSON.stringify(id)}).element.children.find(child => child.className === 'frame-fit')`, context);
+        assert.equal(button.attributes.get('aria-label'), 'Fit frame to its contents');
+        button.dispatch('click');
+    };
+    const bounds = id => json(context, `(({ x, y, w, h }) => ({ x, y, w, h }))(findItem(${JSON.stringify(id)}))`);
+    fit('inner');
+    assert.deepEqual(bounds('inner'), { x: 36, y: 36, w: 248, h: 248 }, 'a roomy frame shrinks to its contents');
+    fit('outer');
+    assert.deepEqual(bounds('outer'), { x: 12, y: -16, w: 296, h: 324 }, 'it keeps room for an inner frame title');
+    assert.equal(json(context, 'boardHistory.undo.length'), 2);
+    vm.runInContext('undo()', context);
+    assert.deepEqual(bounds('outer'), { x: 0, y: 0, w: 1000, h: 800 });
+    fit('empty');
+    assert.deepEqual(bounds('empty'), { x: 3000, y: 0, w: 400, h: 300 });
+    assert.match(elements.get('#toast').textContent, /Nothing is inside this frame/);
+});
 test('deleting items keeps connectors as free lines and never deletes terminals from the keyboard', async () => {
     const workspace = createWorkspace();
     const card = createCard({ x: 0, y: 600 });
@@ -1457,16 +1510,18 @@ test('the style toolbar colors selected items and sizes only items that hold tex
     const { elements, context } = await boot(workspace);
     const bar = elements.get('#style-toolbar'), sizes = elements.get('#style-sizes');
     assert.equal(bar.hidden, true, 'nothing selected');
+    vm.runInContext(`select(${JSON.stringify(card.id)})`, context);
+    assert.equal(bar.hidden, true, 'a selected terminal never brings up the style toolbar (#87)');
     vm.runInContext(`select(${JSON.stringify(card.id)}); select("pic", { additive: true })`, context);
-    assert.equal(bar.hidden, false, 'terminals take a color even alongside images');
-    assert.equal(sizes.hidden, true, 'terminal text size still uses its own controls');
+    assert.equal(bar.hidden, true, 'nor does a terminal beside an image');
     vm.runInContext('select("pic")', context);
     assert.equal(bar.hidden, true, 'images have no style');
     vm.runInContext('select("frame"); select("wire", { additive: true })', context);
     assert.deepEqual([bar.hidden, sizes.hidden], [false, true], 'frames and lines take a color but no text size');
-    vm.runInContext('select("a"); select("box", { additive: true }); select("wire", { additive: true }); select("pic", { additive: true })', context);
+    vm.runInContext(`select("a"); select("box", { additive: true }); select("wire", { additive: true }); select("pic", { additive: true }); select(${JSON.stringify(card.id)}, { additive: true })`, context);
     assert.deepEqual([bar.hidden, sizes.hidden], [false, false]);
     vm.runInContext('setItemColor("blue"); setItemFontSize("huge")', context);
+    assert.equal(json(context, '"color" in workspace.cards[0]'), false, 'the toolbar leaves a selected terminal alone');
     const style = () => json(context, 'workspace.items.map(i => [i.id, i.color ?? null, i.fontSize ?? null])');
     assert.deepEqual(style(), [['a', 'blue', 'huge'], ['box', 'blue', 'huge'], ['frame', null, null], ['pic', null, null], ['wire', 'blue', null]]);
     vm.runInContext('setItemColor("magenta"); setItemFontSize("12px")', context);
@@ -1477,18 +1532,20 @@ test('the style toolbar colors selected items and sizes only items that hold tex
     assert.equal(bar.hidden, true, 'focus mode hides the style toolbar');
 });
 
-test('terminal card colors share the item palette, clear to absent, and undo across mixed selections', async () => {
+test('terminal card colors come from the Color & Theme picker, share the item palette, clear to absent, and undo', async () => {
     const board = createWorkspace(); board.cards.push(createCard()); board.items.push(note('a', 700, 0));
     const { context, elements } = await boot(board, { terminals: true });
     vm.runInContext('select(workspace.cards[0].id); select("a", { additive: true }); setItemColor("purple")', context);
+    assert.deepEqual(json(context, '[workspace.cards[0].color ?? null, workspace.items[0].color]'), [null, 'purple'], 'the style toolbar colors only board items');
+    vm.runInContext('openTerminalStyle(workspace.cards[0]); setItemColor("purple", styledCards())', context);
     assert.deepEqual(json(context, '[workspace.cards[0].color, workspace.items[0].color]'), ['purple', 'purple']);
     const session = vm.runInContext('sessions.get(workspace.cards[0].id)', context);
     assert.ok(session.element.classList.contains('color-purple'));
     assert.ok(elements.get('#outline').children[0].classList.contains('color-purple'));
     assert.ok(elements.get('#minimap-cards').children[0].classList.contains('color-purple'));
-    vm.runInContext('setItemColor("purple"); setItemColor("invalid")', context);
-    assert.equal(json(context, 'boardHistory.undo.length'), 1, 'repeated and invalid colors add no step');
-    vm.runInContext('setItemColor("default")', context);
+    vm.runInContext('setItemColor("purple", styledCards()); setItemColor("invalid", styledCards())', context);
+    assert.equal(json(context, 'boardHistory.undo.length'), 2, 'repeated and invalid colors add no step');
+    vm.runInContext('setItemColor("default", styledCards())', context);
     assert.equal(json(context, '"color" in workspace.cards[0]'), false);
     assert.equal(session.element.classList.contains('colored'), false);
     vm.runInContext('undo()', context);
@@ -1515,9 +1572,9 @@ test('workspace themes and per-terminal overrides apply live and undo without re
     assert.deepEqual(backgrounds(), [current, current]);
     elements.get('#workspace-theme').value = 'midnight'; elements.get('#workspace-theme').onchange();
     assert.deepEqual(backgrounds(), [midnight, current], 'an explicit Current overrides the workspace default');
-    vm.runInContext('select(workspace.cards[1].id); setTerminalTheme("paper")', context);
+    vm.runInContext('openTerminalStyle(workspace.cards[1]); setTerminalTheme("paper", false, styledCards())', context);
     assert.deepEqual(backgrounds(), [midnight, paper]);
-    vm.runInContext('setTerminalTheme("paper"); setTerminalTheme("invalid")', context);
+    vm.runInContext('setTerminalTheme("paper", false, styledCards()); setTerminalTheme("invalid", false, styledCards())', context);
     assert.equal(json(context, 'boardHistory.undo.length'), 2);
     elements.get('#terminal-theme').value = ''; elements.get('#terminal-theme').onchange();
     assert.equal(json(context, '"theme" in workspace.cards[1]'), false);
@@ -1541,18 +1598,161 @@ test('workspace themes and per-terminal overrides apply live and undo without re
     assert.equal(json(context, 'JSON.parse(JSON.stringify(workspace)).terminalTheme'), 'midnight');
 });
 
+test('a theme other than Current colors its whole card, and the workspace default colors the app', async () => {
+    const board = createWorkspace(); board.cards.push(createCard(), createCard({ theme: 'current' }), createCard({ theme: 'sand' }));
+    const { context, document } = await boot(board, { terminals: true });
+    const themes = require('../src/terminal-themes.js');
+    const cards = () => json(context, '[...sessions.values()].map(s => s.element.classList.contains("themed"))');
+    const vars = element => Object.fromEntries(['bg', 'fg', 'accent'].map(name => [name, element.style.vars?.[`--${element === document.body ? 'app' : 'card'}-${name}`]]));
+    const body = document.body;
+    assert.deepEqual(cards(), [false, false, true], 'Current keeps the original card colors');
+    assert.equal(body.classList.contains('app-themed'), false, 'a Current workspace keeps the original app colors');
+    vm.runInContext('setTerminalTheme("ocean", true)', context);
+    assert.deepEqual(cards(), [true, false, true], 'an inherited theme colors the card; an explicit Current does not');
+    assert.deepEqual([body.classList.contains('app-themed'), body.classList.contains('app-light')], [true, false]);
+    assert.deepEqual(vars(body), { bg: themes.ocean.background, fg: themes.ocean.foreground, accent: themes.ocean.cursor });
+    const sand = vm.runInContext('sessions.get(workspace.cards[2].id).element', context);
+    assert.deepEqual(vars(sand), { bg: themes.sand.background, fg: themes.sand.foreground, accent: themes.sand.cursor });
+    vm.runInContext('setTerminalTheme("dracula-official", true)', context);
+    const first = vm.runInContext('sessions.get(workspace.cards[0].id)', context);
+    assert.deepEqual([body.style.vars['--app-panel'], body.style.vars['--app-bar'], body.style.vars['--app-button'], body.style.vars['--app-accent']],
+        ['#21222c', '#191a21', '#44475a', '#ff79c6'], 'Dracula Official names its exact interface colors');
+    assert.equal(first.element.style.vars['--card-header'], '#191a21');
+    assert.equal('ui' in first.terminal.options.theme || 'accent' in first.terminal.options.theme, false, 'xterm gets only its palette');
+    vm.runInContext('setTerminalTheme("mist", true)', context);
+    assert.equal(body.classList.contains('app-light'), true, 'light themes switch the app to light colors');
+    assert.deepEqual([body.style.vars['--app-panel'], first.element.style.vars['--card-header']], ['', ''], 'other themes fall back to mixed colors');
+    vm.runInContext('undo(); undo(); undo()', context);
+    assert.equal(body.classList.contains('app-themed'), false, 'undo restores the original app colors');
+    assert.deepEqual(cards(), [false, false, true]);
+});
+
+test('Custom opens an editor first, then saves the workspace palette and applies it as one undoable step', async () => {
+    const board = createWorkspace(); board.cards.push(createCard(), createCard());
+    const { context, document, elements } = await boot(board, { terminals: true });
+    const themes = require('../src/terminal-themes.js');
+    const dialog = elements.get('#theme-dialog');
+    vm.runInContext('openTerminalStyle(workspace.cards[1]); document.querySelector("#terminal-theme").value = "custom"; document.querySelector("#terminal-theme").onchange()', context);
+    assert.equal(dialog.open, true, 'choosing Custom without a palette opens the editor');
+    assert.equal(json(context, '"theme" in workspace.cards[1] || "customTheme" in workspace'), false, 'nothing changes until it is saved');
+    assert.equal(json(context, 'customThemeColors().background'), themes.current.background, 'the editor starts from the colors shown now');
+    assert.equal(json(context, 'customThemeColors().selectionBackground'), '#52694e', 'translucent colors drop their alpha');
+    vm.runInContext('document.querySelector("#theme-base").value = "nord"; document.querySelector("#theme-base").onchange()', context);
+    assert.equal(json(context, 'customThemeColors().cyan'), themes.nord.cyan);
+    assert.equal(json(context, 'customThemeColors().accent'), themes.nord.accent);
+    vm.runInContext('const red = themeInputs.get("red").hex; red.value = "F0A"; red.oninput()', context);
+    vm.runInContext('const blue = themeInputs.get("blue").hex; blue.value = "nope"; blue.oninput()', context);
+    assert.equal(json(context, 'themeInputs.get("blue").hex.getAttribute("aria-invalid")'), 'true');
+    vm.runInContext('document.querySelector("#theme-form").onsubmit({ preventDefault() {} })', context);
+    assert.equal(dialog.open, false);
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(Object.keys(saved.customTheme), require('../src/item-styles.js').CUSTOM_THEME_KEYS);
+    assert.deepEqual([saved.customTheme.red, saved.customTheme.blue, saved.customTheme.background], ['#ff00aa', themes.nord.blue, themes.nord.background]);
+    assert.deepEqual(saved.cards.map(card => card.theme), [undefined, 'custom']);
+    assert.equal(saved.terminalTheme, undefined);
+    const custom = vm.runInContext('sessions.get(workspace.cards[1].id)', context);
+    assert.equal(custom.terminal.options.theme.red, '#ff00aa');
+    assert.equal(custom.terminal.options.theme.cursorAccent, themes.nord.background);
+    assert.equal('accent' in custom.terminal.options.theme, false, 'xterm gets only its palette');
+    assert.equal(custom.element.classList.contains('themed'), true);
+    assert.equal(document.body.classList.contains('app-themed'), false, 'a terminal override leaves the app alone');
+
+    // With a palette, Custom applies at once, and the workspace default colors the app with it.
+    vm.runInContext('document.querySelector("#workspace-theme").value = "custom"; document.querySelector("#workspace-theme").onchange()', context);
+    assert.equal(dialog.open, false);
+    assert.equal(json(context, 'workspace.terminalTheme'), 'custom');
+    assert.equal(elements.get('#workspace-theme-edit').hidden, false, 'Edit theme appears for a Custom default');
+    assert.deepEqual([document.body.classList.contains('app-themed'), document.body.style.vars['--app-accent']], [true, themes.nord.accent]);
+
+    // Editing changes every terminal using it.
+    vm.runInContext('openCustomTheme(true); const green = themeInputs.get("green").swatch; green.value = "#00ff00"; green.oninput(); saveCustomTheme()', context);
+    assert.deepEqual(json(context, '[...sessions.values()].map(s => s.terminal.options.theme.green)'), ['#00ff00', '#00ff00']);
+
+    vm.runInContext('undo()', context);
+    assert.deepEqual(json(context, '[...sessions.values()].map(s => s.terminal.options.theme.green)'), [themes.nord.green, themes.nord.green]);
+    vm.runInContext('undo(); undo()', context);
+    assert.equal(json(context, '"customTheme" in workspaceSnapshot() || "theme" in workspace.cards[1]'), false, 'one undo removes the palette and its use');
+    assert.equal(custom.terminal.options.theme.background, themes.current.background);
+    vm.runInContext('redo()', context);
+    assert.equal(json(context, 'workspace.cards[1].theme + " " + workspace.customTheme.red'), 'custom #ff00aa');
+});
+
+test('a Custom theme without a palette looks like Current, and pasted color schemes import', async () => {
+    const board = createWorkspace(); board.terminalTheme = 'custom'; board.cards.push(createCard({ theme: 'custom' }));
+    const { context, document } = await boot(board, { terminals: true });
+    const themes = require('../src/terminal-themes.js');
+    assert.equal(json(context, 'sessions.get(workspace.cards[0].id).terminal.options.theme.background'), themes.current.background);
+    assert.equal(json(context, 'sessions.get(workspace.cards[0].id).element.classList.contains("themed")'), false);
+    assert.equal(document.body.classList.contains('app-themed'), false);
+    const imported = text => json(context, `importedThemeColors(${JSON.stringify(text)})`);
+    assert.deepEqual(imported(JSON.stringify({ name: 'Scheme', background: '#0C0C0C', foreground: '#ccc', cursorColor: '#FFFFFF', selectionBackground: '#FFFFFF80', purple: '#881798', brightPurple: '#B4009E' })),
+        { background: '#0c0c0c', foreground: '#cccccc', cursor: '#ffffff', selectionBackground: '#ffffff', magenta: '#881798', brightMagenta: '#b4009e' }, 'Windows Terminal');
+    assert.deepEqual(imported(JSON.stringify({ schemes: [{ red: '#c50f1f' }] })), { red: '#c50f1f' }, 'Windows Terminal settings');
+    assert.deepEqual(imported(JSON.stringify({ 'workbench.colorCustomizations': { 'terminal.background': '#1e1e1e', 'terminal.ansiBrightBlack': '#666666', 'terminalCursor.foreground': '#aeafad', 'editor.background': '#000000' } })),
+        { background: '#1e1e1e', brightBlack: '#666666', cursor: '#aeafad' }, 'VS Code settings');
+    assert.deepEqual(imported(JSON.stringify({ colors: { 'terminal.ansiCyan': '#11a8cd' } })), { cyan: '#11a8cd' }, 'VS Code theme');
+    assert.deepEqual(imported('{"black":"#000","white":"rgb(1,2,3)"}'), { black: '#000000' }, 'xterm.js');
+    assert.throws(() => vm.runInContext('importedThemeColors("not json")', context));
+    vm.runInContext('openCustomTheme(true); document.querySelector("#theme-import").value = "[1]"; document.querySelector("#theme-import-button").onclick()', context);
+    assert.match(json(context, 'document.querySelector("#theme-import-error").textContent'), /No terminal colors/);
+    vm.runInContext('document.querySelector("#theme-import").value = "{"; document.querySelector("#theme-import-button").onclick()', context);
+    assert.match(json(context, 'document.querySelector("#theme-import-error").textContent'), /not valid JSON/);
+    vm.runInContext('document.querySelector("#theme-import").value = \'{"foreground":"#15191f"}\'; document.querySelector("#theme-import-button").onclick()', context);
+    assert.equal(json(context, 'document.querySelector("#theme-import-error").hidden'), true);
+    assert.equal(json(context, 'customThemeColors().foreground'), '#15191f');
+    assert.equal(json(context, 'document.querySelector("#theme-contrast").hidden'), false, 'unreadable text is pointed out');
+});
+
 test('mixed terminal themes, grouped selection, and global history keep new terminals and closed terminals safe', async () => {
     const board = createWorkspace();
     board.cards.push(createCard({ theme: 'paper', groups: ['g'] }), createCard({ groups: ['g'] }));
     const { context, elements } = await boot(board, { terminals: true });
-    vm.runInContext('select(workspace.cards[0].id)', context);
-    assert.equal(elements.get('#terminal-theme').value, 'mixed');
-    vm.runInContext('setTerminalTheme("midnight")', context);
+    vm.runInContext('select(workspace.cards[0].id); openTerminalStyle(workspace.cards[0])', context);
+    assert.equal(elements.get('#terminal-theme').value, 'paper', 'the picker shows its own terminal, not the grouped selection');
+    elements.get('#terminal-theme').value = 'midnight'; elements.get('#terminal-theme').onchange();
     assert.equal(elements.get('#terminal-theme').value, 'midnight');
+    assert.equal(json(context, '"theme" in workspace.cards[1]'), false, 'only the intended terminal changes');
     vm.runInContext('setTerminalTheme("paper", true); removeCard(workspace.cards[0]); undo(); undo()', context);
+    assert.equal(json(context, 'styledCard'), null, 'closing the terminal closes its picker');
     assert.equal(json(context, 'workspace.cards.length'), 1, 'undo never recreates the closed card');
     assert.equal(json(context, '"theme" in workspace.cards[0]'), false);
     assert.equal(json(context, '"terminalTheme" in workspace'), false);
+});
+
+// #87: selecting, focusing, or typing in terminals never opens the picker; only the header's Color & Theme button does.
+test('the Color & Theme button opens a picker for its terminal alone that Escape and outside clicks close', async () => {
+    const board = createWorkspace();
+    board.cards.push(createCard({ title: 'One', color: 'blue', theme: 'midnight' }), createCard({ title: 'Two', x: 900 }));
+    const { context, elements, document } = await boot(board, { terminals: true });
+    const picker = elements.get('#terminal-style'), bar = elements.get('#style-toolbar');
+    const [first, second] = board.cards.map(card => card.id);
+    Object.assign(context, { first, second });
+    const button = id => vm.runInContext(`sessions.get(${JSON.stringify(id)}).element.querySelector('[data-action="style"]')`, context);
+    vm.runInContext('select(first); select(second, { additive: true }); select(second); setFocus(first); setFocus(null)', context);
+    vm.runInContext('sessions.get(second).terminal.dataHandler?.("typed")', context);
+    assert.deepEqual([picker.hidden, bar.hidden], [true, true], 'selecting, focusing, switching, and typing open nothing');
+    vm.runInContext('toggleTerminalStyle(anyCard(first))', context);
+    assert.equal(picker.hidden, false);
+    assert.equal(button(first).attributes.get('aria-expanded'), 'true');
+    assert.equal(elements.get('#terminal-theme').value, 'midnight');
+    elements.get('#terminal-theme').value = 'paper'; elements.get('#terminal-theme').onchange();
+    vm.runInContext('setItemColor("green", styledCards())', context);
+    assert.deepEqual(json(context, 'workspace.cards.map(card => [card.color ?? null, card.theme ?? null])'), [['green', 'paper'], [null, null]], 'only the intended terminal changes');
+    picker.dispatch('keydown', { key: 'Escape' });
+    assert.equal(picker.hidden, true, 'Escape closes the picker');
+    assert.equal(button(first).attributes.get('aria-expanded'), 'false');
+    assert.equal(button(first).focusCount, 1, 'Escape returns the keyboard to the button');
+    vm.runInContext('toggleTerminalStyle(anyCard(second))', context);
+    assert.equal(elements.get('#terminal-theme').value, '', 'a terminal without its own theme shows Workspace default');
+    document.dispatch('pointerdown', { target: { closest: () => null } });
+    assert.equal(picker.hidden, true, 'a click outside closes the picker');
+    vm.runInContext('toggleTerminalStyle(anyCard(second)); toggleTerminalStyle(anyCard(second))', context);
+    assert.equal(picker.hidden, true, 'the button toggles the picker');
+    vm.runInContext('toggleTerminalStyle(anyCard(second))', context);
+    elements.get('#terminal-theme').value = ''; elements.get('#terminal-theme').onchange();
+    assert.equal(json(context, '"theme" in workspace.cards[1]'), false, 'Workspace default is stored as an absent field');
+    vm.runInContext('removeCard(anyCard(second))', context);
+    assert.equal(picker.hidden, true, 'closing the terminal closes its picker');
 });
 
 test('saved coloring loads before mounting, new cards inherit, and older workspaces reset the theme controls', async () => {
@@ -3074,11 +3274,63 @@ test('a terminal keeps the Claude account chosen for it and starts with it', asy
     await vm.runInContext('openAccountDialog(workspace.cards[0])', context);
     assert.equal(elements.get('#account-select').value, 'Work');
     elements.get('#account-select').value = '';
-    elements.get('#account-form').onsubmit({ preventDefault() {} });
+    elements.get('#account-form').onsubmit({ preventDefault() {} }); await flush();
     assert.equal(json(context, '"claudeAccount" in workspace.cards[0]'), false);
     assert.equal(control().textContent, 'Claude · Default');
+    assert.equal(elements.get('#confirm-dialog').open, true);
+    assert.match(elements.get('#confirm-description').textContent, /restart to use the default Claude sign-in/);
+    assert.deepEqual([elements.get('#confirm-ok').textContent, elements.get('#confirm-cancel').textContent], ['Restart now', 'Later']);
+    elements.get('#confirm-cancel').onclick(); await flush();
+    assert.equal(calls.some(c => c.action === 'stop'), false, 'Later leaves the terminal running');
     assert.equal(elements.get('#toast').hidden, false);
     assert.match(elements.get('#toast').textContent, /default Claude sign-in the next time it starts/);
+});
+
+test('changing the account of a running terminal can restart it with that account', async () => {
+    const board = createWorkspace(); board.cards.push(createCard({ profile: 'claude' }));
+    const respond = action => action === 'claude-accounts' ? { accounts: ['Work'] } : null;
+    const { context, calls, elements } = await boot(board, { respond, terminals: true });
+    const choose = async value => {
+        await vm.runInContext('openAccountDialog(workspace.cards[0])', context);
+        elements.get('#account-select').value = value;
+        elements.get('#account-form').onsubmit({ preventDefault() {} }); await flush();
+    };
+    await choose('Work');
+    assert.notEqual(elements.get('#confirm-dialog').open, true, 'a stopped terminal has nothing to restart');
+    await vm.runInContext('start(workspace.cards[0])', context);
+    await choose('Work');
+    assert.notEqual(elements.get('#confirm-dialog').open, true, 'the same account needs no restart');
+    await choose('');
+    const before = calls.length;
+    elements.get('#confirm-ok').onclick(); await flush();
+    const restart = calls.slice(before).filter(c => ['stop', 'start'].includes(c.action));
+    assert.deepEqual(restart.map(c => c.action), ['stop', 'start']);
+    assert.equal('claudeAccount' in restart[1].payload.card, false);
+    assert.equal(vm.runInContext('[...sessions.values()][0].status', context), 'running');
+    // Other confirmations keep their own button.
+    vm.runInContext("void confirmAction('Title', 'Text')", context);
+    assert.equal(elements.get('#confirm-cancel').textContent, 'Cancel');
+    elements.get('#confirm-cancel').onclick();
+});
+
+test('a browser restarts a terminal only once the desktop has its new account', async () => {
+    for (const conflict of [false, true]) {
+        const board = createWorkspace(), card = createCard({ profile: 'claude' }), saved = []; board.cards.push(card);
+        const respond = (action, { command } = {}) => action !== 'remote-terminal' ? null
+            : command.action === 'layout' ? saved.push(command.workspace.cards[0].claudeAccount) && { workspace: JSON.parse(JSON.stringify(conflict ? board : command.workspace)), ...(conflict ? { warning: 'The desktop changed first.' } : {}) }
+            : command.action === 'workspace-action' ? { accounts: ['Work'] } : { ok: true };
+        const { context, calls, elements, onEvent } = await boot(board, { remote: true, respond, terminals: true });
+        vm.runInContext('layoutDigest = async () => "digest"', context);
+        onEvent({ type: 'remote-terminals', terminals: [{ id: card.id, running: true, generation: 1, cols: 80, rows: 24 }] });
+        await vm.runInContext('openAccountDialog(workspace.cards[0])', context);
+        elements.get('#account-select').value = 'Work';
+        elements.get('#account-form').onsubmit({ preventDefault() {} }); await flush();
+        assert.equal(elements.get('#confirm-dialog').open, true);
+        elements.get('#confirm-ok').onclick(); await flush(); await flush();
+        const sent = calls.filter(c => c.action === 'remote-terminal').map(c => c.payload.command);
+        assert.deepEqual(sent.map(command => command.action), ['workspace-action', 'layout', ...(conflict ? [] : ['stop', 'start'])]);
+        assert.deepEqual(saved, ['Work']);
+    }
 });
 
 test('an account shows who it is signed in as and signs in with the browser in its own terminal', async () => {
@@ -3102,6 +3354,64 @@ test('an account shows who it is signed in as and signs in with the browser in i
     assert.deepEqual([login.title, login.command, login.profile, login.claudeAccount], ['Sign in · Personal', 'claude auth login', 'shell', 'Personal']);
     assert.equal(calls.filter(c => c.action === 'start').at(-1).payload.card.id, login.id);
     assert.match(elements.get('#toast').textContent, /browser/);
+});
+
+test('an account saves a custom endpoint and keeps its key on the host', async () => {
+    const board = createWorkspace(); board.cards.push(createCard({ profile: 'claude' }));
+    let endpoints = {}, fail = false;
+    const respond = (action, payload) => {
+        if (action !== 'claude-accounts') return null;
+        if (fail) return { error: 'Enter the endpoint as an address.' };
+        if (payload.endpoint) {
+            const { account, url, model, fastModel, contextTokens, key } = payload.endpoint;
+            endpoints = url ? { [account]: { url, model, fastModel, contextTokens, hasKey: !!key } } : {};
+        }
+        return { accounts: ['Local'], signedIn: {}, endpoints };
+    };
+    const { context, calls, elements } = await boot(board, { respond, terminals: true });
+    const open = () => vm.runInContext('openAccountDialog(workspace.cards[0])', context);
+    const submit = async () => { elements.get('#account-form').onsubmit({ preventDefault() {} }); await flush(); };
+    const saves = () => structuredClone(calls.filter(c => c.payload?.endpoint).map(c => c.payload.endpoint));
+    await open();
+    assert.equal(elements.get('#account-endpoint').hidden, true, 'the default account has no endpoint');
+    elements.get('#account-select').value = 'Local'; elements.get('#account-select').onchange();
+    assert.equal(elements.get('#account-endpoint').hidden, false);
+    elements.get('#endpoint-url').value = ' http://localhost:4000 '; elements.get('#endpoint-url').oninput();
+    assert.match(elements.get('#account-status').textContent, /custom endpoint http:\/\/localhost:4000/);
+    assert.equal(elements.get('#account-signin').disabled, true);
+    elements.get('#endpoint-key').value = 'secret'; elements.get('#endpoint-model').value = 'qwen';
+    elements.get('#endpoint-context').value = ' 65536 ';
+    // A refused endpoint keeps the dialog and what was typed.
+    fail = true; await submit();
+    assert.equal(elements.get('#account-dialog').open, true);
+    assert.equal(elements.get('#account-error').hidden, false);
+    assert.equal(elements.get('#endpoint-key').value, 'secret');
+    assert.equal(json(context, '"claudeAccount" in workspace.cards[0]'), false);
+    fail = false; await submit();
+    assert.deepEqual(saves().at(-1), { account: 'Local', url: 'http://localhost:4000', model: 'qwen', fastModel: '', contextTokens: '65536', key: 'secret' });
+    assert.equal(elements.get('#account-dialog').open, false);
+    assert.equal(json(context, 'workspace.cards[0].claudeAccount'), 'Local');
+    assert.doesNotMatch(json(context, 'JSON.stringify(workspace)'), /secret|localhost/);
+    // Reopening shows the endpoint without its key; saving it unchanged sends nothing.
+    const count = saves().length;
+    await open();
+    assert.equal(elements.get('#endpoint-url').value, 'http://localhost:4000');
+    assert.equal(elements.get('#endpoint-context').value, '65536');
+    assert.equal(elements.get('#endpoint-key').value, '');
+    assert.match(elements.get('#endpoint-key').placeholder, /Saved/);
+    elements.get('#endpoint-url').value = 'http://other'; elements.get('#endpoint-url').oninput();
+    assert.doesNotMatch(elements.get('#endpoint-key').placeholder, /Saved/);
+    elements.get('#endpoint-url').value = 'http://localhost:4000'; await submit();
+    assert.equal(saves().length, count);
+    // Changing only the context limit saves it.
+    await open(); elements.get('#endpoint-context').value = '32768'; await submit();
+    assert.equal(saves().length, count + 1);
+    assert.equal(saves().at(-1).contextTokens, '32768');
+    // Clearing the fields removes the endpoint.
+    await open();
+    for (const field of ['url', 'model', 'context']) elements.get(`#endpoint-${field}`).value = '';
+    await submit();
+    assert.deepEqual(saves().at(-1), { account: 'Local', url: '', model: '', fastModel: '', contextTokens: '' });
 });
 
 test('duplicated, reviewed, and requested terminals carry a Claude account; new ones use the default', async () => {
@@ -3770,7 +4080,7 @@ test('hiding the top bar grows the canvas without moving the board, refits termi
     assert.equal(json(context, 'workspace.camera.z'), .65);
     for (const callback of frames.splice(0)) callback();
     assert.equal(json(context, 'resizes.at(-1).rows'), 30, 'running terminals refit to the taller canvas');
-    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')), { topBarHidden: true, terminalTitlesHidden: false });
+    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')), { topBarHidden: true, terminalTitlesHidden: false, createToolbarHidden: false, createToolbarPosition: null });
 
     // Both kinds of chrome hidden: the View menu restores either one.
     button.click(); elements.get('#view-sidebar-toggle').click();
@@ -3913,7 +4223,7 @@ test('terminal title bars hide from the footer or View menu, refit terminals, pe
     assert.equal(elements.get('#titlebars-menu-label').textContent, 'Show terminal title bars');
     for (const callback of frames.splice(0)) callback();
     assert.equal(json(context, 'resizes.at(-1).rows'), 28, 'running terminals take the rows the title bars gave up');
-    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')), { topBarHidden: false, terminalTitlesHidden: true });
+    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')), { topBarHidden: false, terminalTitlesHidden: true, createToolbarHidden: false, createToolbarPosition: null });
     // The View menu restores them too, and neither control touches the top bar or the board.
     elements.get('#view-menu-button').click(); elements.get('#titlebars-menu').click();
     assert.equal(document.body.classList.contains('terminal-titles-hidden'), false);
@@ -3978,6 +4288,118 @@ test('top bar preferences tolerate invalid or blocked storage', async () => {
     assert.doesNotThrow(() => app.elements.get('#titlebars-toggle').click());
     assert.equal(app.document.body.classList.contains('terminal-titles-hidden'), true);
 });
+// The Add to canvas toolbar (#86) measures 45 by 120 at the left edge of a 1100 by 720 canvas.
+function createToolbarApp(app, box = { left: 16, top: 300 }) {
+    app.elements.get('#create-toolbar').getBoundingClientRect = () => ({ ...box, width: 45, height: 120 });
+    return { toolbar: app.elements.get('#create-toolbar'), grip: app.elements.get('#create-toolbar-grip') };
+}
+test('dragging the toolbar grip moves only the toolbar, keeps it in view, and persists its place', async () => {
+    const storage = viewStorage(), board = createWorkspace(); board.cards.push(createCard()); board.camera = { x: 30, y: 50, z: .65 };
+    const app = await boot(board, { localStorage: storage });
+    const { context, calls } = app, { toolbar, grip } = createToolbarApp(app);
+    const before = json(context, '{ cards: workspace.cards, camera: workspace.camera, selection: [...selection] }');
+    assert.equal(toolbar.classList.contains('placed'), false, 'the toolbar starts at its default spot');
+    let stopped = false;
+    grip.dispatch('pointerdown', { clientX: 30, clientY: 250, stopPropagation() { stopped = true; } });
+    assert.equal(stopped, true, 'the canvas never sees a grip drag');
+    grip.dispatch('pointermove', { clientX: 32, clientY: 251 });
+    assert.equal(toolbar.classList.contains('placed'), false, 'a click-sized wobble does not move it');
+    // Left 516 and top 200: fractions of the 1039 by 557 pixels its edges may range over.
+    grip.dispatch('pointermove', { clientX: 530, clientY: 150 });
+    assert.equal(toolbar.classList.contains('placed'), true);
+    assert.deepEqual(json(context, 'viewPreferences.createToolbarPosition'), { x: .4889, y: .2962 });
+    grip.dispatch('pointerup', { clientX: 530, clientY: 150 });
+    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.view.v1')).createToolbarPosition, { x: .4889, y: .2962 });
+    // Past any edge it stops at the edge, so a later window size still shows it.
+    for (const [clientX, clientY, place] of [[9000, 9000, { x: 1, y: 1 }], [-9000, -9000, { x: 0, y: 0 }]]) {
+        grip.dispatch('pointerdown', { clientX: 30, clientY: 250 });
+        grip.dispatch('pointermove', { clientX, clientY });
+        grip.dispatch('pointerup', { clientX, clientY });
+        assert.deepEqual(json(context, 'viewPreferences.createToolbarPosition'), place);
+    }
+    assert.deepEqual(json(context, '{ cards: workspace.cards, camera: workspace.camera, selection: [...selection] }'), before, 'the board stays put');
+    assert.equal(json(context, 'boardHistory.undo.length'), 0, 'moving the toolbar adds no undo history');
+    assert.deepEqual(calls.map(call => call.action), ['initialize'], 'moving the toolbar neither autosaves nor touches terminals');
+
+    // The arrow keys move it 16 pixels, 64 with Shift; Home and a double-click put it back.
+    let prevented = false;
+    grip.dispatch('keydown', { key: 'ArrowRight', preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.deepEqual(json(context, 'viewPreferences.createToolbarPosition'), { x: .0231, y: .4758 });
+    grip.dispatch('keydown', { key: 'ArrowDown', shiftKey: true });
+    assert.deepEqual(json(context, 'viewPreferences.createToolbarPosition'), { x: .0077, y: .5907 });
+    grip.dispatch('keydown', { key: 'ArrowDown', ctrlKey: true });
+    assert.deepEqual(json(context, 'viewPreferences.createToolbarPosition'), { x: .0077, y: .5907 }, 'shortcuts with modifiers pass through');
+    const restarted = await boot(createWorkspace(), { localStorage: storage });
+    assert.equal(restarted.elements.get('#create-toolbar').classList.contains('placed'), true, 'its place survives a restart');
+    grip.dispatch('keydown', { key: 'Home' });
+    assert.equal(json(context, 'viewPreferences.createToolbarPosition'), null);
+    assert.equal(toolbar.classList.contains('placed'), false);
+    grip.dispatch('keydown', { key: 'ArrowUp' });
+    grip.dispatch('dblclick');
+    assert.equal(toolbar.classList.contains('placed'), false);
+    assert.equal(JSON.parse(storage.getItem('terminal-canvas.view.v1')).createToolbarPosition, null);
+});
+test('the toolbar hides from its tab, shows again from the View menu, and its tools keep working', async () => {
+    const storage = viewStorage(), board = createWorkspace(); board.cards.push(createCard());
+    const app = await boot(board, { localStorage: storage });
+    const { context, elements, document, calls } = app, { toolbar, grip } = createToolbarApp(app);
+    const cards = json(context, 'workspace.cards');
+    const viewport = elements.get('#viewport');
+    navigationKey(context, 'r', { key: 'r', target: viewport });
+    assert.equal(json(context, 'activeTool'), 'rect');
+    toolbar.append(grip); grip.focus();
+    elements.get('#create-toolbar-hide').click();
+    assert.equal(toolbar.hidden, true);
+    assert.equal(json(context, 'activeTool'), 'select', 'no drawing tool stays on out of sight');
+    assert.equal(document.activeElement, elements.get('#view-menu-button'), 'focus goes where the toolbar comes back');
+    assert.match(elements.get('#toast').textContent, /View/);
+    assert.equal(elements.get('#create-toolbar-menu-label').textContent, 'Show Add to canvas toolbar');
+    assert.equal(elements.get('#create-toolbar-menu').getAttribute('aria-checked'), 'true');
+    assert.equal(JSON.parse(storage.getItem('terminal-canvas.view.v1')).createToolbarHidden, true);
+    navigationKey(context, 'n', { key: 'n', target: viewport });
+    assert.equal(json(context, 'activeTool'), 'note', 'tool shortcuts still work while it is hidden');
+    const restarted = await boot(createWorkspace(), { localStorage: storage });
+    assert.equal(restarted.elements.get('#create-toolbar').hidden, true, 'hiding survives a restart');
+
+    elements.get('#view-menu-button').click();
+    elements.get('#create-toolbar-menu').click();
+    assert.equal(toolbar.hidden, false);
+    assert.equal(elements.get('#view-menu').hidden, true, 'choosing the item closes the menu');
+    assert.equal(elements.get('#create-toolbar-menu-label').textContent, 'Hide Add to canvas toolbar');
+    assert.equal(elements.get('#create-toolbar-menu').getAttribute('aria-checked'), 'false');
+    navigationKey(context, 'a', { key: 'a', target: viewport });
+    assert.equal(json(context, 'activeTool'), 'arrow');
+    elements.get('#view-menu-button').click();
+    elements.get('#create-toolbar-menu').click();
+    assert.equal(toolbar.hidden, true, 'the View menu hides it too');
+    assert.deepEqual(json(context, 'workspace.cards'), cards, 'hiding never changes the board layout');
+    assert.equal(json(context, 'boardHistory.undo.length'), 0);
+    assert.deepEqual(calls.map(call => call.action), ['initialize'], 'hiding neither autosaves nor stops terminals');
+});
+test('toolbar preferences ignore invalid storage and survive blocked storage', async () => {
+    for (const value of ['{"createToolbarHidden":"true"}', '{"createToolbarPosition":{"x":2,"y":0}}', '{"createToolbarPosition":{"x":"0.5","y":0.5}}',
+        '{"createToolbarPosition":[0,0]}', '{"createToolbarPosition":{"x":0.5}}', '{"createToolbarPosition":{"x":-0.1,"y":0.5}}']) {
+        const app = await boot(createWorkspace(), { localStorage: viewStorage(value) });
+        assert.equal(app.elements.get('#create-toolbar').hidden, false, value);
+        assert.equal(app.elements.get('#create-toolbar').classList.contains('placed'), false, value);
+    }
+    const valid = await boot(createWorkspace(), { localStorage: viewStorage('{"createToolbarPosition":{"x":1,"y":0,"extra":true}}') });
+    assert.deepEqual(json(valid.context, 'viewPreferences.createToolbarPosition'), { x: 1, y: 0 });
+    const app = await boot(createWorkspace(), { localStorage: { getItem() { throw Error('blocked'); }, setItem() { throw Error('full'); } } });
+    const { grip } = createToolbarApp(app);
+    assert.doesNotThrow(() => app.elements.get('#create-toolbar-hide').click());
+    assert.equal(app.elements.get('#create-toolbar').hidden, true);
+    assert.doesNotThrow(() => grip.dispatch('keydown', { key: 'ArrowRight' }));
+});
+test('the toolbar tab follows the eight creation tools and the View menu restores the toolbar', () => {
+    const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
+    const toolbar = html.match(/<div id="create-toolbar"[\s\S]*?<div class="toolbar-tab">([\s\S]*?)<\/div><\/div>/);
+    assert.ok(toolbar, 'the tab is the last child of the toolbar, so the tools keep their order');
+    assert.equal([...toolbar[0].split('<div class="toolbar-tab">')[0].matchAll(/<button/g)].length, 8);
+    assert.match(toolbar[1], /id="create-toolbar-grip"[^>]*aria-label="Move toolbar"[\s\S]*?id="create-toolbar-hide"[^>]*aria-label="Hide toolbar"/);
+    assert.match(html, /id="view-menu"[\s\S]*?id="create-toolbar-menu"[^>]*role="menuitemcheckbox"[^>]*aria-controls="create-toolbar"/);
+});
 test('View menu markup sits in the footer, outside the chrome it hides', () => {
     const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
     const footer = html.match(/<footer>[\s\S]*?<\/footer>/)?.[0];
@@ -4027,7 +4449,7 @@ test('Ctrl+Alt+Shift+arrow keys on the board select the nearest terminal without
     let now = state();
     assert.equal(now.selected, id('A'));
     assert.deepEqual(now.highlighted, [id('A')]);
-    assert.deepEqual(now.camera, { x: 100, y: 72, z: .8 }, 'selection reveals the terminal below its newly visible style toolbar');
+    assert.deepEqual(now.camera, { x: 100, y: 48, z: .8 }, 'a selected terminal brings up no style toolbar, so the view stays');
     assert.ok(viewport.focusCount >= 1, 'the keyboard stays on the board');
     // B is far to the right, beyond the view: the canvas pans just enough, keeping zoom.
     navigationKey(context, 'ArrowRight', NAV_CHORD);
@@ -4035,7 +4457,7 @@ test('Ctrl+Alt+Shift+arrow keys on the board select the nearest terminal without
     assert.equal(now.selected, id('B'));
     assert.deepEqual(now.highlighted, [id('B')]);
     assert.equal(now.camera.z, .8);
-    assert.equal(now.camera.y, 72);
+    assert.equal(now.camera.y, 48);
     assert.equal(now.camera.x + (2000 + 660) * .8, 1100 - 24, 'the right edge lands just inside the view');
     // No terminal further right: the selection stays where it is.
     navigationKey(context, 'ArrowRight', NAV_CHORD);
@@ -4240,7 +4662,7 @@ test('a terminal revealed from the keyboard clears the minimap and toolbars', as
     assert.equal(camera.z, 1);
     const shown = { x: camera.x + 500, y: camera.y + 900, w: 660, h: 430 };
     const overlays = json(context, 'canvasOverlays()');
-    assert.equal(overlays.length, 4, 'terminal selection now shows the style toolbar too');
+    assert.equal(overlays.length, 3, 'terminal selection shows no style toolbar');
     for (const box of overlays) assert.equal(vm.runInContext('Geometry', context).intersects(shown, box), false, JSON.stringify({ shown, box }));
     assert.ok(shown.x >= 24 && shown.y >= 24 && shown.x + shown.w <= 1100 - 24 && shown.y + shown.h <= 720 - 24, JSON.stringify(shown));
 });
@@ -4517,7 +4939,7 @@ test('switcher live titles and reveal preserve terminal colors, themes, and runn
     elements.get('#terminal-switcher').dispatch('keydown', { key: 'Enter' });
     assert.equal(json(context, 'selected'), active);
     assert.equal(json(context, 'workspace.camera.z'), .65);
-    assert.equal(elements.get('#terminal-theme').value, 'paper');
+    assert.equal(elements.get('#terminal-style').hidden, true, 'revealing a terminal never opens its color and theme picker');
     assert.ok(live[1].element.classList.contains('color-red'));
     assert.deepEqual(live.map(s => s.terminal.options.theme.background), ['#101827', '#faf7f0']);
     for (let i = 0; i < live.length; i++) {
@@ -5477,4 +5899,353 @@ test('Arrange leaves pinned terminals in the dock, and their outlines follow the
     const ghost = elements.get('#world').children.find(child => child.className === 'pinned-ghost' && child.isConnected);
     vm.runInContext('Object.assign(findCard(ids[0]), { x: 3000, y: 50 }); renderCardGeometry(findCard(ids[0]))', context);
     assert.deepEqual([ghost.style.left, ghost.style.top], ['3000px', '50px']);
+});
+
+// Bundles: terminals sharing one card. The canvas fills the 1100 x 720 view, at zoom 1 from the origin.
+function bundleView(elements) {
+    elements.get('#viewport').getBoundingClientRect = () => ({ left: 0, top: 0, right: 1100, bottom: 720, width: 1100, height: 720 });
+}
+const bundleFrames = elements => elements.get('#world').children.filter(child => child.className === 'bundle-frame' && child.isConnected);
+const styleBox = (context, id) => json(context, `(s => [s.left, s.top, s.width, s.height])(sessions.get(${JSON.stringify(id)}).element.style)`);
+const cardHas = (context, id, name) => json(context, `sessions.get(${JSON.stringify(id)}).element.classList.contains(${JSON.stringify(name)})`);
+const pointerDrag = (element, from, to, extra = {}) => {
+    element.dispatch('pointerdown', { clientX: from[0], clientY: from[1] });
+    element.dispatch('pointermove', { clientX: to[0], clientY: to[1], ...extra });
+    element.dispatch('pointerup', { clientX: to[0], clientY: to[1], ...extra });
+};
+
+test('a terminal dropped on another bundles them in splits and tabs, as undo steps, and leaves when dragged out', async () => {
+    const board = splitBoard(0, 1000, 2000), [a, b, c] = board.cards.map(card => card.id);
+    board.camera = { x: 0, y: 0, z: 1 };
+    const { elements, context } = await boot(board);
+    bundleView(elements);
+    const header = id => vm.runInContext(`sessions.get(${JSON.stringify(id)}).element.querySelector('.card-header')`, context);
+    // Dropped near a's right edge, b goes on a's right: the indicator covers that half of a.
+    header(b).dispatch('pointerdown', { clientX: 1100, clientY: 20 });
+    header(b).dispatch('pointermove', { clientX: 600, clientY: 200 });
+    const indicator = elements.get('#bundle-drop');
+    assert.deepEqual([indicator.hidden, indicator.style.left, indicator.style.width], [false, '330px', '330px']);
+    header(b).dispatch('pointerup', { clientX: 600, clientY: 200 });
+    assert.equal(indicator.hidden, true);
+    assert.deepEqual(json(context, 'activeCanvas.bundles.map(bundle => bundle.layout)'),
+        [{ orientation: 'row', children: [{ cardId: a }, { cardId: b }], sizes: [.5, .5] }]);
+    // Both share one card twice as wide where a was; each shows in its pane below the bundle's header.
+    for (const id of [a, b]) assert.deepEqual(json(context, `(c => [c.x, c.y, c.w, c.h])(findCard(${JSON.stringify(id)}))`), [0, 0, 1320, 430]);
+    assert.deepEqual(styleBox(context, a), ['6px', '30px', '651px', '394px']);
+    assert.deepEqual(styleBox(context, b), ['663px', '30px', '651px', '394px']);
+    assert.equal(cardHas(context, b, 'bundled'), true);
+    const [frame] = bundleFrames(elements);
+    assert.deepEqual([frame.style.left, frame.style.width, frame.children[0].children[0].textContent], ['0px', '1320px', '2 terminals']);
+    assert.equal(json(context, 'boardHistory.undo.length'), 1, 'the move was replaced by the bundling step');
+    assert.deepEqual(json(context, '[...selection].sort()'), [a, b].sort(), 'selecting a terminal selects its bundle');
+    assert.equal(elements.get('#selection-box').hidden, true, 'the bundle frame shows the selection');
+    // In the middle of b's pane, c joins it as a tab, shown below the tab strip; selecting b shows b again.
+    header(c).dispatch('pointerdown', { clientX: 2100, clientY: 20 });
+    header(c).dispatch('pointermove', { clientX: 988, clientY: 227 });
+    assert.equal(indicator.classList.contains('tab'), true);
+    header(c).dispatch('pointerup', { clientX: 988, clientY: 227 });
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout'),
+        { orientation: 'row', children: [{ cardId: a }, { cardId: c, tabs: [b, c] }], sizes: [.5, .5] });
+    assert.deepEqual(styleBox(context, c), ['663px', '59px', '651px', '365px']);
+    assert.deepEqual([cardHas(context, b, 'bundle-tab-hidden'), cardHas(context, c, 'bundle-tab-hidden')], [true, false]);
+    const strip = frame.children.find(child => child.className === 'dock-tab-strip bundle-tab-strip');
+    assert.deepEqual(strip.children.map(tab => [tab.dataset.id, tab.attributes.get('aria-selected')]), [[b, 'false'], [c, 'true']]);
+    vm.runInContext(`select(${JSON.stringify(b)})`, context);
+    assert.equal(json(context, 'activeCanvas.bundles[0].layout.children[1].cardId'), b);
+    assert.deepEqual([cardHas(context, b, 'bundle-tab-hidden'), cardHas(context, c, 'bundle-tab-hidden')], [false, true]);
+    vm.runInContext(`markCanvasActivity(sessions.get(${JSON.stringify(c)}), 'New output')`, context);
+    assert.equal(strip.children[1].dataset.state, 'New output', 'a hidden tab shows new output');
+    // Connectors meet each terminal's pane, and keyboard navigation moves between panes.
+    assert.deepEqual(json(context, `attachTarget(${JSON.stringify(a)}).bounds`), { x: 6, y: 30, w: 651, h: 394 });
+    vm.runInContext(`select(${JSON.stringify(a)}); navigateTerminals('right')`, context);
+    assert.equal(json(context, 'selected'), b);
+    // Saved with its canvas; undo and redo step through the bundling without touching processes.
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(saved.canvases[0].bundles, json(context, 'activeCanvas.bundles'));
+    vm.runInContext('undo()', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout'), { orientation: 'row', children: [{ cardId: a }, { cardId: b }], sizes: [.5, .5] });
+    assert.deepEqual(json(context, `(c => [c.x, c.y, c.w])(findCard(${JSON.stringify(c)}))`), [2000, 0, 660]);
+    assert.deepEqual([cardHas(context, c, 'bundled'), styleBox(context, c)[0]], [false, '2000px']);
+    vm.runInContext('redo()', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout.children[1].tabs'), [b, c]);
+    // Dragged out of the bundle onto the canvas, a lands under the pointer at the size of its pane.
+    vm.runInContext('workspace.camera = { x: 0, y: 0, z: 1 }; renderCamera()', context);
+    header(a).dispatch('pointerdown', { clientX: 100, clientY: 50 });
+    header(a).dispatch('pointermove', { clientX: 1000, clientY: 700 });
+    assert.equal(elements.get('#viewport').classList.contains('dock-unpin'), true);
+    header(a).dispatch('pointerup', { clientX: 1000, clientY: 700 });
+    assert.deepEqual(json(context, `(c => [c.x, c.y, c.w, c.h])(findCard(${JSON.stringify(a)}))`), [1000 - 325.5, 680, 651, 394]);
+    assert.deepEqual(json(context, 'activeCanvas.bundles.map(bundle => bundle.layout)'), [{ cardId: b, tabs: [b, c] }]);
+    assert.equal(cardHas(context, a, 'bundled'), false);
+    // Released over its own bundle, away from the other panes, a terminal stays.
+    header(b).dispatch('pointerdown', { clientX: 700, clientY: 20 });
+    header(b).dispatch('pointermove', { clientX: 1200, clientY: 15 });
+    header(b).dispatch('pointerup', { clientX: 1200, clientY: 15 });
+    assert.deepEqual(json(context, 'activeCanvas.bundles.map(bundle => bundle.layout)'), [{ cardId: b, tabs: [b, c] }]);
+    // Closing a terminal ends a bundle left with one; the other keeps the card.
+    vm.runInContext(`removeCard(findCard(${JSON.stringify(c)}))`, context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles'), []);
+    assert.deepEqual([cardHas(context, b, 'bundled'), bundleFrames(elements).length], [false, 0]);
+    assert.deepEqual(json(context, `(c => [c.x, c.w])(findCard(${JSON.stringify(b)}))`), [0, 1320]);
+    assert.equal(json(context, '"bundles" in workspaceSnapshot().canvases[0]'), false);
+});
+
+test('a bundle moves, resizes, arranges, and saves as one card, and its dividers resize its panes', async () => {
+    const board = splitBoard(0, 700, 2000), [a, b, c] = board.cards.map(card => card.id);
+    board.camera = { x: 0, y: 0, z: 1 };
+    board.cards[1].y = 999;
+    board.items.push({ id: 'wire', type: 'line', start: { id: 'note' }, end: { id: b }, arrow: true });
+    board.canvases = [{ id: 'canvas-0', name: 'Project', camera: board.camera, cardIds: [a, b, c], itemIds: ['note', 'wire'],
+        bundles: [{ id: 'bundle-1', layout: { orientation: 'column', children: [{ cardId: a }, { cardId: b }], sizes: [.5, .5] } }] }];
+    board.activeCanvas = 'canvas-0';
+    const { elements, context, calls } = await boot(board);
+    bundleView(elements);
+    // Loading gives every terminal the first one's card.
+    assert.deepEqual(json(context, `(c => [c.x, c.y])(findCard(${JSON.stringify(b)}))`), [0, 0]);
+    assert.deepEqual(json(context, `attachTarget(${JSON.stringify(b)}).bounds`), { x: 6, y: 230, w: 648, h: 194 });
+    const [frame] = bundleFrames(elements), [header, resize, divider] = frame.children;
+    // The bundle's own header moves both terminals; Alt places them freely. With b selected, b moves
+    // first, and still lands in its pane of the moved bundle.
+    vm.runInContext(`select(${JSON.stringify(b)})`, context);
+    pointerDrag(header, [100, 10], [300, 110], { altKey: true });
+    for (const id of [a, b]) assert.deepEqual(json(context, `(c => [c.x, c.y])(findCard(${JSON.stringify(id)}))`), [200, 100]);
+    assert.deepEqual([frame.style.left, frame.style.top], ['200px', '100px']);
+    assert.deepEqual([styleBox(context, a), styleBox(context, b)], [['206px', '130px', '648px', '194px'], ['206px', '330px', '648px', '194px']]);
+    pointerDrag(resize, [860, 530], [1060, 630], { altKey: true });
+    for (const id of [a, b]) assert.deepEqual(json(context, `(c => [c.w, c.h])(findCard(${JSON.stringify(id)}))`), [860, 530]);
+    assert.deepEqual(styleBox(context, b), ['206px', '380px', '848px', '244px']);
+    assert.deepEqual([divider.attributes.get('role'), divider.attributes.get('aria-orientation')], ['separator', 'horizontal']);
+    divider.dispatch('keydown', { key: 'ArrowDown' });
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout.sizes').map(size => Math.round(size * 100) / 100), [.55, .45]);
+    assert.equal(json(context, 'boardHistory.undo.length'), 3, 'moving, resizing, and the divider are undo steps');
+    vm.runInContext('undo()', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout.sizes'), [.5, .5]);
+    vm.runInContext('redo()', context);
+    // Arranged as one card beside c, from the corner they share.
+    vm.runInContext('arrange()', context);
+    const arranged = json(context, `${JSON.stringify([a, b, c])}.map(id => (c => [c.x, c.y])(findCard(id)))`);
+    assert.deepEqual(arranged, [[200, 0], [200, 0], [200 + 860 + 60, 0]]);
+    // A reload keeps the bundle, and Electron-era readers would see overlapping, valid cards.
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(saved.canvases[0].bundles, [{ id: 'bundle-1', layout: { orientation: 'column', children: [{ cardId: a }, { cardId: b }],
+        sizes: json(context, 'activeCanvas.bundles[0].layout.sizes') } }]);
+    assert.deepEqual(saved.cards.slice(0, 2).map(card => [card.x, card.y, card.w, card.h]), [[200, 0, 860, 530], [200, 0, 860, 530]]);
+    context.saved = saved;
+    vm.runInContext('loadWorkspace(saved)', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles'), saved.canvases[0].bundles);
+    assert.equal(bundleFrames(elements).length, 1);
+    // Pinning takes a terminal out of its bundle at the size of its pane, and ends a bundle of two.
+    vm.runInContext(`pinTerminal(${JSON.stringify(b)})`, context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles'), []);
+    assert.deepEqual(json(context, `(c => [c.w, c.h])(findCard(${JSON.stringify(b)}))`), [848, 280]);
+    assert.equal(calls.filter(call => ['start', 'stop'].includes(call.action)).length, 0, 'bundling never starts or stops a terminal');
+});
+
+test('the Bundle button puts selected terminals side by side, and Unbundle returns them without overlaps', async () => {
+    const board = splitBoard(0, 700, 2000), [a, b, c] = board.cards.map(card => card.id);
+    board.camera = { x: 0, y: 0, z: 1 };
+    const { elements, context } = await boot(board);
+    bundleView(elements);
+    context.ids = [a, b, c];
+    vm.runInContext('setSelection(ids); select(ids[1], { additive: true }); select(ids[1], { additive: true })', context);
+    assert.equal(elements.get('#terminal-bundle').hidden, false);
+    elements.get('#terminal-bundle').click();
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout'), { orientation: 'row', children: [{ cardId: a }, { cardId: b }, { cardId: c }], sizes: [1 / 3, 1 / 3, 1 / 3] });
+    // The card starts where the selected terminal was.
+    assert.deepEqual(json(context, `(c => [c.x, c.w, c.h])(findCard(ids[2]))`), [700, 1980, 430]);
+    assert.equal(elements.get('#terminal-bundle').hidden, true, 'one whole bundle needs no button');
+    const [frame] = bundleFrames(elements);
+    frame.children[0].children[1].click();
+    assert.deepEqual(json(context, 'activeCanvas.bundles'), []);
+    const cards = json(context, 'ids.map(id => (c => ({ x: c.x, y: c.y, w: c.w, h: c.h }))(findCard(id)))');
+    for (const card of cards) assert.deepEqual([card.w >= 400, card.h >= 280], [true, true]);
+    for (const [index, first] of cards.entries()) for (const second of cards.slice(index + 1)) {
+        assert.equal(first.x + first.w <= second.x || second.x + second.w <= first.x, true, 'side by side without overlapping');
+    }
+    assert.deepEqual(json(context, '[...selection].sort()'), [a, b, c].sort());
+    vm.runInContext('undo()', context);
+    assert.equal(json(context, 'activeCanvas.bundles.length'), 1);
+    vm.runInContext('undo()', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles'), []);
+    assert.deepEqual(json(context, 'ids.map(id => findCard(id).x)'), [0, 700, 2000]);
+});
+
+test('a terminal joining a bundle on its left or top side takes the bundle\'s place, not the other way round', async () => {
+    const board = splitBoard(0, 1000, 2000, 3000), [a, b, c, d] = board.cards.map(card => card.id);
+    board.camera = { x: 0, y: 0, z: 1 };
+    const { elements, context } = await boot(board);
+    bundleView(elements);
+    context.ids = [a, b, c, d];
+    vm.runInContext('bundleTerminal(ids[1], ids[0], "right")', context);
+    const rect = id => json(context, `(c => [c.x, c.y, c.w, c.h])(findCard(${JSON.stringify(id)}))`);
+    const bundle = rect(a);
+    // c becomes the bundle's first terminal; the bundle stays where it was.
+    vm.runInContext('bundleTerminal(ids[2], ids[0], "left")', context);
+    assert.deepEqual(json(context, 'activeCanvas.bundles[0].layout.children.map(child => child.cardId)'), [c, a, b]);
+    for (const id of [a, b, c]) assert.deepEqual(rect(id), bundle, id);
+    const [frame] = bundleFrames(elements);
+    assert.deepEqual([frame.style.left, frame.style.width], ['0px', '1320px']);
+    assert.equal(styleBox(context, c)[0], '6px', 'c shows in the leftmost pane');
+    vm.runInContext('bundleTerminal(ids[3], ids[2], "top")', context);
+    for (const id of [a, b, c, d]) assert.deepEqual(rect(id), bundle, id);
+    assert.deepEqual(styleBox(context, d).slice(0, 2), ['6px', '30px']);
+    vm.runInContext('undo(); undo()', context);
+    assert.deepEqual([rect(c)[0], rect(d)[0]], [2000, 3000]);
+    for (const id of [a, b]) assert.deepEqual(rect(id), bundle, id);
+});
+
+// Location snapshots (#99): Ctrl/Cmd+Shift+digit saves the view to a slot, Ctrl/Cmd+digit jumps to it.
+const locationKey = (context, slot, values = {}) => navigationKey(context, String(slot), { code: `Digit${slot}`, ctrlKey: true, ...values });
+test('a saved location brings back its camera and canvas, and pressing it again goes back', async () => {
+    const board = twoCanvases(), app = await boot(board);
+    const { context, elements } = app;
+    context.viewport = elements.get('#viewport');
+    vm.runInContext('workspace.camera = { x: -320, y: 140, z: .6 }; renderCamera()', context);
+    assert.equal(locationKey(context, 1, { shiftKey: true, key: '!' }).prevented, true);
+    assert.match(elements.get('#toast').textContent, /Saved location 1 on “Project 0”\. Press Ctrl\+1/);
+    vm.runInContext('workspace.camera = { x: 900, y: 900, z: 1.2 }; renderCamera()', context);
+    assert.equal(locationKey(context, 1).prevented, true);
+    assert.deepEqual(json(context, 'workspace.camera'), { x: -320, y: 140, z: .6 });
+    assert.equal(app.document.activeElement, elements.get('#viewport'));
+    // Again: back to where the jump started, and again to the slot.
+    locationKey(context, 1);
+    assert.deepEqual(json(context, 'workspace.camera'), { x: 900, y: 900, z: 1.2 });
+    locationKey(context, 1);
+    assert.deepEqual(json(context, 'workspace.camera'), { x: -320, y: 140, z: .6 });
+    // Another canvas: the jump switches to it, and pressing it again returns to the first.
+    vm.runInContext('switchCanvas("canvas-1"); workspace.camera = { x: 5, y: 6, z: 1 }', context);
+    locationKey(context, 2, { shiftKey: true, metaKey: true, ctrlKey: false });
+    vm.runInContext('switchCanvas("canvas-0"); workspace.camera = { x: 1, y: 2, z: 1 }', context);
+    locationKey(context, 2);
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1');
+    assert.deepEqual(json(context, 'workspace.camera'), { x: 5, y: 6, z: 1 });
+    locationKey(context, 2);
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-0');
+    assert.deepEqual(json(context, 'workspace.camera'), { x: 1, y: 2, z: 1 });
+    assert.deepEqual(json(context, 'workspaceSnapshot().locations'), [
+        { slot: 1, canvasId: 'canvas-0', camera: { x: -320, y: 140, z: .6 } },
+        { slot: 2, canvasId: 'canvas-1', camera: { x: 5, y: 6, z: 1 } }
+    ]);
+    // An empty slot, a held key, Alt (AltGr), and a locked canvas do nothing.
+    locationKey(context, 7);
+    assert.match(elements.get('#toast').textContent, /Location 7 is empty\. Press Ctrl\+Shift\+7/);
+    assert.deepEqual(json(context, 'workspace.camera'), { x: 1, y: 2, z: 1 });
+    locationKey(context, 2, { repeat: true });
+    assert.equal(locationKey(context, 2, { altKey: true }).prevented, false);
+    elements.get('#canvas-dialog').open = true;
+    locationKey(context, 2);
+    elements.get('#canvas-dialog').open = false;
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-0');
+});
+test('location slots survive save and reload, and a slot on a deleted canvas fails gracefully', async () => {
+    const board = twoCanvases();
+    board.locations = [
+        { slot: 3, canvasId: 'canvas-1', camera: { x: 40, y: 50, z: 1.1 }, name: 'Logs', cardId: board.cards[1].id },
+        { slot: 5, canvasId: 'missing', camera: { x: 0, y: 0, z: 1 } }
+    ];
+    const { context, elements, calls } = await boot(board);
+    context.viewport = elements.get('#viewport');
+    assert.deepEqual(json(context, 'workspaceSnapshot().locations'), [board.locations[0]]);
+    // A save writes the slots for the host to validate; reopening that file restores them.
+    const saved = json(context, 'workspaceSnapshot()');
+    const reopened = await boot(saved);
+    assert.deepEqual(json(reopened.context, 'workspaceSnapshot().locations'), [board.locations[0]]);
+    assert.equal(calls.filter(call => call.action === 'start').length, 0);
+    // The canvas goes away under the slot (here, by a desktop layout without it).
+    vm.runInContext("canvasStates = canvasStates.filter(canvas => canvas.id !== 'canvas-1')", context);
+    locationKey(context, 3);
+    assert.match(elements.get('#toast').textContent, /Location 3 was on a canvas that no longer exists/);
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-0');
+    assert.deepEqual(json(context, 'locations'), []);
+    assert.equal(json(context, 'workspaceSnapshot().locations ?? null'), null);
+});
+test('deleting a canvas drops its location slots', async () => {
+    const board = twoCanvases();
+    board.locations = [{ slot: 1, canvasId: 'canvas-0', camera: { x: 0, y: 0, z: 1 } }, { slot: 2, canvasId: 'canvas-1', camera: { x: 0, y: 0, z: 1 } }];
+    const { context } = await boot(board, { respond: action => action === 'stop' ? { ok: true } : undefined });
+    vm.runInContext('confirmAction = async () => true', context);
+    await vm.runInContext('deleteCanvas()', context);
+    assert.deepEqual(json(context, 'canvasStates.map(canvas => canvas.id)'), ['canvas-1']);
+    assert.deepEqual(json(context, 'locations.map(location => location.slot)'), [2]);
+});
+test('location keys are reserved in terminals, remember the terminal, and type in it again after the jump', async () => {
+    const board = twoCanvases();
+    const { context, elements } = await boot(board, { terminals: true });
+    context.viewport = elements.get('#viewport');
+    const id = board.cards[1].id;
+    vm.runInContext(`switchCanvas("canvas-1"); Object.assign(sessions.get(${JSON.stringify(id)}), { status: 'running' })`, context);
+    const terminal = vm.runInContext(`sessions.get(${JSON.stringify(id)}).terminal`, context);
+    const inside = insideTerminal(id);
+    for (const values of [{ ctrlKey: true }, { metaKey: true }, { ctrlKey: true, shiftKey: true }]) {
+        assert.equal(terminal.keyHandler({ type: 'keydown', key: '4', code: 'Digit4', altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, ...values }), false);
+    }
+    // Plain digits, Ctrl+Alt (AltGr) digits, and Ctrl+0 (text size) are not location keys.
+    assert.equal(terminal.keyHandler({ type: 'keydown', key: '4', code: 'Digit4', altKey: false, shiftKey: false, ctrlKey: false, metaKey: false }), true);
+    assert.equal(terminal.keyHandler({ type: 'keydown', key: '{', code: 'Digit7', altKey: true, shiftKey: false, ctrlKey: true, metaKey: false }), true);
+    locationKey(context, 4, { shiftKey: true, target: inside });
+    assert.deepEqual(json(context, 'locations[0]'), { slot: 4, canvasId: 'canvas-1', camera: board.canvases[1].camera, cardId: id });
+    vm.runInContext('switchCanvas("canvas-0"); selected = null; selection = new Set()', context);
+    locationKey(context, 4);
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1');
+    assert.equal(json(context, 'selected'), id, 'the jump types in the terminal it was saved from');
+});
+test('a single-board workspace starts keeping canvas metadata when it saves a location', async () => {
+    const board = createWorkspace(); board.cards.push(createCard());
+    const { context, elements } = await boot(board);
+    context.viewport = elements.get('#viewport');
+    assert.equal(json(context, 'workspaceSnapshot().canvases ?? null'), null);
+    locationKey(context, 1, { shiftKey: true });
+    const snapshot = json(context, 'workspaceSnapshot()');
+    assert.equal(snapshot.canvases.length, 1);
+    assert.deepEqual(snapshot.locations, [{ slot: 1, canvasId: snapshot.canvases[0].id, camera: board.camera }]);
+});
+test('the View menu lists location slots to jump to, name, and clear', async () => {
+    const board = twoCanvases();
+    board.locations = [{ slot: 2, canvasId: 'canvas-1', camera: { x: 7, y: 8, z: 1 } }, { slot: 6, canvasId: 'canvas-0', camera: { x: 1, y: 1, z: 1 }, name: 'Overview' }];
+    const { context, elements, document } = await boot(board);
+    context.viewport = elements.get('#viewport');
+    const button = elements.get('#view-menu-button'), list = elements.get('#view-locations');
+    button.click();
+    const rows = () => list.children.map(row => row.children?.[0]?.textContent ?? row.textContent);
+    assert.deepEqual(rows(), ['2  Location 2 · Project 1', '6  Overview · Project 0']);
+    list.children[0].children[0].click();
+    assert.equal(elements.get('#view-menu').hidden, true);
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1');
+    assert.deepEqual(json(context, 'workspace.camera'), { x: 7, y: 8, z: 1 });
+    // Name a slot in its dialog; an empty name returns to its number.
+    button.click();
+    list.children[0].children[1].click();
+    assert.equal(elements.get('#location-dialog').open, true);
+    assert.equal(elements.get('#location-dialog-title').textContent, 'Name location 2');
+    elements.get('#location-name').value = '  Build logs ';
+    elements.get('#location-form').onsubmit({ preventDefault() {} });
+    assert.equal(elements.get('#location-dialog').open, false);
+    assert.equal(json(context, 'workspaceSnapshot().locations[0].name'), 'Build logs');
+    vm.runInContext('openLocationDialog(2)', context);
+    elements.get('#location-name').value = '   ';
+    elements.get('#location-form').onsubmit({ preventDefault() {} });
+    assert.equal(json(context, 'workspaceSnapshot().locations[0].name ?? null'), null);
+    // Clear keeps the menu open on the next slot.
+    button.click();
+    list.children[0].children[2].click();
+    assert.deepEqual(rows(), ['6  Overview · Project 0']);
+    assert.equal(list.children[0].children[0].focusCount, 1, 'the keyboard moves to the next slot');
+    list.children[0].children[2].click();
+    assert.deepEqual(rows(), ['No saved locations yet.']);
+    assert.equal(document.activeElement, button);
+    assert.equal(json(context, 'workspaceSnapshot().locations ?? null'), null);
+});
+test('a browser layout edit keeps the desktop location slots', async () => {
+    const board = twoCanvases();
+    board.locations = [{ slot: 1, canvasId: 'canvas-1', camera: { x: 7, y: 8, z: 1 } }];
+    const { context, calls } = await boot(board, { respond: (action, payload) => action === 'remote-layout-save' ? { workspace: payload.workspace } : null });
+    vm.runInContext('layoutDigest = async () => "digest"', context);
+    const browser = json(context, 'workspaceSnapshot()');
+    browser.locations = [{ slot: 9, canvasId: 'canvas-0', camera: { x: 0, y: 0, z: 1 } }];
+    browser.name = 'Renamed in a browser';
+    context.command = { action: 'layout', base: 'digest', workspace: browser };
+    await vm.runInContext('applyBrowserLayout(command, titleEpoch)', context);
+    const sent = JSON.parse(JSON.stringify(calls.find(call => call.action === 'remote-layout-save').payload.workspace));
+    assert.deepEqual(sent.locations, board.locations);
+    assert.deepEqual(json(context, 'workspaceSnapshot().locations'), board.locations);
 });

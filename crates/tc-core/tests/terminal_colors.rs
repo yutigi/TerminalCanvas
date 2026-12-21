@@ -108,3 +108,72 @@ fn workspace_defaults_are_optional_and_legacy_workspaces_keep_their_look() {
         "Invalid canvas camera."
     );
 }
+
+#[test]
+fn custom_theme_keeps_every_color_in_order_and_rejects_anything_else() {
+    use tc_core::styles::CUSTOM_THEME_KEYS;
+    let original = create_workspace().to_value();
+    let palette: serde_json::Map<String, Value> = CUSTOM_THEME_KEYS
+        .iter()
+        .enumerate()
+        .map(|(index, key)| ((*key).to_owned(), json!(format!("#{index:02X}a0b0"))))
+        .rev()
+        .collect();
+    let mut board = original.clone();
+    board["terminalTheme"] = json!("custom");
+    board["customTheme"] = Value::Object(palette.clone());
+    board["customTheme"]["name"] = json!("dropped");
+    let checked = validate_workspace(&board).unwrap();
+    assert_eq!(checked.terminal_theme, Some(TerminalTheme::Custom));
+    let custom = checked.custom_theme.as_ref().unwrap();
+    assert_eq!(custom.get("brightWhite"), Some("#14a0b0"));
+    assert_eq!(custom.get("name"), None);
+    let saved = checked.to_value();
+    // Saved in the shared key order, lowercase, without unknown fields.
+    let keys: Vec<&str> = saved["customTheme"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, CUSTOM_THEME_KEYS);
+    assert_eq!(saved["customTheme"]["background"], "#00a0b0");
+    assert_eq!(saved["customTheme"]["selectionBackground"], "#03a0b0");
+    assert_eq!(validate_workspace(&saved).unwrap(), checked);
+
+    // A palette is kept without a terminal using it, and Null clears it.
+    board["terminalTheme"] = Value::Null;
+    assert!(validate_workspace(&board).unwrap().custom_theme.is_some());
+    board["customTheme"] = Value::Null;
+    assert_eq!(validate_workspace(&board).unwrap().to_value(), original);
+
+    let rejected = |change: &dyn Fn(&mut Value)| {
+        let mut bad = original.clone();
+        bad["customTheme"] = Value::Object(palette.clone());
+        change(&mut bad);
+        validate_workspace(&bad).unwrap_err().to_string()
+    };
+    for broken in [
+        json!("#fff"),
+        json!("#ffffff80"),
+        json!("ffffff"),
+        json!("#gggggg"),
+        json!(255),
+        Value::Null,
+    ] {
+        assert_eq!(
+            rejected(&|bad| bad["customTheme"]["red"] = broken.clone()),
+            "Invalid custom terminal theme."
+        );
+    }
+    assert_eq!(
+        rejected(&|bad| {
+            bad["customTheme"].as_object_mut().unwrap().remove("accent");
+        }),
+        "Invalid custom terminal theme."
+    );
+    assert_eq!(
+        rejected(&|bad| bad["customTheme"] = json!("dracula")),
+        "Invalid custom terminal theme."
+    );
+}

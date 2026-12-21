@@ -2,10 +2,10 @@
    Keep the desktop controls on whole CSS pixel line boxes; canvas text and
    xterm retain their own typography. renderer.js enables this sheet on macOS. */
 :where(.sidebar, .topbar, .canvas-bar, .empty-state, .canvas-toolbar,
-    .create-toolbar, .style-toolbar, footer, dialog, .card-header, .card-directory,
+    .create-toolbar, .style-toolbar, .terminal-style, footer, dialog, .card-header, .card-directory,
     .terminal-placeholder, .minimap),
 :where(.sidebar, .topbar, .canvas-bar, .empty-state, .canvas-toolbar,
-    .create-toolbar, .style-toolbar, footer, dialog, .card-header, .card-directory,
+    .create-toolbar, .style-toolbar, .terminal-style, footer, dialog, .card-header, .card-directory,
     .terminal-placeholder, .minimap) :where(*) {
     line-height: calc(1em + 2px);
 }

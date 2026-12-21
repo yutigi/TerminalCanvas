@@ -3,7 +3,7 @@
 'use strict';
 let canvasStates = [], activeCanvas = null, canvasExtended = false, canvasMutation = false;
 const canvasNavigationControl = element => element?.closest?.('.canvas-manager') || element?.closest?.('.canvas-caption, .canvas-preview-activate');
-function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48, z: 1 }, cards = [], items = [], selected, focused, split = null, dock = null } = {}) {
+function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48, z: 1 }, cards = [], items = [], selected, focused, split = null, dock = null, bundles = [] } = {}) {
     // Pinned terminals stay in the dock, out of Focus and the split view, which needs its Focus
     // terminal to be one of its panes.
     dock = canvasDock(dock, cards);
@@ -12,7 +12,7 @@ function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48,
     if (split?.cardIds.some(card => pinned.has(card))) split = null;
     if (pinned.has(focused)) focused = undefined;
     if (split && !split.cardIds.includes(focused)) focused = split.cardIds[0];
-    return { id, name, board: { version: 3, name: '', camera, cards, items }, selected, focused, split, dock,
+    return { id, name, board: { version: 3, name: '', camera, cards, items }, selected, focused, split, dock, bundles: boardBundles(bundles, cards, dock),
         selection: new Set(selected ? [selected] : []), history: { undo: [], redo: [] },
         clearedRedo: { step: null, redo: [] }, sharedItemJson: new Map(), activity: '', typing: false, focusSidebarRevealed: false };
 }
@@ -27,6 +27,7 @@ function workspaceSnapshot() {
     const snapshot = { version: 3, name: workspace.name, camera: workspace.camera,
         cards: canvasStates.flatMap(canvas => canvas.board.cards), items: canvasStates.flatMap(canvas => canvas.board.items) };
     if (workspace.terminalTheme) snapshot.terminalTheme = workspace.terminalTheme;
+    if (workspace.customTheme) snapshot.customTheme = workspace.customTheme;
     if (workspace.hooksPaused) snapshot.hooksPaused = true;
     if (canvasExtended) {
         snapshot.canvases = canvasStates.map(canvas => ({ id: canvas.id, name: canvas.name, camera: canvas.board.camera,
@@ -34,12 +35,17 @@ function workspaceSnapshot() {
             ...(canvas.selected && [...canvas.board.cards, ...canvas.board.items].some(item => item.id === canvas.selected) ? { selected: canvas.selected } : {}),
             ...(canvas.focused && canvas.board.cards.some(card => card.id === canvas.focused) ? { focused: canvas.focused } : {}),
             ...(canvas.focused && validSplit(canvas.split, canvas.board.cards) ? { split: validSplit(canvas.split, canvas.board.cards) } : {}),
-            ...(canvasDock(canvas.dock, canvas.board.cards) ? { dock: canvasDock(canvas.dock, canvas.board.cards) } : {}) }));
+            ...(canvasDock(canvas.dock, canvas.board.cards) ? { dock: canvasDock(canvas.dock, canvas.board.cards) } : {}),
+            ...(savedBundles(canvas).length ? { bundles: savedBundles(canvas) } : {}) }));
         snapshot.activeCanvas = activeCanvas.id;
         if (canvasPaneTree) snapshot.canvasLayout = canvasPaneTreeForFile(canvasPaneTree);
+        const saved = savedLocations();
+        if (saved.length) snapshot.locations = saved;
     }
     return snapshot;
 }
+const savedBundles = canvas => Geometry.validBundles(canvas.bundles, canvas.board.cards.map(card => card.id),
+    Geometry.dockTerminals(canvasDock(canvas.dock, canvas.board.cards)?.layout));
 function canvasForCard(id) { return canvasStates.find(canvas => canvas.board.cards.some(card => card.id === id)); }
 function anyCard(id) { return canvasForCard(id)?.board.cards.find(card => card.id === id); }
 function workspaceItemCount() { return canvasStates.reduce((count, canvas) => count + canvas.board.items.length, 0); }
@@ -72,11 +78,13 @@ function renderCanvases() {
 }
 function markCanvasActivity(s, activity) {
     if (!s) return;
-    const pane = Geometry.dockPane((s.canvas === activeCanvas ? dock : s.canvas.dock)?.layout, s.card.id);
+    // A hidden tab, in the dock or a bundle, marks its tab.
+    const bundle = bundleOf(s.card.id, s.canvas.board);
+    const pane = Geometry.dockPane((bundle || (s.canvas === activeCanvas ? dock : s.canvas.dock))?.layout, s.card.id);
     if (pane?.tabs && pane.cardId !== s.card.id && s.tabActivity !== activity && s.tabActivity !== 'Exited'
         && !(s.tabActivity === 'Bell' && activity === 'New output')) {
         s.tabActivity = activity;
-        if (s.canvas === activeCanvas) refreshDockTabs();
+        if (s.canvas === activeCanvas) { refreshDockTabs(); refreshBundleTabs(); }
     }
     if (isCanvasVisible(s.canvas) || s.canvas.activity === 'Exited' || s.canvas.activity === activity
         || (s.canvas.activity === 'Bell' && activity === 'New output')) return;
@@ -103,7 +111,7 @@ function revealCanvas(canvas, { restoreKeyboard = true } = {}) {
     }
     focused = canvas.focused || null; split = focused ? canvas.split || null : null; dock = canvas.dock || null;
     focusSidebarRevealed = canvas.focusSidebarRevealed;
-    renderCanvasPanes(); renderDock(); renderFocus();
+    renderCanvasPanes(); renderDock(); renderBundles(); renderFocus();
     // The saved camera already belongs to this canvas's Focus/sidebar state. Reapplying
     // the chrome must not compensate it again on every trip between canvases.
     renderSidebar({ preserveCenter: false });
@@ -133,7 +141,7 @@ function switchCanvas(id) {
 function createCanvas(name = `Canvas ${canvasStates.length + 1}`) {
     if (boardBusy() || canvasLocked()) return false;
     const canvas = canvasState({ name });
-    canvasExtended = true; canvasStates.push(canvas); setWorkspaceTerminalTheme(workspace.terminalTheme); setHooksPaused(!!workspace.hooksPaused); switchCanvas(canvas.id);
+    canvasExtended = true; canvasStates.push(canvas); setWorkspaceTerminalTheme(workspace.terminalTheme); setWorkspaceCustomTheme(workspace.customTheme); setHooksPaused(!!workspace.hooksPaused); switchCanvas(canvas.id);
     return canvas;
 }
 function reorderCanvas(delta) {
@@ -169,7 +177,7 @@ async function deleteCanvas() {
         next.board.name = workspace.name;
         canvasStates.splice(index, 1); canvasExtended = true;
         canvasPaneTree = remaining?.cardId ? null : remaining;
-        revealCanvas(next); changed();
+        revealCanvas(next); pruneLocations(); changed();
     } finally { canvasMutation = false; }
 }
 function canvasShortcut(event, { detect = false } = {}) {
@@ -188,4 +196,128 @@ function canvasShortcut(event, { detect = false } = {}) {
         else switchCanvas(canvasStates[(canvasStates.indexOf(activeCanvas) + delta + canvasStates.length) % canvasStates.length].id);
     }
     return true;
+}
+/* Location snapshots (#99): Ctrl/Cmd+Shift+1 to 9 saves the canvas and camera to a slot, and
+   Ctrl/Cmd+1 to 9 jumps there, revealing that canvas. Pressing a slot again while still at it goes
+   back to where the jump started. Slots are saved with the workspace as optional `locations`. */
+const Locations = window.TerminalCanvasLocations;
+let locations = [], locationReturn = null;
+const locationCanvases = () => canvasStates.map(canvas => ({ id: canvas.id, cardIds: canvas.board.cards.map(card => card.id) }));
+const locationChord = (slot, save = false) => `${pointerPlatform === 'darwin' ? 'Cmd' : 'Ctrl'}+${save ? 'Shift+' : ''}${slot}`;
+const savedLocations = () => Locations.validLocations(locations, locationCanvases());
+// A deleted canvas or closed terminal leaves its slots: the slot goes with its canvas, the terminal alone otherwise.
+function pruneLocations() {
+    const before = JSON.stringify(locations);
+    locations = savedLocations();
+    if (JSON.stringify(locations) !== before) renderLocations();
+}
+function locationShortcut(event, { detect = false } = {}) {
+    const key = Locations.locationKey(event);
+    if (!key) return false;
+    if (detect) return true;
+    event.preventDefault();
+    if (event.repeat || canvasLocked()) return true;
+    if (key.save) saveLocation(key.slot, event.target);
+    else jumpToLocation(key.slot);
+    return true;
+}
+// The view to come back to: this canvas, its camera, and the terminal being typed in, if any.
+function currentLocation(target = document.activeElement) {
+    const cardId = target?.closest?.('.xterm') ? target.closest('.terminal-card')?.dataset.id : null;
+    return { canvasId: activeCanvas.id, camera: { ...workspace.camera }, ...(cardId && findCard(cardId) ? { cardId } : {}) };
+}
+function saveLocation(slot, target) {
+    if (!activeCanvas) return;
+    // Slots name canvases by ID, so a single-board workspace starts keeping canvas metadata.
+    canvasExtended = true;
+    locations = Locations.setLocation(savedLocations(), { slot, ...currentLocation(target) });
+    locationReturn = null;
+    renderLocations(); changed();
+    toast(`Saved location ${slot} on “${activeCanvas.name}”. Press ${locationChord(slot)} to jump back here.`);
+}
+function jumpToLocation(slot) {
+    const location = locations.find(entry => entry.slot === slot);
+    if (!location) return toast(`Location ${slot} is empty. Press ${locationChord(slot, true)} to save this view there.`);
+    if (!canvasStates.some(canvas => canvas.id === location.canvasId)) {
+        locations = Locations.clearLocation(locations, slot); renderLocations(); changed();
+        return toast(`Location ${slot} was on a canvas that no longer exists, so it was cleared.`);
+    }
+    // At the slot already: go back to where the jump came from, when that canvas still exists.
+    const here = currentLocation();
+    const back = !focused && location.canvasId === activeCanvas.id && Locations.sameCamera(workspace.camera, location.camera)
+        && locationReturn && canvasStates.some(canvas => canvas.id === locationReturn.canvasId);
+    if (showLocation(back ? locationReturn : location)) locationReturn = here;
+}
+function showLocation(location) {
+    if (location.canvasId !== activeCanvas.id && !switchCanvas(location.canvasId)) return false;
+    if (editing) document.activeElement?.blur();
+    // A camera shows nothing in Focus view, so a jump returns to the canvas, like Fit canvas.
+    if (focused) setFocus(null);
+    workspace.camera = { ...location.camera };
+    renderCamera(); changed();
+    const s = location.cardId && workspace.cards.some(card => card.id === location.cardId) && sessions.get(location.cardId);
+    if (s?.status === 'running' && !s.element.hidden) select(location.cardId);
+    else viewport.focus({ preventScroll: true });
+    return true;
+}
+// The View menu lists the saved slots, each with rename and clear.
+function renderLocations() {
+    const list = $('#view-locations');
+    if ($('#view-menu').hidden) return;
+    const names = new Map(canvasStates.map(canvas => [canvas.id, canvas.name]));
+    const rows = locations.filter(location => names.has(location.canvasId)).map(location => {
+        const row = document.createElement('div');
+        row.className = 'view-location'; row.dataset.slot = String(location.slot);
+        const jump = document.createElement('button');
+        jump.type = 'button'; jump.className = 'view-location-jump'; jump.setAttribute('role', 'menuitem');
+        jump.setAttribute('aria-keyshortcuts', `Control+${location.slot} Meta+${location.slot}`);
+        jump.title = `Jump to location ${location.slot} (${locationChord(location.slot)})`;
+        jump.textContent = `${location.slot}  ${location.name || `Location ${location.slot}`} · ${names.get(location.canvasId)}`;
+        jump.onclick = () => chooseLocation(location.slot);
+        const rename = document.createElement('button');
+        rename.type = 'button'; rename.className = 'view-location-action'; rename.setAttribute('role', 'menuitem');
+        rename.setAttribute('aria-label', `Name location ${location.slot}`); rename.title = 'Name';
+        rename.innerHTML = icon('type'); rename.onclick = () => openLocationDialog(location.slot);
+        const clear = document.createElement('button');
+        clear.type = 'button'; clear.className = 'view-location-action'; clear.setAttribute('role', 'menuitem');
+        clear.setAttribute('aria-label', `Clear location ${location.slot}`); clear.title = 'Clear';
+        clear.innerHTML = icon('x'); clear.onclick = () => clearSavedLocation(location.slot);
+        row.append(jump, rename, clear);
+        return row;
+    });
+    if (!rows.length) {
+        const empty = document.createElement('p');
+        empty.className = 'view-locations-empty';
+        empty.textContent = 'No saved locations yet.';
+        rows.push(empty);
+    }
+    list.replaceChildren(...rows);
+}
+function chooseLocation(slot) {
+    setViewMenu(false);
+    if (canvasLocked()) { $('#view-menu-button').focus(); return; }
+    jumpToLocation(slot);
+}
+function clearSavedLocation(slot) {
+    locations = Locations.clearLocation(locations, slot);
+    renderLocations(); changed();
+    // The keyboard moves to the first slot left, or to the View button once none are.
+    const next = $('#view-locations').children[0]?.children[0];
+    (next || $('#view-menu-button')).focus();
+}
+let locationRenaming = null;
+function openLocationDialog(slot) {
+    const location = locations.find(entry => entry.slot === slot);
+    if (!location || canvasLocked()) return;
+    locationRenaming = slot;
+    setViewMenu(false);
+    $('#location-dialog-title').textContent = `Name location ${slot}`;
+    $('#location-name').value = location.name || '';
+    $('#location-dialog').showModal(); $('#location-name').focus(); $('#location-name').select();
+}
+function submitLocationName() {
+    const renamed = Locations.renameLocation(locations, locationRenaming, $('#location-name').value);
+    if (!renamed) return toast('Invalid location name.');
+    locations = renamed;
+    $('#location-dialog').close(); renderLocations(); changed();
 }

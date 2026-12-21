@@ -8,7 +8,7 @@ WebCanvas integration remains planned.
 
 ## Run locally
 
-Use Rust 1.95 (pinned by `rust-toolchain.toml`) and Node.js 22.12+ for development tools.
+Use Rust 1.95 (pinned by `rust-toolchain.toml`) and Node.js 22.12+ for development tools. The golden fixture check needs Node.js older than 22.24, which decodes malformed base64 differently.
 Nothing in the shipped application requires Node, Electron, or node-pty.
 
 Platform requirements:
@@ -48,8 +48,10 @@ even without command-line flags. Release builds reject the `e2e` feature.
 - **Arrange** lays out terminals joined by lines or arrows as left-to-right flows in connector direction, with branches stacked below. Separate flows stack in order, and unconnected terminals follow in a grid. Terminals keep their sizes and connectors, and the layout starts at the terminals' current top-left corner. Other board items stay put: the terminals move down until they clear notes, text, shapes, and images, but may sit over frames. Arranging again changes nothing, and one undo restores the previous layout. Press **F** to arrange only the selected terminals, notes, text, shapes, and images the same way, keeping them clear of everything else; with nothing selected, F does nothing.
 - Select two to four terminals and press **Focus** or **Ctrl + Shift + F** for a split view of them. See [Split view](#split-view).
 - Pin terminals in a dock beside the canvas and arrange them in nested splits while you keep working on the canvas. See [Dock](#dock).
-- Select a terminal and use the canvas style bar to color its frame/title bar. The same seven colors work across terminals and board items; **Default color** restores the original look. Profile badges keep identifying the terminal's tool. Card colors also appear in the sidebar and minimap.
-- Choose **Default theme** above the canvas for all terminals, or **Theme** in the selected terminal's style bar to override it. **Workspace default** clears an override; **Current** explicitly keeps the original theme. Current, Midnight (dark blue), and Paper (light) include complete ANSI palettes. Changes apply immediately, preserving running shells and scrollback. Themes and colors are saved in the workspace and support undo/redo. Duplicate copies the source card's color and theme override.
+- Drop a terminal on another to **bundle** them: one card that holds several terminals in splits and tabs and moves as one. See [Bundles](#bundles).
+- Press **Ctrl/Cmd + Shift + 1–9** to save the current view to a slot and **Ctrl/Cmd + 1–9** to jump back to it, on any canvas. See [Location snapshots](#location-snapshots).
+- Click the palette (**Color & Theme**) button in a terminal's header to color its frame/title bar. The picker opens only from that button and closes with Escape or a click outside; selecting or typing in terminals never opens it. The same seven colors work across terminals and board items; **Default color** restores the original look. Profile badges keep identifying the terminal's tool. Card colors also appear in the sidebar and minimap.
+- Choose **Default theme** above the canvas for all terminals, or **Theme** in that terminal's Color & Theme picker to override it. **Workspace default** clears an override; **Current** explicitly keeps the original theme. Current, Midnight (dark blue), Ocean (dark teal), Forest (dark green), Ember (warm dark), Plum (dark purple), Graphite (high-contrast black), Paper (light), Sand (warm light), and Mist (cool light) include complete ANSI palettes with readable text and colors. **Popular themes** adds ports of Dracula, One Dark and One Light, Monokai and Monokai Pro, Solarized Dark and Light, Nord, Gruvbox Dark and Light, Tokyo Night (Night, Storm, and Moon), Catppuccin (Mocha, Macchiato, Frappé, and Latte), GitHub Dark, Dark Dimmed, and Light, Rosé Pine (main, Moon, and Dawn), Ayu Dark and Mirage, Everforest Dark, Kanagawa Wave, Night Owl, Material Darker, Dark+ (VS Code), Cobalt2, Tomorrow Night and Tomorrow, Oceanic Next, Nightfox, Iceberg Dark, Shades of Purple, Poimandres, Horizon, and Snazzy with their published palettes unchanged, so some of their colors keep the low contrast their authors chose. Where a published palette selects text with the text color itself, selected text is drawn in the background color so it stays readable. **Dracula Official** pairs the same Dracula palette with the interface colors of the official Dracula theme for Visual Studio Code: its darker side, title, and status bars, gray buttons and selections, and pink highlights. **Custom** is your own theme: choosing it the first time opens an editor that starts from the colors shown now. Pick the background, text, cursor, selection, accent, and all 16 ANSI colors with color pickers or hex codes, copy any built-in theme with **Start from**, or paste a Windows Terminal color scheme, VS Code terminal colors, or an xterm.js theme as JSON under **Import colors**. A preview shows the result and warns when text contrast falls below 4.5:1. Each workspace keeps one custom palette, shared by every terminal set to Custom; **Edit** beside a Custom theme changes it for all of them. A theme other than Current also colors the terminal's whole card (title bar, folder row, border, and buttons), and the workspace's **Default theme** colors the whole app: sidebar, top bars, canvas, toolbars, menus, and dialogs. Current keeps the original look. Changes apply immediately, preserving running shells and scrollback. Themes and colors are saved in the workspace and support undo/redo. Duplicate copies the source card's color and theme override.
 - Use **Hide sidebar** or **Show sidebar** in the top bar, or press **Ctrl/Cmd + Shift + B**, including while typing in a terminal. In compact windows, the button displays a sidebar icon. Click a sidebar section heading to collapse it and keep its terminal count visible. Press **/** outside text fields and terminals to reveal the sidebar search. Your sidebar preference is remembered on this device. Focus mode hides the sidebar automatically, and toggling it or opening sidebar search there only reveals it for that Focus visit.
 - Move between terminals from the keyboard with **Ctrl + Alt + Shift + arrow keys**, even while typing in one. See [Keyboard navigation](#keyboard-navigation).
 - Use the bottom-right **minimap** to locate terminals and see the current view. Click to recenter or drag the view rectangle to pan; with the minimap focused, use arrow keys (Shift for larger steps). Toggle it from the canvas toolbar. It hides when the canvas is empty or in Focus mode.
@@ -234,6 +236,52 @@ gives a single-canvas workspace canvas metadata, older versions ignore it, and i
 own dock. Pinning and arranging are not undo steps; unpinning a terminal onto a spot of the canvas moves it there as
 one.
 
+### Bundles
+
+A bundle is one card on the canvas that holds several terminals, in nested splits and tabs like the dock's. It is
+separate from groups (**Ctrl + G**), which only select and move board elements together.
+
+- Drag a terminal by its header onto another terminal on the canvas. Near an edge, a highlight shows the half it
+  will take, side by side or stacked; in the middle, a dashed highlight means it joins that terminal as a tab.
+  Release to bundle them. Hold Alt to move the card freely instead. Or select two or more terminals and choose
+  **Bundle** to put them side by side.
+- The bundle's own header bar moves the whole card, and its lower-right corner resizes it. It snaps, joins frames,
+  arranges, and is selected as one card. Drag a divider between two terminals, or focus it with Tab and use the
+  arrow keys (Shift for larger steps), to share the room differently.
+- A terminal's own header drags that terminal alone: onto an edge or the middle of another pane, into another
+  bundle, onto the dock, or out onto the canvas, where it lands under the pointer at the size of its pane. Released
+  over its own bundle, it stays. Tabs work like the dock's, and dragging a tab moves its terminal the same way.
+- **Unbundle** in the bundle's header returns every terminal to its own card where its pane was. A bundle left with
+  one terminal, by closing, pinning, or dragging the others out, ends.
+- Each terminal keeps running, typing, and resizing its text as usual. Connectors meet each terminal's pane, and
+  Ctrl + Alt + Shift + arrow keys move between panes. Focus and the split view show bundled terminals on their own.
+
+Each canvas saves its bundles in the workspace file. Every terminal of a bundle keeps the bundle's place and size,
+so older versions show them as overlapping cards. Bundling, unbundling, moving terminals between panes, and
+dividers are undo steps; undo never starts or stops a terminal. Bundles are shared layout, so the browser shows the
+desktop's bundles. Work tracked in [#98](https://github.com/yutigi/TerminalCanvas/issues/98).
+
+### Location snapshots
+
+Save a view to one of nine slots and jump back to it later, like camera bookmarks in a strategy game.
+
+- **Ctrl/Cmd + Shift + 1–9** saves the current canvas and its camera to that slot. Saving from inside a terminal also
+  remembers that terminal. Saving over a slot replaces it; its name stays while it stays on the same canvas.
+- **Ctrl/Cmd + 1–9** jumps to the slot: it switches to the slot's canvas, leaves Focus or the split view, and sets the
+  camera. When the slot remembers a running terminal, the keyboard goes back into it. Pressing the same keys again
+  while still at the slot goes back to where the jump started, and once more returns to the slot.
+- **View** in the footer lists the saved slots. Click one to jump, or use its buttons to name or clear it.
+
+The keys read the physical digit key, so they also work on layouts whose digits need Shift. They work while typing
+in a terminal, so Ctrl + 1–9 and Ctrl + Shift + 1–9 no longer reach terminal programs. Alt is never part of the
+chord, because Ctrl + Alt is AltGr on many layouts, and Ctrl + 0 still resets a terminal's text size.
+
+Slots are saved in the workspace file as optional `locations`, each with its slot, canvas ID, camera, and optionally
+a name and terminal. A slot whose canvas is deleted is dropped, as is a remembered terminal that has closed. Saving a
+slot in a single-canvas workspace starts saving canvas metadata, because a slot names its canvas by ID. Slots are this
+desktop's own navigation, like cameras: a browser's layout edits never change them. Work tracked in
+[#99](https://github.com/yutigi/TerminalCanvas/issues/99).
+
 ### Board items
 
 The left canvas toolbar adds items around your terminals. Click to place an item at its default size, or drag to draw it; the tool then returns to Select.
@@ -388,6 +436,45 @@ except that a terminal started without integration (see above) has only `TC_CARD
 [Opening terminals from agents and scripts](docs/agent-launch.md) for options, results, output logs,
 an instruction snippet for `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, sandbox notes, and the security
 model. A new terminal does not inherit the requesting agent's sandbox.
+
+### Claude accounts and custom endpoints
+
+The account button in a terminal's header or folder row chooses the Claude Code account it uses.
+Each account has its own sign-in, settings, and session history. **Custom endpoint** points an
+account at a local model server, another provider, or a router instead of Claude:
+
+1. Add an account, for example `Local`, and open **Custom endpoint**.
+2. Enter the address, such as `http://localhost:11434` (Ollama), `http://localhost:1234` (LM Studio),
+   `http://localhost:4000` (LiteLLM), or `https://openrouter.ai/api` (OpenRouter). Leave out `/v1`,
+   which Claude Code adds itself.
+3. Enter an API key if the endpoint needs one, and the model name it uses. **Fast model** handles
+   background work and defaults to the same model.
+4. For a local model, set **Context limit** to the context size the server loads it with.
+5. Save, then start the terminal. If it is already running, choose **Restart now** when asked.
+
+A terminal keeps the account it started with until it restarts. Conversations also stay with their
+account: after a change, a terminal with a saved Claude conversation opens a fresh shell in the same
+folder instead of resuming it. Change the account back to resume that conversation, as long as you
+have not started a new one in the terminal.
+
+The endpoint must accept the Anthropic Messages API; put a router in front of a server that only
+offers the OpenAI API. It applies to Claude Code only, not Codex or Gemini CLI, and to every terminal
+using the account. Clear all fields to return to the Claude sign-in.
+
+Claude Code assumes a context window of 1M tokens for a model name it does not know. **Context limit**
+sets the real size for the account (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), so conversations are compacted
+before the model runs out of room. With different main and fast models, use the smaller size. The
+minimum is 32,000 tokens, because Claude Code's own prompt takes about 18,000; MCP servers and long
+instruction files need more. Below 128,000, a quarter of the window is also reserved for output
+(`CLAUDE_CODE_MAX_OUTPUT_TOKENS`), unless you set that value yourself. The limit needs a model name,
+and Claude Code ignores it for Claude model names, whose size it knows. It does not change the
+server: Ollama, for example, has its own context length setting, which should be at least as large.
+
+Settings are saved as `env` values in that account's `settings.json` in the app's data folder
+(`claude-accounts/<name>/`), never in the workspace, and the rest of the file is kept. The key is
+stored there unencrypted. The app never shows a saved key again and drops it when the address
+changes. Without a key, Claude Code sends a placeholder, so your Claude sign-in or an inherited
+`ANTHROPIC_API_KEY` does not go to the endpoint.
 
 ### Terminal titles
 

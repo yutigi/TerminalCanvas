@@ -23,6 +23,8 @@ function snapshotBoard() {
     return {
         cards: workspace.cards.map(({ id, x, y, w, h, groups, color, theme }) => cloneData({ id, x, y, w, h, groups, color, theme })),
         terminalTheme: workspace.terminalTheme,
+        customTheme: customThemeJson(),
+        bundles: cloneData(bundlesOf()),
         items,
         // Stacking order, so undoing a deletion returns items to their depth instead of on top.
         z: Object.fromEntries(stacked.map(e => [e.id, zOf(e.id)])),
@@ -32,7 +34,8 @@ function snapshotBoard() {
     };
 }
 const sameBoard = (a, b) => a.items.length === b.items.length && a.items.every((json, index) => json === b.items[index])
-    && JSON.stringify(a.cards) === JSON.stringify(b.cards) && a.terminalTheme === b.terminalTheme;
+    && JSON.stringify(a.cards) === JSON.stringify(b.cards) && a.terminalTheme === b.terminalTheme && a.customTheme === b.customTheme
+    && JSON.stringify(a.bundles) === JSON.stringify(b.bundles);
 // Work that must not land inside a drag, such as an image whose import just finished, waits for it.
 let idleWaiters = [];
 function whenBoardIdle() { return boardBusy() ? new Promise(resolve => idleWaiters.push(resolve)) : Promise.resolve(); }
@@ -49,7 +52,7 @@ function renderHistoryButtons() {
 // Call with a snapshot taken before a change, once the change is known to have happened.
 function commitHistory(snapshot) {
     // Ordinary steps on another canvas must not undo a later workspace theme change.
-    snapshot.restoreTerminalTheme = snapshot.terminalTheme !== workspace.terminalTheme;
+    snapshot.restoreTerminalTheme = snapshot.terminalTheme !== workspace.terminalTheme || snapshot.customTheme !== customThemeJson();
     clearedRedo = { step: snapshot, redo: boardHistory.redo };
     boardHistory.undo.push(snapshot);
     if (boardHistory.undo.length > HISTORY_LIMIT) boardHistory.undo.shift();
@@ -91,7 +94,10 @@ function stepHistory(from, to) {
 }
 // Items are updated in place so their views and event handlers stay attached.
 function restoreBoard(snapshot) {
-    if (snapshot.restoreTerminalTheme) setWorkspaceTerminalTheme(snapshot.terminalTheme);
+    if (snapshot.restoreTerminalTheme) {
+        setWorkspaceTerminalTheme(snapshot.terminalTheme);
+        setWorkspaceCustomTheme(snapshot.customTheme && JSON.parse(snapshot.customTheme));
+    }
     const parsed = snapshot.items.map(json => JSON.parse(json));
     // Arrows attached to a terminal closed since the snapshot were removed with it, so they stay removed.
     const present = new Set([...workspace.cards, ...parsed].map(e => e.id));
@@ -134,6 +140,13 @@ function restoreBoard(snapshot) {
         const node = elementNode(id);
         if (node && findElement(id)?.type !== 'frame') node.style.zIndex = String(z);
     }
+    // A step's bundles lose terminals closed or pinned since; a bundle left with one terminal ends.
+    setBundles(boardBundles(cloneData(snapshot.bundles || []).map(bundle => {
+        let layout = bundle.layout;
+        for (const id of Geometry.dockTerminals(layout)) if (!findCard(id) || isPinned(id)) layout = Geometry.dockRemove(layout, id);
+        return { ...bundle, layout };
+    }), workspace.cards, dock));
+    renderBundles();
     for (const canvas of canvasStates) for (const card of canvas.board.cards) renderTerminalAppearance(card);
     renderThemeControls();
     pruneGroups();

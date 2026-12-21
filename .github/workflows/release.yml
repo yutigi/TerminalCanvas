@@ -28,7 +28,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # Pinned: Node 22.24 decodes malformed base64 differently from the golden fixtures, which
+          # freeze the JavaScript host's behavior that the Rust decoder matches.
+          node-version: 22.23.5
           cache: npm
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install

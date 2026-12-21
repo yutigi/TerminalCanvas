@@ -153,7 +153,23 @@ impl Keeper {
             Keeper::Tmux(tmux) => tmux.kill_session(card),
         }
     }
+
+    /// Waits for a killed terminal to be gone. The helper lists one until its process has exited,
+    /// and starting the card before that would attach to the dying shell.
+    fn wait_ended(&self, card: &str) -> Result<()> {
+        let deadline = Instant::now() + KEPT_END_TIMEOUT;
+        while self.has_session(card) {
+            if Instant::now() >= deadline {
+                return invalid("The previous shell is still stopping. Try again in a moment.");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
 }
+
+/// How long a start waits for the card's previous kept shell to end.
+const KEPT_END_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Writes a terminal's integration files, given its shell and platform.
 pub type Integrations = Box<dyn FnMut(&str, Platform) -> io::Result<Option<Integration>> + Send>;
@@ -422,6 +438,8 @@ pub struct TerminalManager {
     sessions: HashMap<String, Session>,
     metadata: HashMap<String, CardMetadata>,
     stopping: Vec<Stopping>,
+    /// Kept terminals that were stopped, with what kept them: the next start waits for their end.
+    ended: HashMap<String, Keeper>,
     generation: u64,
     outbox: Vec<TerminalEvent>,
     /// The last terminal started without the integration it should have had. A folder that stays
@@ -594,6 +612,7 @@ impl TerminalManager {
             sessions: HashMap::new(),
             metadata: HashMap::new(),
             stopping: Vec::new(),
+            ended: HashMap::new(),
             generation: 0,
             outbox: Vec::new(),
             integration_failing: false,
@@ -693,6 +712,10 @@ impl TerminalManager {
         if self.sessions.contains_key(&card.id) {
             return invalid("This terminal is already running.");
         }
+        if let Some(ended) = self.ended.get(&card.id) {
+            ended.wait_ended(&card.id)?;
+            self.ended.remove(&card.id);
+        }
         let keeper = self.keeper.clone();
         // A card whose terminal is still kept running attaches to it; a fresh shell replaces it.
         if let Some(keeper) = &keeper
@@ -703,8 +726,55 @@ impl TerminalManager {
                 return self.attach(keeper, &card, cols, rows, integration, homes, None);
             }
             keeper.kill_session(&card.id);
+            keeper.wait_ended(&card.id)?;
+        }
+        // Only the account that holds a conversation can resume it. After the card changed to
+        // another account it gets a shell in the same folder, and keeps the conversation's ID so
+        // changing back can resume it.
+        if mode == "resume"
+            && let Some(session) = &card.session
+            && let Some(owner) = self.conversation_owner(&card)
+        {
+            let mut shell = card.clone();
+            shell.cwd.clone_from(&session.cwd);
+            shell.command.clear();
+            let started = self.spawn_card(&shell, (cols, rows), "start", keeper)?;
+            self.emit(TerminalEvent::Error {
+                id: card.id.clone(),
+                message: format!(
+                    "The saved conversation belongs to {owner}, so a fresh shell started instead. Run claude to begin a new conversation, or change the account back to resume the saved one."
+                ),
+            });
+            return Ok(started);
         }
         self.spawn_card(&card, (cols, rows), mode, keeper)
+    }
+
+    /// The other account that holds the card's saved Claude conversation, as the UI names it.
+    /// `None` when the card's own account holds it or no known account does.
+    fn conversation_owner(&self, card: &Card) -> Option<String> {
+        let session = card.session.as_ref()?;
+        let root = self.config.claude_accounts.as_ref()?;
+        if session.provider != Provider::Claude {
+            return None;
+        }
+        let holds = |folder: &std::path::Path| tc_core::accounts::has_conversation(folder, &session.session_id);
+        let [default, _] = self.name_homes(&self.config.env);
+        let own = match &card.claude_account {
+            Some(name) => tc_core::accounts::folder(root, name),
+            None => default.clone(),
+        };
+        if holds(&own) {
+            return None;
+        }
+        if holds(&default) {
+            return Some("the default Claude sign-in".to_owned());
+        }
+        let accounts = tc_core::accounts::list(root).unwrap_or_default();
+        accounts
+            .into_iter()
+            .find(|name| holds(&tc_core::accounts::folder(root, name)))
+            .map(|name| format!("the Claude account \"{name}\""))
     }
 
     fn spawn_card(
@@ -1837,6 +1907,9 @@ impl TerminalManager {
             id: id.to_owned(),
             generation: session.generation,
         };
+        if end_kept && let Some(keeper) = &session.keeper {
+            self.ended.insert(id.to_owned(), keeper.clone());
+        }
         let mut process = self.release(id, session, end_kept);
         process.kill();
         self.stopping.push(Stopping {

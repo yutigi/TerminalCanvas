@@ -402,6 +402,68 @@ fn a_card_with_a_claude_account_runs_with_that_accounts_folder() {
 }
 
 #[test]
+fn a_conversation_of_another_account_is_not_resumed_until_the_card_changes_back() {
+    let root = std::env::temp_dir().join(format!("tc-manager-accounts-{}", uuid::Uuid::new_v4()));
+    let default = root.join("default");
+    let accounts = root.join("accounts");
+    let hold = |folder: &Path, session: &str| {
+        let project = folder.join("projects").join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(format!("{session}.jsonl")), "").unwrap();
+    };
+    let mut config = config(
+        Platform::Windows,
+        &[
+            ("SystemRoot", r"C:\Windows"),
+            ("CLAUDE_CONFIG_DIR", &default.to_string_lossy()),
+        ],
+    );
+    config.claude_accounts = Some(accounts.clone());
+    let mut h = harness_with(config, None);
+    let resume = |h: &mut Harness, account: Option<&str>, provider: &str| {
+        let mut card = with_session(card(json!({ "command": "echo do-not-rerun" })), saved_session(provider));
+        if let Some(account) = account {
+            card["claudeAccount"] = json!(account);
+        }
+        let index = h.launches();
+        let started = h.start_mode(&card, "resume").unwrap();
+        // The ID stays either way, so changing the account back can resume the conversation.
+        assert_eq!(
+            serde_json::to_value(started).unwrap()["session"],
+            saved_session(provider)
+        );
+        assert_eq!(h.launch(index).cwd, cwd());
+        let notice = h.of_type("error").pop().map(|event| event["message"].to_string());
+        h.events.clear();
+        (h.writes(index), notice)
+    };
+    let resumed = (vec![format!("claude --resume {SAVED_ID}\r")], None);
+
+    // A conversation no known account holds is left for Claude Code to look up.
+    assert_eq!(resume(&mut h, Some("Work"), "claude"), resumed);
+
+    hold(&default, SAVED_ID);
+    let (writes, notice) = resume(&mut h, Some("Work"), "claude");
+    assert!(writes.is_empty(), "{writes:?}");
+    assert!(notice.unwrap().contains("belongs to the default Claude sign-in"));
+    assert_eq!(resume(&mut h, None, "claude"), resumed, "changing back resumes it");
+    assert_eq!(
+        resume(&mut h, Some("Work"), "codex").0,
+        [format!("codex resume {SAVED_ID}\r")],
+        "Claude accounts do not affect Codex"
+    );
+
+    std::fs::remove_dir_all(&default).unwrap();
+    hold(&accounts.join("Work"), SAVED_ID);
+    assert_eq!(resume(&mut h, Some("Work"), "claude"), resumed);
+    let (writes, notice) = resume(&mut h, None, "claude");
+    assert!(writes.is_empty(), "{writes:?}");
+    assert!(notice.unwrap().contains("Work"));
+    h.manager.stop_all();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn shell_initialization_runs_before_a_saved_ai_command_or_resume() {
     let integrations: Integrations = Box::new(|_, _| {
         Ok(Some(Integration::new(
