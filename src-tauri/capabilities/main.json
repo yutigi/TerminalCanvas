@@ -32,6 +32,8 @@
     "allow-unused-images",
     "allow-delete-unused-images",
     "allow-open-link",
+    "allow-website-sync",
+    "allow-website-command",
     "allow-clipboard-read",
     "allow-clipboard-write",
     "allow-launch-result",

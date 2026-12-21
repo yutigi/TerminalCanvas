@@ -120,6 +120,8 @@ function restoreBoard(snapshot) {
         const item = current.get(saved.id);
         // History changes layout, never restores deleted automation or changes its arming.
         if (item?.hook) saved.hook = cloneData(item.hook); else delete saved.hook;
+        // An open page stays where it is; only its own Back button returns to an earlier address.
+        if (isWebsite(item) && isWebsite(saved)) saved.text = item.text;
         if (!item) return saved;
         for (const key of Object.keys(item)) delete item[key];
         return Object.assign(item, saved);

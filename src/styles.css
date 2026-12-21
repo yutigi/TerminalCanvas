@@ -99,11 +99,29 @@ dialog{border:1px solid #3e4751;border-radius:13px;background:#1c2128;color:var(
 .image-missing{display:none}
 .item-image.missing img{display:none}
 .item-image.missing .image-missing{display:grid;place-items:center;height:100%;border:1px dashed #4a5361;border-radius:4px;color:#768192;font-size:11px}
+/* The live page covers `.website-content` exactly, so the card keeps an edge around it for the resize handle. */
+.item-website{display:flex;flex-direction:column;padding:0 7px 7px;background:#1c2128;border:1px solid #3a424f;border-radius:10px;box-shadow:0 14px 45px #0004;color:var(--text)}
+.website-bar{display:flex;align-items:center;gap:4px;flex:none;height:42px}
+.website-bar .icon-button{flex:none}
+.website-bar .icon-button:disabled{opacity:.35}
+.website-address{flex:1;min-width:0;height:28px;padding:0 9px;border:1px solid #3a424f;border-radius:6px;background:#14191f;color:var(--text);font-size:12px;user-select:text;cursor:text}
+.website-address:focus{outline:none;border-color:var(--accent)}
+.website-state{flex:none;font-size:10px;color:#9ca3b1}
+.website-notice{display:flex;align-items:center;gap:8px;flex:none;margin-bottom:7px;padding:5px 6px 5px 10px;border:1px solid #6b5a2e;border-radius:6px;background:#33301f;color:#efe2b4;font-size:12px;cursor:default}
+.website-notice[hidden]{display:none}
+.website-notice>span{flex:1;min-width:0}
+.website-content{position:relative;flex:1;min-height:0;overflow:hidden;border-radius:4px;background:#14191f}
+.website-picture{display:block;width:100%;height:100%;object-fit:cover;object-position:left top;pointer-events:none}
+.website-picture[hidden],.website-message[hidden]{display:none}
+.website-message{position:absolute;inset:0;display:grid;place-items:center;margin:0;padding:20px;text-align:center;font-size:13px;line-height:1.5;color:#9ca3b1}
+.viewport.focus-mode .canvas-item.focused{display:flex;left:18px!important;top:60px!important;width:calc(var(--viewport-width) - 36px)!important;height:calc(var(--viewport-height) - 80px)!important;outline:none;cursor:default}
+.viewport.focus-mode .canvas-item.focused .item-resize{display:none}
 .item-resize{position:absolute;right:-6px;bottom:-6px;width:11px;height:11px;border:2px solid var(--accent);background:#15191f;border-radius:2px;cursor:nwse-resize;pointer-events:auto;display:none}
 .single-selection .canvas-item.selected .item-resize{display:block}
 .minimap-item{position:absolute;min-width:2px;min-height:2px;background:#8fa3b866;border-radius:1px}
 .minimap-frame{background:none;border:1px solid #4a5361}
 .minimap-note{background:#f2df8caa}
+.minimap-website{background:#7fa8d1aa}
 .minimap-item.selected{box-shadow:0 0 0 1px var(--accent)}
 /* Item style toolbar, palette colors, and text sizes. */
 .style-toolbar{position:absolute;top:16px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:4px;border:1px solid #39404a;background:#21262df5;border-radius:9px;padding:6px 8px;box-shadow:0 8px 25px #0004;z-index:10}
@@ -417,6 +435,10 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 :where(.app-themed) .selection-box.grouped::before{color:var(--muted)}
 :where(.app-themed) .item-shape{background:color-mix(in srgb,var(--app-raised) 90%,transparent);border-color:var(--muted);color:var(--text)}
 :where(.app-themed) .item-frame,:where(.app-themed) .frame-fit,:where(.app-themed) .item-image.missing .image-missing{border-color:var(--app-border)}
+:where(.app-themed) .item-website{background:var(--app-raised);border-color:var(--app-border)}
+:where(.app-themed) .website-address,:where(.app-themed) .website-content{background:var(--app-bg);border-color:var(--app-border)}
+:where(.app-themed) .website-state,:where(.app-themed) .website-message{color:var(--muted)}
+:where(.app-themed) .website-notice{background:var(--app-active);border-color:var(--app-active-line);color:var(--text)}
 :where(.app-themed) .item-frame{background:color-mix(in srgb,var(--app-fg) 2%,transparent)}
 :where(.app-themed) .frame-fit,:where(.app-themed) .item-image,:where(.app-themed) .line-handle,:where(.app-themed) .item-resize{background:var(--app-bg);fill:var(--app-bg)}
 :where(.app-themed) .item-text:not(.selected):hover{outline-color:var(--app-border)}

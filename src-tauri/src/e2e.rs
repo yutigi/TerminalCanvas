@@ -205,6 +205,24 @@ pub async fn e2e_open_ssh_window(
     crate::open_ssh_window(webview.app_handle(), url, "Loopback test", &grant)
 }
 
+/// How many native website pages exist.
+#[tauri::command]
+pub async fn e2e_websites(webview: Webview, _run: State<'_, TestRun>) -> Result<usize, String> {
+    crate::authorized(&webview)?;
+    #[cfg(windows)]
+    {
+        let (reply, count) = tokio::sync::oneshot::channel();
+        webview
+            .run_on_main_thread(move || {
+                let _ = reply.send(crate::website_views::count());
+            })
+            .map_err(|error| error.to_string())?;
+        count.await.map_err(|error| error.to_string())
+    }
+    #[cfg(not(windows))]
+    Ok(0)
+}
+
 #[tauri::command]
 pub fn e2e_focus(webview: Webview, _run: State<'_, TestRun>) -> Result<(), String> {
     crate::authorized(&webview)?;

@@ -1794,6 +1794,12 @@ impl Host {
     }
 
     #[cfg(windows)]
+    /// Browser data of website cards, apart from the app's own webview.
+    #[cfg(windows)]
+    pub(crate) fn website_folder(&self) -> PathBuf {
+        self.paths.data.join("website-webview")
+    }
+
     pub(crate) fn ssh_webview_folder(&self) -> PathBuf {
         self.paths.data.join("ssh-webview")
     }

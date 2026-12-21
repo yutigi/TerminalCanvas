@@ -2,7 +2,7 @@
 
 A desktop canvas for managing multiple AI terminals, hosted by Tauri 2 and Rust with xterm.js.
 Keep independent shells, Claude Code, Codex, Gemini CLI, and custom commands in movable cards.
-WebCanvas integration remains planned.
+On Windows, live websites can sit on the same canvas.
 
 ![Terminal Canvas desktop UI](docs/images/terminal-canvas.png)
 
@@ -299,6 +299,27 @@ The left canvas toolbar adds items around your terminals. Click to place an item
 - **Delete** or **Backspace** removes selected board items. Terminals are only removed with their close button, which stops running shells safely.
 
 Line styles and fonts other than the size choices are not configurable.
+
+### Website cards
+
+Choose **Add website** in the left toolbar, or right-click empty canvas, and enter an HTTP or HTTPS address.
+Live pages are available on Windows. On macOS and Linux, in a browser, and over SSH, the card shows a
+placeholder and keeps its place and address.
+
+- The card's bar has Back, Forward, Reload, the address, Focus, and Close. Drag the bar to move the card. Cards
+  resize, duplicate, group, and join frames and canvases like other items.
+- A page is live while its card rests fully in view at 50% zoom or more with nothing over it. Otherwise the card
+  shows a picture of the page, marked **Snapshot**, and the page keeps its state.
+- Up to eight pages can be open. Opening another closes the one unused longest on a canvas that is not shown.
+- Press Enter to type in the selected website and Ctrl + Shift + E to return to the canvas. Ctrl + L edits the
+  address. Ctrl + Shift + F, Ctrl + Shift + P, and Ctrl + Shift + Page Up or Page Down also work while a page
+  has the keyboard; every other key goes to the page.
+- Pages run apart from Terminal Canvas and cannot reach its terminals or files. New windows, downloads, permission
+  requests, links to other apps, and untrusted certificates are blocked, and the card says so.
+- The workspace saves the current address only. Cookies and sign-ins last until you close the app.
+
+Terminal links still open in your default browser. See the [decision record](docs/decisions/website-cards.md) for
+how this works and what has not been tested.
 
 ### Snapping
 
@@ -629,7 +650,7 @@ Images are copied into `%APPDATA%/terminal-canvas/assets/` under a SHA-256 conte
 
 Images stay in the assets folder after you remove them from the board. Choose **Clean up images** in the sidebar to delete the ones that the current workspace, its undo history, and copied items no longer use; it shows how many and how much space first, and asks before deleting. Workspace files you saved earlier that are not portable copies show deleted images as *Image unavailable*, so export portable copies of layouts you want to keep before cleaning up.
 
-Workspace format version 3 stores nested groups, item colors, and text sizes. Files in format 1 (version 0.1) and format 2 open unchanged and are saved as format 3. Earlier versions of Terminal Canvas cannot open format 3 files.
+Workspace format version 3 stores nested groups, item colors, and text sizes. Files in format 1 (version 0.1) and format 2 open unchanged and are saved as format 3. Earlier versions of Terminal Canvas cannot open format 3 files. Website cards are stored as sticky notes with a `website` mark, so format 3 versions without website cards show the address as a note, and drop the mark if they save the workspace.
 
 Restored cards are stopped until explicitly started, both on reopening the app and when importing a workspace. Cards with a captured AI session ID offer **Resume session**, which starts a new shell in the session folder and runs `codex resume <UUID>` or `claude --resume <UUID>`. **Start fresh shell** opens a plain shell without running the saved command, retaining the last captured AI ID for a later retry. For a new AI conversation, launch the tool in that shell. Without an ID, **Start terminal** runs the configured launch command. The header also offers a fresh-shell button after a process exits; stop a running shell before using it.
 

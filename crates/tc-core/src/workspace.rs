@@ -213,6 +213,9 @@ impl ItemKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub hook: Option<crate::pointers::Pointer>,
+    /// A note whose text is a web address, shown as a live website card (see [`crate::websites`]).
+    /// Versions without website cards drop this field and show the note.
+    pub website: bool,
     pub id: String,
     pub kind: ItemKind,
     pub color: Option<Color>,
@@ -519,6 +522,9 @@ impl Serialize for Item {
         }
         if let Some(hook) = &self.hook {
             map.serialize_entry("hook", hook)?;
+        }
+        if self.website {
+            map.serialize_entry("website", &true)?;
         }
         if let Some(color) = self.color {
             map.serialize_entry("color", &color)?;
@@ -851,8 +857,12 @@ pub fn validate_item(raw: &Value, version: u32) -> Result<Item> {
         .filter(|value| !value.is_null())
         .map(crate::pointers::validate)
         .transpose()?;
+    // Best effort, like session metadata: without a usable address the card stays a plain note.
+    let website = field(fields, "website") == Some(&Value::Bool(true))
+        && matches!(&kind, ItemKind::Note { text, .. } if crate::websites::is_web_url(text));
     Ok(Item {
         hook,
+        website,
         id,
         kind,
         color,
@@ -1593,6 +1603,39 @@ mod tests {
             assert_eq!(validated.cards[0].claude_account.as_deref(), Some("Work"));
             let saved: Value = serde_json::from_str(&validated.to_file_string(None)).unwrap();
             assert_eq!(validate_workspace(&saved).unwrap(), validated);
+        }
+    }
+
+    #[test]
+    fn website_cards_are_notes_that_older_versions_can_open() {
+        let item = |kind: &str, text: &str, website: Value| {
+            let raw = json!({ "id": "site", "type": kind, "x": 1, "y": 2, "w": 720, "h": 520,
+                "text": text, "shape": "rect", "website": website });
+            validate_item(&raw, VERSION).unwrap()
+        };
+        let site = item("note", "https://example.com/docs?q=1#top", json!(true));
+        assert!(site.website);
+        assert_eq!(
+            json!(site),
+            json!({ "id": "site", "type": "note", "x": 1, "y": 2, "w": 720, "h": 520,
+                "text": "https://example.com/docs?q=1#top", "website": true })
+        );
+        assert_eq!(validate_item(&json!(site), VERSION).unwrap(), site);
+        // Anything else is an ordinary item, never a reason to reject the workspace.
+        for (kind, text, website) in [
+            ("note", "https://example.com/", json!(false)),
+            ("note", "https://example.com/", json!("true")),
+            ("note", "file:///C:/Windows", json!(true)),
+            ("note", "javascript:alert(1)", json!(true)),
+            ("note", "https://user:secret@example.com/", json!(true)),
+            ("note", "shopping list", json!(true)),
+            ("text", "https://example.com/", json!(true)),
+            ("shape", "https://example.com/", json!(true)),
+        ] {
+            let other = item(kind, text, website);
+            assert!(!other.website, "{kind} {text}");
+            assert!(json!(other).get("website").is_none());
+            assert_eq!(json!(other)["text"], text);
         }
     }
 

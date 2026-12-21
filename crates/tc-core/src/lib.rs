@@ -55,6 +55,7 @@ pub mod skills;
 pub mod ssh_pair;
 pub mod styles;
 pub mod titles;
+pub mod websites;
 pub mod workspace;
 
 /// An error the UI shows word for word, or a file system failure.

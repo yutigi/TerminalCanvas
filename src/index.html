@@ -21,6 +21,7 @@
     <script src="./hook-pointers.js" defer></script>
     <script src="./terminal-themes.js" defer></script>
     <script src="./items.js" defer></script>
+    <script src="./websites.js" defer></script>
     <script src="./history.js" defer></script>
     <script src="./clipboard.js" defer></script>
     <script src="./locations.js" defer></script>
@@ -67,7 +68,7 @@
             <button class="nav-item" id="remote-settings" hidden>Browser access · Off</button>
             <small id="remote-address" hidden></small>
             <button class="nav-item" id="ssh-remote" aria-haspopup="dialog" aria-controls="ssh-dialog" hidden>Connect over SSH</button>
-            <button id="plugins" class="plugin-card"><span class="plugin-symbol" data-icon="puzzle"></span><span>Room to grow<small>WebCanvas integration planned</small></span><span data-icon="arrow-up-right"></span></button>
+            <button id="plugins" class="plugin-card"><span class="plugin-symbol" data-icon="puzzle"></span><span>Website cards<small>Live pages beside your terminals</small></span><span data-icon="arrow-up-right"></span></button>
             <button class="nav-item" id="help"><span data-icon="help"></span>Guide & shortcuts<span data-icon="arrow-up-right"></span></button>
             <div class="local-label"><i class="status-dot"></i>No cloud workspace sync<span id="app-version">v0.2.0</span></div>
         </div>
@@ -124,7 +125,7 @@
                 <div class="empty-features"><span><span data-icon="terminal"></span>Real interactive shells</span><span><span data-icon="move"></span>An open canvas</span><span><span data-icon="lock"></span>Stored locally</span></div>
             </div>
             <div class="canvas-toolbar" role="toolbar" aria-label="Canvas tools"><button id="undo" title="Undo (Ctrl+Z)" aria-label="Undo" disabled><span data-icon="undo"></span></button><button id="redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled><span data-icon="redo"></span></button><span class="bar-divider"></span><button id="select-tool" class="active" data-tool="select" title="Select (V)" aria-label="Select" aria-pressed="true"><span data-icon="pointer"></span></button><button id="hand-tool" data-tool="hand" title="Pan canvas (H)" aria-label="Pan canvas" aria-pressed="false"><span data-icon="hand"></span></button><span class="bar-divider"></span><button id="zoom-out" aria-label="Zoom out"><span data-icon="minus"></span></button><button id="zoom-reset" title="Reset zoom">100%</button><button id="zoom-in" aria-label="Zoom in"><span data-icon="plus"></span></button><span class="bar-divider"></span><button id="minimap-toggle" title="Toggle minimap" aria-label="Show minimap" aria-controls="minimap" aria-pressed="true"><span data-icon="canvas"></span></button><span class="bar-divider"></span><button id="snap-toggle" aria-label="Snap to grid and items" aria-pressed="false"><span data-icon="magnet"></span></button><select id="snap-grid" class="snap-grid" aria-label="Snap grid size" title="Grid size" hidden><option value="0">No grid</option><option value="8">8 px</option><option value="12">12 px</option><option value="16">16 px</option><option value="24">24 px</option><option value="32">32 px</option><option value="48">48 px</option><option value="64">64 px</option></select></div>
-            <div id="create-toolbar" class="create-toolbar" role="toolbar" aria-label="Add to canvas" aria-orientation="vertical"><button data-tool="text" title="Text (T)" aria-label="Text label" aria-pressed="false"><span data-icon="type"></span></button><button data-tool="note" title="Sticky note (N)" aria-label="Sticky note" aria-pressed="false"><span data-icon="note"></span></button><span class="bar-divider"></span><button data-tool="rect" title="Rectangle (R)" aria-label="Rectangle" aria-pressed="false"><span data-icon="square"></span></button><button data-tool="ellipse" title="Ellipse (O)" aria-label="Ellipse" aria-pressed="false"><span data-icon="circle"></span></button><button data-tool="line" title="Line (L) · drag between items to connect them" aria-label="Line" aria-pressed="false"><span data-icon="line"></span></button><button data-tool="arrow" title="Arrow (A) · drag between items to connect them" aria-label="Arrow" aria-pressed="false"><span data-icon="arrow"></span></button><span class="bar-divider"></span><button data-tool="frame" title="Frame (Shift+F)" aria-label="Frame" aria-pressed="false"><span data-icon="frame"></span></button><button id="image-tool" title="Image · or paste / drop a file" aria-label="Add image"><span data-icon="image"></span></button><div class="toolbar-tab"><button id="create-toolbar-grip" class="toolbar-grip" title="Drag to move the toolbar · double-click to put it back" aria-label="Move toolbar" aria-describedby="create-toolbar-grip-hint"><span data-icon="grip"></span></button><button id="create-toolbar-hide" title="Hide toolbar · show it again from View" aria-label="Hide toolbar"><span data-icon="x"></span></button><span id="create-toolbar-grip-hint" hidden>Arrow keys move the toolbar; Shift moves it farther; Home puts it back.</span></div></div>
+            <div id="create-toolbar" class="create-toolbar" role="toolbar" aria-label="Add to canvas" aria-orientation="vertical"><button data-tool="text" title="Text (T)" aria-label="Text label" aria-pressed="false"><span data-icon="type"></span></button><button data-tool="note" title="Sticky note (N)" aria-label="Sticky note" aria-pressed="false"><span data-icon="note"></span></button><span class="bar-divider"></span><button data-tool="rect" title="Rectangle (R)" aria-label="Rectangle" aria-pressed="false"><span data-icon="square"></span></button><button data-tool="ellipse" title="Ellipse (O)" aria-label="Ellipse" aria-pressed="false"><span data-icon="circle"></span></button><button data-tool="line" title="Line (L) · drag between items to connect them" aria-label="Line" aria-pressed="false"><span data-icon="line"></span></button><button data-tool="arrow" title="Arrow (A) · drag between items to connect them" aria-label="Arrow" aria-pressed="false"><span data-icon="arrow"></span></button><span class="bar-divider"></span><button data-tool="frame" title="Frame (Shift+F)" aria-label="Frame" aria-pressed="false"><span data-icon="frame"></span></button><button id="image-tool" title="Image · or paste / drop a file" aria-label="Add image"><span data-icon="image"></span></button><button id="website-tool" title="Website" aria-label="Add website" aria-haspopup="dialog"><span data-icon="globe"></span></button><div class="toolbar-tab"><button id="create-toolbar-grip" class="toolbar-grip" title="Drag to move the toolbar · double-click to put it back" aria-label="Move toolbar" aria-describedby="create-toolbar-grip-hint"><span data-icon="grip"></span></button><button id="create-toolbar-hide" title="Hide toolbar · show it again from View" aria-label="Hide toolbar"><span data-icon="x"></span></button><span id="create-toolbar-grip-hint" hidden>Arrow keys move the toolbar; Shift moves it farther; Home puts it back.</span></div></div>
             <div id="style-toolbar" class="style-toolbar" role="toolbar" aria-label="Selected item" hidden>
                 <div id="pointer-controls" class="style-group pointer-controls" role="group" aria-label="Automation" hidden>
                     <button id="pointer-configure" class="button pointer-configure"><span data-icon="arrow"></span><span id="pointer-configure-label">Add automation</span></button>
@@ -147,6 +148,7 @@
                 <div id="canvas-menu-heading" class="canvas-menu-heading">New terminal here</div>
                 <div id="canvas-menu-profiles" role="group" aria-labelledby="canvas-menu-heading"></div>
                 <div class="canvas-menu-separator" role="separator"></div>
+                <button id="canvas-menu-website" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog"><span data-icon="globe"></span>Add website…</button>
                 <button id="canvas-menu-find" type="button" role="menuitem" tabindex="-1"><span data-icon="search"></span>Find terminal…</button>
             </div>
         </section>
@@ -236,6 +238,16 @@
                 <button type="submit" class="button" id="pointer-save-disabled">Save disabled</button>
                 <button type="submit" class="button primary" id="pointer-submit">Save &amp; enable</button>
             </div>
+        </form>
+    </dialog>
+    <dialog id="website-dialog" aria-labelledby="website-dialog-heading">
+        <form id="website-form">
+            <h2 id="website-dialog-heading">Add website</h2>
+            <label class="field-label" for="website-url">Address</label>
+            <input id="website-url" type="text" inputmode="url" maxlength="4096" required autocomplete="off" spellcheck="false" placeholder="https://example.com">
+            <p class="field-hint">The page runs in its own browser session, apart from Terminal Canvas. Sign-ins and cookies end when you close the app; the address is saved with the workspace.</p>
+            <p id="website-error" class="form-error" role="alert" hidden></p>
+            <div class="dialog-footer"><button type="button" class="button" data-close>Cancel</button><button type="submit" class="button primary">Add website</button></div>
         </form>
     </dialog>
     <dialog id="title-dialog" aria-labelledby="title-dialog-heading">

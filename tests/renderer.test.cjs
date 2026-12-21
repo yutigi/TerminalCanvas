@@ -533,11 +533,12 @@ async function boot(workspace, { initialized = true, respond, terminals = false,
     const localStorage = { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) };
     const window = Object.assign(new Element(), { terminalCanvas: bridge, localStorage }, terminals ? { Terminal: KeyboardTerminal, FitAddon: { FitAddon: class {} } } : {}, windowOverrides);
     const frames = [];
-    const context = vm.createContext({ document, window, ResizeObserver: class { observe() {} disconnect() {} }, crypto: { randomUUID }, setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame: callback => frames.push(callback) });
+    const mutations = [];
+    const context = vm.createContext({ document, window, performance: { now: () => 0 }, ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { constructor(callback) { mutations.push(callback); } observe() {} }, crypto: { randomUUID }, setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame: callback => frames.push(callback) });
     // Load renderer scripts in the same order as index.html.
     for (const [, script] of html.matchAll(/<script src="\.\/([^"]+)" defer>/g)) vm.runInContext(fs.readFileSync(path.join(__dirname, '../src', script), 'utf8'), context);
     await new Promise(resolve => setImmediate(resolve));
-    return { elements, calls, context, onEvent, document, window, bridge, documentListeners, frames, event: payload => bridge.event(payload) };
+    return { elements, calls, context, onEvent, document, window, bridge, documentListeners, frames, mutations, event: payload => bridge.event(payload) };
 }
 
 const canvasTarget = selector => ({ closest: query => query.split(',').map(part => part.trim()).includes(selector) ? {} : null });
@@ -4152,11 +4153,11 @@ test('toolbar preferences ignore invalid storage and survive blocked storage', a
     assert.equal(app.elements.get('#create-toolbar').hidden, true);
     assert.doesNotThrow(() => grip.dispatch('keydown', { key: 'ArrowRight' }));
 });
-test('the toolbar tab follows the eight creation tools and the View menu restores the toolbar', () => {
+test('the toolbar tab follows the nine creation tools and the View menu restores the toolbar', () => {
     const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
     const toolbar = html.match(/<div id="create-toolbar"[\s\S]*?<div class="toolbar-tab">([\s\S]*?)<\/div><\/div>/);
     assert.ok(toolbar, 'the tab is the last child of the toolbar, so the tools keep their order');
-    assert.equal([...toolbar[0].split('<div class="toolbar-tab">')[0].matchAll(/<button/g)].length, 8);
+    assert.equal([...toolbar[0].split('<div class="toolbar-tab">')[0].matchAll(/<button/g)].length, 9);
     assert.match(toolbar[1], /id="create-toolbar-grip"[^>]*aria-label="Move toolbar"[\s\S]*?id="create-toolbar-hide"[^>]*aria-label="Hide toolbar"/);
     assert.match(html, /id="view-menu"[\s\S]*?id="create-toolbar-menu"[^>]*role="menuitemcheckbox"[^>]*aria-controls="create-toolbar"/);
 });
@@ -6008,4 +6009,214 @@ test('a browser layout edit keeps the desktop location slots', async () => {
     const sent = JSON.parse(JSON.stringify(calls.find(call => call.action === 'remote-layout-save').payload.workspace));
     assert.deepEqual(sent.locations, board.locations);
     assert.deepEqual(json(context, 'workspaceSnapshot().locations'), board.locations);
+});
+
+/* ---------- Website cards ---------- */
+const website = (text, extra = {}) => ({ id: randomUUID(), type: 'note', x: 100, y: 100, w: 720, h: 520, text, website: true, ...extra });
+// Boots a board with real rectangles for each card, and steps the frame loop by hand.
+async function bootWebsites(items, options = {}) {
+    const board = options.board || createWorkspace();
+    if (!options.board) board.items = items;
+    let time = 0;
+    const booted = await boot(board, options);
+    const { context, elements, document } = booted;
+    const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+    const viewport = elements.get('#viewport');
+    viewport.getBoundingClientRect = () => box(0, 0, 1100, 720);
+    context.performance = { now: () => time };
+    vm.runInContext('window.devicePixelRatio = ' + (options.ratio || 1), context);
+    context.__box = box;
+    // Each card is drawn where its geometry and the camera put it; the page fills it below a 42-pixel bar.
+    const place = () => vm.runInContext(`
+        world.children = world.children.filter(child => child.isConnected);
+        for (const item of canvasStates.flatMap(canvas => canvas.board.items)) {
+            const view = itemViews.get(item.id);
+            if (!view || item.type === 'line') continue;
+            const rect = bar => { const { x, y, z } = workspace.camera; return __box(x + item.x * z, y + (item.y + bar) * z, item.w * z, (item.h - bar) * z); };
+            view.element.getBoundingClientRect = () => rect(0);
+            if (view.site) view.site.content.getBoundingClientRect = () => rect(42);
+        }`, context);
+    document.elementFromPoint = (x, y) => vm.runInContext(`workspace.items.map(item => itemViews.get(item.id)?.site?.content).find(content => { const r = content?.getBoundingClientRect(); return r && ${x} >= r.left && ${x} <= r.right && ${y} >= r.top && ${y} <= r.bottom; }) || null`, context);
+    vm.runInContext('workspace.camera = { x: 0, y: 0, z: 1 }', context);
+    const settle = async (steps = 3) => {
+        for (let step = 0; step < steps; step++) {
+            place(); time += 100;
+            if (!step) for (const mutated of booted.mutations) mutated();
+            for (const frame of booted.frames.splice(0)) frame(time);
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        return booted.calls.filter(call => call.action === 'website-sync').at(-1)?.payload;
+    };
+    return { ...booted, settle, commands: () => booted.calls.filter(call => call.action === 'website-command').map(call => call.payload) };
+}
+
+test('website addresses are completed and limited to plain HTTP and HTTPS', async () => {
+    const { context } = await boot(createWorkspace(), { URL });
+    context.URL = URL;
+    const open = value => vm.runInContext(`websiteUrl(${JSON.stringify(value)})`, context);
+    assert.equal(open(' example.com/docs '), 'https://example.com/docs');
+    assert.equal(open('localhost:3000/app'), 'http://localhost:3000/app');
+    assert.equal(open('127.0.0.1:8080'), 'http://127.0.0.1:8080/');
+    assert.equal(open('example.com:8443'), 'https://example.com:8443/');
+    assert.equal(open('http://example.com'), 'http://example.com/');
+    for (const [value, message] of [['', /Enter a website/], ['file:///C:/x', /Only HTTP/], ['javascript:alert(1)', /Only HTTP/], ['about:blank', /Only HTTP/],
+        ['https://user:pw@example.com', /user name and password/], ['two words', /valid website/], [`https://example.com/${'a'.repeat(5000)}`, /too long/]]) {
+        assert.throws(() => open(value), error => message.test(error.message), value);
+    }
+});
+
+test('a website is live only while it rests fully in view with nothing above it', async () => {
+    const card = website('https://example.com/');
+    const { context, elements, settle, document, frames } = await bootWebsites([card], { ratio: 1.5 });
+    context.URL = URL; context.id = card.id;
+    assert.equal((await settle(1)), undefined, 'a page waits until its card holds still');
+    let sync = await settle();
+    // Physical pixels, rounded inwards so the page never covers the card's edge.
+    assert.deepEqual(JSON.parse(JSON.stringify(sync.pages)), [{ id: card.id, url: 'https://example.com/', view: { x: 150, y: 213, w: 1080, h: 717, zoom: 1 } }]);
+    const hidden = async (name, change, restore) => {
+        vm.runInContext(change, context);
+        sync = await settle();
+        assert.equal(sync.pages.length, 1, `${name} keeps the page open`);
+        assert.equal(sync.pages[0].view, null, name);
+        vm.runInContext(restore, context);
+        assert.ok((await settle()).pages[0].view, `${name} ended`);
+    };
+    await hidden('partly out of view', 'workspace.camera.x = -200', 'workspace.camera.x = 0');
+    await hidden('below half zoom', 'workspace.camera.z = .49', 'workspace.camera.z = 1');
+    await hidden('a drag', 'activeDrags++', 'activeDrags--');
+    await hidden('a drawing tool', "setTool('rect')", "setTool('select')");
+    await hidden('a note above', "addItem({ ...makeItem('note', { x: 300, y: 300, w: 90, h: 90 }), id: 'above' })", "removeItems(['above'])");
+    await hidden('a line across', "addItem({ id: 'line', type: 'line', start: { x: 0, y: 300 }, end: { x: 1000, y: 320 }, arrow: false })", "removeItems(['line'])");
+    elements.get('#info-dialog').showModal();
+    assert.equal((await settle()).pages[0].view, null, 'a dialog');
+    elements.get('#info-dialog').close();
+    // A note below the card, and a line that passes beside it, do not matter.
+    vm.runInContext("addItem({ ...makeItem('note', { x: 300, y: 300, w: 90, h: 90 }), id: 'below' }); select(id); addItem({ id: 'beside', type: 'line', start: { x: 0, y: 700 }, end: { x: 1000, y: 700 }, arrow: false })", context);
+    assert.ok((await settle()).pages[0].view);
+    // Once everything rests, the checks stop until something changes.
+    await settle(6);
+    assert.equal(frames.length, 0);
+    // Something this code does not know about still takes the pointer there.
+    document.elementFromPoint = () => new Element();
+    assert.equal((await settle()).pages[0].view, null);
+});
+
+test('website cards save their current address, survive undo, and close their page with the card', async () => {
+    const card = website('https://example.com/');
+    const { context, event, settle, calls } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    await settle();
+    vm.runInContext('recordChange(() => { findItem(id).x = 120; })', context);
+    event({ type: 'website', id: card.id, url: 'https://example.com/next', title: 'Next', back: true, forward: false });
+    event({ type: 'website', id: card.id, snapshot: 'data:image/jpeg;base64,AAAA' });
+    vm.runInContext('undo()', context);
+    assert.equal(json(context, 'findItem(id).x'), 100);
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(saved.items, [{ ...card, text: 'https://example.com/next' }], 'undo keeps the open page, and pictures are not saved');
+    vm.runInContext('select(id); duplicateSelection()', context);
+    assert.deepEqual(json(context, 'workspace.items.map(item => [item.text, item.website])'), [['https://example.com/next', true], ['https://example.com/next', true]]);
+    vm.runInContext('undo(); closeWebsite(findItem(id))', context);
+    assert.deepEqual([...(await settle()).pages], []);
+    vm.runInContext('undo()', context);
+    assert.equal((await settle()).pages[0].url, 'https://example.com/next');
+    context.saved = saved;
+    vm.runInContext('loadWorkspace(saved)', context);
+    await settle(1);
+    assert.deepEqual([...calls.filter(call => call.action === 'website-sync').at(-1).payload.pages], [], 'opening a workspace closes the previous pages');
+});
+
+test('website cards have no style options or text editing, and Enter types in the page', async () => {
+    const card = website('https://example.com/');
+    const { context, elements, settle, commands, document } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    vm.runInContext('select(id); startEditing(id); setItemColor("red")', context);
+    assert.equal(elements.get('#style-toolbar').hidden, true);
+    assert.equal(json(context, 'editing'), null);
+    assert.equal(json(context, '"color" in findItem(id)'), false);
+    assert.deepEqual(json(context, 'ITEM_DEFAULTS[itemKind(findItem(id))].min'), [320, 200]);
+    await settle();
+    document.dispatch('keydown', { key: 'Enter', target: canvasTarget('#viewport') });
+    await settle();
+    assert.deepEqual(commands().map(({ id, action }) => ({ id, action })), [{ id: card.id, action: 'focus' }]);
+    assert.equal(elements.get('#focus-toggle').disabled, false);
+    vm.runInContext('toggleFocus()', context);
+    assert.equal(json(context, 'focused'), card.id);
+    assert.equal(json(context, 'itemViews.get(id).element.classList.contains("focused")'), true);
+    assert.equal(json(context, '"focused" in (workspaceSnapshot().canvases?.[0] || {})'), false, 'older versions only expect a terminal here');
+    // Closing the focused card leaves Focus.
+    vm.runInContext('closeWebsite(findItem(id))', context);
+    assert.equal(json(context, 'focused'), null);
+});
+
+test('blocked requests and failures are explained in the card', async () => {
+    const card = website('https://example.com/');
+    const { context, event, settle, commands } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    await settle();
+    const shown = () => json(context, `({ notice: itemViews.get(id).site.notice.hidden ? null : itemViews.get(id).site.noticeText.textContent, open: !itemViews.get(id).site.noticeOpen.hidden, message: itemViews.get(id).site.message.textContent })`);
+    event({ type: 'website', id: card.id, blocked: 'popup', target: 'https://other.example/' });
+    assert.deepEqual([shown().notice, shown().open], ['Blocked a new window.', true]);
+    vm.runInContext('itemViews.get(id).site.noticeOpen.dispatch("click")', context);
+    await settle();
+    assert.deepEqual({ ...commands().find(command => command.action === 'navigate') }, { id: card.id, action: 'navigate', url: 'https://other.example/' });
+    assert.equal(json(context, 'findItem(id).text'), 'https://other.example/');
+    for (const [blocked, detail, text] of [['permission', 'the camera', /access to the camera/], ['download', null, /download/], ['scheme', null, /another app/], ['address', null, /not HTTP/], ['certificate', null, /certificate/]]) {
+        event({ type: 'website', id: card.id, blocked, detail });
+        assert.match(shown().notice, text); assert.equal(shown().open, false);
+    }
+    event({ type: 'website', id: card.id, failed: 'The page stopped working.' });
+    assert.equal(shown().message, 'The page stopped working. Select Reload to try again.');
+    assert.equal((await settle()).pages.length, 0, 'a failed page is not reopened by itself');
+    vm.runInContext('reloadWebsite(findItem(id))', context);
+    assert.equal((await settle()).pages[0].url, 'https://other.example/');
+});
+
+test('at most eight websites are open; hidden canvases give up the one unused longest', async () => {
+    const board = twoCanvases();
+    board.cards = []; board.items = Array.from({ length: 10 }, (_, index) => website(`https://example.com/${index}`));
+    board.canvases.forEach((canvas, index) => { canvas.cardIds = []; delete canvas.selected; canvas.itemIds = board.items.slice(index * 9, index * 9 + 9).map(item => item.id); canvas.camera = { x: 0, y: 0, z: 1 }; });
+    board.items.forEach((item, index) => { item.x = index * 2000; });
+    const { context, settle } = await bootWebsites(null, { board });
+    context.URL = URL;
+    let sync;
+    for (let index = 0; index < 9; index++) { vm.runInContext(`workspace.camera.x = 100 - ${index * 2000}`, context); sync = await settle(4); }
+    assert.equal(sync.pages.length, 8);
+    assert.match(json(context, 'itemViews.get(workspace.items[8].id).site.message.textContent'), /8 websites are already open/);
+    vm.runInContext(`switchCanvas('canvas-1'); workspace.camera = { x: 100 - 18000, y: 0, z: 1 }`, context);
+    sync = await settle(4);
+    assert.equal(sync.pages.length, 8);
+    assert.deepEqual([...sync.pages].map(page => page.url).filter(url => /\/[09]$/.test(url)), ['https://example.com/9']);
+});
+
+test('browsers, SSH, and other platforms show a placeholder and open no page', async () => {
+    for (const [options, text] of [[{ remote: true }, /open in the desktop app/], [{ platform: 'darwin' }, /on Windows only/], [{ platform: 'linux' }, /on Windows only/]]) {
+        const card = website('https://example.com/');
+        const { context, settle, elements } = await bootWebsites([card], options);
+        context.URL = URL; context.id = card.id;
+        vm.runInContext('renderWebsite(findItem(id)); select(id); toggleFocus()', context);
+        assert.equal(await settle(), undefined);
+        assert.match(json(context, 'itemViews.get(id).site.message.textContent'), text);
+        assert.equal(json(context, 'focused'), null);
+        assert.equal(elements.get('#focus-toggle').disabled, true);
+        assert.deepEqual(json(context, 'workspaceSnapshot().items'), [card], 'the card is kept as it was');
+    }
+});
+
+test('app shortcuts pressed in a page reach the canvas', async () => {
+    const card = website('https://example.com/');
+    const { context, event, settle, elements } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    await settle();
+    const sent = [];
+    context.KeyboardEvent = class { constructor(type, values) { Object.assign(this, { type }, values); } };
+    elements.get('#viewport').dispatchEvent = event => sent.push([event.key, event.ctrlKey, event.shiftKey]);
+    event({ type: 'website', id: card.id, focused: true });
+    assert.equal(json(context, 'selected'), card.id, 'a click in a page selects its card');
+    event({ type: 'website', id: card.id, shortcut: 'l' });
+    assert.equal(json(context, 'itemViews.get(id).site.address.focusCount'), 1);
+    event({ type: 'website', id: card.id, shortcut: 'e' });
+    assert.ok(elements.get('#viewport').focusCount);
+    event({ type: 'website', id: card.id, shortcut: 'f' });
+    event({ type: 'website', id: card.id, shortcut: 'PageDown' });
+    assert.deepEqual(sent, [['f', true, true], ['PageDown', true, true]]);
 });
