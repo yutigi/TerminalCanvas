@@ -14,7 +14,7 @@ const WEBSITE_SETTLE = 150;
 const isWebsite = item => item?.type === 'note' && item.website === true;
 // What is open now, by card ID. Never saved, and kept when a card's elements are rebuilt.
 const websitePages = new Map();
-const websitesLive = () => !!bridge && !bridge.remote && pointerPlatform === 'win32';
+const websitesLive = () => !!bridge && !bridge.remote && ['win32', 'darwin'].includes(pointerPlatform);
 const websiteItems = () => canvasStates.flatMap(canvas => canvas.board.items).filter(isWebsite);
 const findWebsite = id => websiteItems().find(item => item.id === id);
 const websiteReadOnly = () => !!bridge?.remote && !remoteController();
@@ -54,6 +54,7 @@ function mountWebsite(item, el, view) {
         reload: button('refresh', 'Reload', () => reloadWebsite(item)),
         address: document.createElement('input'),
         state: document.createElement('span'),
+        pin: button('pin', 'Pin beside the canvas', () => { if (isPinned(item.id)) unpinTerminal(item.id); else pinTerminal(item.id); }),
         focus: button('maximize', 'Focus website', () => setFocus(focused === item.id ? null : item.id)),
         close: button('x', 'Close website', () => closeWebsite(item)),
         notice: document.createElement('div'),
@@ -63,6 +64,7 @@ function mountWebsite(item, el, view) {
         picture: document.createElement('img'),
         message: document.createElement('p')
     };
+    site.focus.dataset.action = 'focus';
     const { address, notice, noticeText, noticeOpen, content, picture, message } = site;
     address.className = 'website-address'; address.type = 'text'; address.spellcheck = false;
     address.maxLength = WEBSITE_URL_MAX; address.setAttribute('aria-label', 'Website address');
@@ -89,9 +91,9 @@ function mountWebsite(item, el, view) {
     picture.className = 'website-picture'; picture.alt = ''; picture.draggable = false;
     message.className = 'website-message';
     content.append(picture, message);
-    bar.append(site.back, site.forward, site.reload, address, site.state, site.focus, site.close);
+    bar.append(site.back, site.forward, site.reload, address, site.state, site.pin, site.focus, site.close);
     // Using a control neither drags the card nor pans the canvas, but still selects the card.
-    for (const control of [site.back, site.forward, site.reload, address, site.focus, site.close, notice]) {
+    for (const control of [site.back, site.forward, site.reload, address, site.pin, site.focus, site.close, notice]) {
         control.addEventListener('pointerdown', event => {
             event.stopPropagation();
             if (event.button === 0 && !focused && selected !== item.id) select(item.id, { type: false });
@@ -103,7 +105,7 @@ function mountWebsite(item, el, view) {
 }
 function websiteMessage(page) {
     if (bridge?.remote) return 'Websites open in the desktop app. This card keeps its place and address.';
-    if (!websitesLive()) return 'Live websites are available on Windows only. This card keeps its place and address.';
+    if (!websitesLive()) return 'Live websites are available on Windows and macOS only. This card keeps its place and address.';
     if (page?.failed) return `${page.failed} Select Reload to try again.`;
     if (page?.limited) return `${WEBSITE_LIMIT} websites are already open. Close one to open this page.`;
     if (page?.picture) return '';
@@ -121,6 +123,9 @@ function renderWebsite(item) {
     site.forward.disabled = !open || !page.forward;
     site.reload.disabled = !websitesLive() || (!open && !page?.failed);
     site.close.disabled = readOnly;
+    const pinned = isPinned(item.id);
+    site.pin.title = pinned ? 'Unpin from the dock' : 'Pin beside the canvas';
+    site.pin.setAttribute('aria-label', site.pin.title); site.pin.setAttribute('aria-pressed', String(pinned));
     const focusLabel = focused === item.id ? 'Back to canvas' : 'Focus website';
     site.focus.title = focusLabel; site.focus.setAttribute('aria-label', focusLabel);
     site.state.textContent = !open ? '' : page.loading ? 'Loading…' : page.live ? '' : 'Snapshot';
@@ -138,6 +143,7 @@ function renderWebsite(item) {
 function setWebsiteAddress(item, url) {
     if (item.text === url) return;
     item.text = url;
+    placeDockGhost(item);
     changed();
 }
 function navigateWebsite(item, input) {
@@ -225,7 +231,8 @@ function segmentTouches(a, b, rect) {
 // Whether anything on the board or in the app's controls is drawn over `rect`, the page's place on screen.
 function websiteCovered(item, content, rect, overlays) {
     if (overlays.some(overlay => rectsOverlap(rect, overlay))) return true;
-    if (!focused) {
+    // Nothing on the board is drawn over the dock.
+    if (!focused && !isPinned(item.id)) {
         const own = itemViews.get(item.id).element, depth = Number(own.style.zIndex) || 0;
         for (const element of world.children) {
             if (element === own || (Number(element.style.zIndex) || 0) < depth || ['line-layer', 'draft', 'selection-box', 'snap-guides'].includes(element.id)) continue;
@@ -249,8 +256,10 @@ function websiteCovered(item, content, rect, overlays) {
 // Where a card's page can be live now, or null. `ratio` is the display's physical pixels per CSS pixel.
 function websiteView(item, area, overlays, ratio) {
     const view = itemViews.get(item.id), rect = view?.site && visibleRect(view.site.content);
-    const zoom = focused ? 1 : workspace.camera.z;
-    if (!rect || zoom < WEBSITE_ZOOM_MIN || (focused && focused !== item.id)) return null;
+    // A pinned page keeps its size, and stays in view beside a card in Focus.
+    const pinned = isPinned(item.id), zoom = focused || pinned ? 1 : workspace.camera.z;
+    if (!rect || zoom < WEBSITE_ZOOM_MIN || (focused && focused !== item.id && !pinned)) return null;
+    if (pinned) area = $('#dock').getBoundingClientRect();
     if (rect.left < area.left || rect.top < area.top || rect.right > area.right || rect.bottom > area.bottom) return null;
     if (websiteCovered(item, view.site.content, rect, overlays)) return null;
     const x = Math.ceil(rect.left * ratio), y = Math.ceil(rect.top * ratio);
@@ -333,6 +342,7 @@ const WEBSITE_NOTICES = {
     download: () => 'Blocked a download. Open the page in your browser to download files.',
     scheme: () => 'Blocked a link that opens another app.',
     address: () => 'Blocked a page that is not HTTP or HTTPS.',
+    load: event => `This page could not be opened: ${event.detail}`,
     certificate: () => 'This website’s certificate is not trusted, so it was not opened.'
 };
 function websiteEvent(event) {

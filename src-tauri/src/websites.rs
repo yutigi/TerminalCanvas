@@ -1,6 +1,6 @@
 //! Website cards: what the renderer may ask for, checked before it reaches a native view.
 //!
-//! Websites run in their own WebView2 views (`website_views`), outside Tauri: they get no
+//! Websites run in their own native views (`website_views`), outside Tauri: they get no
 //! IPC, no app commands, and no capability. Only the main webview can call these functions, and a
 //! page only reports back through host events. Other platforms show a placeholder in the card.
 
@@ -102,7 +102,7 @@ pub fn parse_command(payload: &Value) -> Result<Command, String> {
 
 /// The app shortcut a key press in a website runs instead of reaching the page. Everything else
 /// belongs to the page. `Alt` never matches, because AltGr arrives as Ctrl+Alt.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub fn shortcut(virtual_key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static str> {
     match (virtual_key, ctrl, shift, alt) {
         (0x45, true, true, false) => Some("e"),
@@ -115,14 +115,43 @@ pub fn shortcut(virtual_key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<
     }
 }
 
-#[cfg(not(windows))]
-const UNSUPPORTED: &str = "Live websites are available on Windows only.";
+/// The Windows key code [`shortcut`] expects for a macOS key, named by its unmodified character.
+#[cfg(any(target_os = "macos", test))]
+pub fn mac_virtual_key(characters: &str) -> Option<u32> {
+    match characters {
+        "e" | "E" => Some(0x45),
+        "f" | "F" => Some(0x46),
+        "l" | "L" => Some(0x4c),
+        "p" | "P" => Some(0x50),
+        "\u{f72c}" => Some(0x21),
+        "\u{f72d}" => Some(0x22),
+        _ => None,
+    }
+}
+
+/// Why a page may not go to `url`, or `None` when it may. Frames inside a page, and new windows,
+/// may also use the addresses pages make for themselves.
+#[cfg(any(target_os = "macos", test))]
+pub fn refusal(url: &str, main_frame: bool) -> Option<&'static str> {
+    if tc_core::websites::may_open(url) {
+        return None;
+    }
+    let scheme = url.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    match scheme.as_str() {
+        "" | "about" | "blob" | "data" if !main_frame => None,
+        "" | "http" | "https" | "about" | "blob" | "data" | "file" | "javascript" => Some("address"),
+        _ => Some("scheme"),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+const UNSUPPORTED: &str = "Live websites are available on Windows and macOS only.";
 
 pub fn sync(app: &AppHandle, payload: &Value) -> Result<(), String> {
     let layout = parse_layout(payload)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     return on_main(app, move |app| crate::website_views::sync(app, layout));
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (app, layout);
         Err(UNSUPPORTED.into())
@@ -131,9 +160,9 @@ pub fn sync(app: &AppHandle, payload: &Value) -> Result<(), String> {
 
 pub fn command(app: &AppHandle, payload: &Value) -> Result<(), String> {
     let command = parse_command(payload)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     return on_main(app, move |_| crate::website_views::command(command));
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (app, command);
         Err(UNSUPPORTED.into())
@@ -142,13 +171,13 @@ pub fn command(app: &AppHandle, payload: &Value) -> Result<(), String> {
 
 /// A renderer that starts again owns no pages yet.
 pub fn reset(app: &AppHandle) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let _ = on_main(app, |_| crate::website_views::reset());
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = app;
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn on_main(app: &AppHandle, task: impl FnOnce(&AppHandle) + Send + 'static) -> Result<(), String> {
     let handle = app.clone();
     app.run_on_main_thread(move || task(&handle))
@@ -216,6 +245,36 @@ mod tests {
         ] {
             assert!(parse_command(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn refused_addresses_say_whether_they_would_open_another_app() {
+        for (url, main_frame, expected) in [
+            ("https://example.com/", true, None),
+            ("http://localhost:3000/", false, None),
+            ("about:blank", false, None),
+            ("about:srcdoc", false, None),
+            ("blob:https://example.com/1", false, None),
+            ("about:blank", true, Some("address")),
+            ("data:text/html,hi", true, Some("address")),
+            ("file:///etc/hosts", false, Some("address")),
+            ("https://user:secret@example.com/", true, Some("address")),
+            ("mailto:someone@example.com", true, Some("scheme")),
+            ("ssh://example.com", false, Some("scheme")),
+            ("tauri://localhost/index.html", true, Some("scheme")),
+        ] {
+            assert_eq!(refusal(url, main_frame), expected, "{url} {main_frame}");
+        }
+    }
+
+    #[test]
+    fn mac_keys_run_the_same_shortcuts() {
+        let run = |characters: &str, shift| shortcut(mac_virtual_key(characters)?, true, shift, false);
+        assert_eq!(run("E", true), Some("e"));
+        assert_eq!(run("l", false), Some("l"));
+        assert_eq!(run("\u{f72d}", true), Some("PageDown"));
+        assert_eq!(run("c", false), None);
+        assert_eq!(run("", true), None);
     }
 
     #[test]

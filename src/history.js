@@ -142,6 +142,7 @@ function restoreBoard(snapshot) {
         const node = elementNode(id);
         if (node && findElement(id)?.type !== 'frame') node.style.zIndex = String(z);
     }
+    pruneDock();
     // A step's bundles lose terminals closed or pinned since; a bundle left with one terminal ends.
     setBundles(boardBundles(cloneData(snapshot.bundles || []).map(bundle => {
         let layout = bundle.layout;

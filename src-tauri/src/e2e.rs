@@ -209,7 +209,7 @@ pub async fn e2e_open_ssh_window(
 #[tauri::command]
 pub async fn e2e_websites(webview: Webview, _run: State<'_, TestRun>) -> Result<usize, String> {
     crate::authorized(&webview)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let (reply, count) = tokio::sync::oneshot::channel();
         webview
@@ -219,7 +219,7 @@ pub async fn e2e_websites(webview: Webview, _run: State<'_, TestRun>) -> Result<
             .map_err(|error| error.to_string())?;
         count.await.map_err(|error| error.to_string())
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     Ok(0)
 }
 

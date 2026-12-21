@@ -1,6 +1,6 @@
-# ADR: Show websites in native WebView2 views owned by the host
+# ADR: Show websites in native views owned by the host
 
-**Status:** Accepted for Windows; macOS and Linux show a placeholder
+**Status:** Accepted for Windows. The macOS code is written and type-checked but has not run yet. Linux shows a placeholder
 **Date:** 2026-12-21
 **Issue:** [#107](https://github.com/yutigi/TerminalCanvas/issues/107)
 
@@ -14,11 +14,13 @@ above the whole renderer and ignores CSS, z-order, and dialogs. The issue asked 
 
 - `src-tauri/src/website_views.rs` creates one WebView2 controller per open page through
   `webview2-com`, each in its own child window of the main window.
-- All pages share one InPrivate session, with a separate data folder (`website-webview`) and browser
+- `src-tauri/src/website_views_macos.rs` does the same on macOS with one `WKWebView` per page, placed above
+  the main webview in its parent view. Pages share one non-persistent data store.
+- On Windows, all pages share one InPrivate session, with a separate data folder (`website-webview`) and browser
   process. Cookies and sign-ins end with the app.
 - `src/websites.js` decides which pages may be live and sends the host the complete list with a
   sequence number (`website-sync`). The host closes pages missing from it and ignores a late list.
-- A card that is not live shows a JPEG from `CapturePreview`. Pictures stay in memory only.
+- A card that is not live shows a JPEG from `CapturePreview` or `takeSnapshot`. Pictures stay in memory only.
 
 ## Options considered
 
@@ -44,7 +46,12 @@ Measured on one Windows 11 machine at 100% display scale with WebView2 159, in a
 | CPU | An animated page used up to 91% of one core while live and 0.4% once hidden. |
 | Idle canvas | No measurable cost with one page open. Checking on every frame cost 9% of a core, so checks run only after a change and stop when cards rest. |
 
-**Not verified:** macOS (`WKWebView`), Linux, display scales other than 100%, moving between displays
+**macOS has not been run.** The code was written on Windows and checked with `cargo clippy --target
+x86_64-apple-darwin`, which does not link or start it. `src-tauri/tests/website_views_macos.rs` tests it on
+real `WKWebView` pages and runs with `cargo test` on macOS. Layering under dialogs, memory, CPU, Retina
+scale, Stage Manager, and full screen still need a manual check on a Mac.
+
+**Not verified on Windows:** display scales other than 100%, moving between displays
 of different scale, IME input, and physical key presses for the shortcuts below. The test tools send
 keys through the debugging protocol, which bypasses WebView2's accelerator event.
 
@@ -54,6 +61,8 @@ The whole content area must be inside the canvas, at rest for 150 ms, at 50% zoo
 active canvas, with no dialog open and no drag or drawing tool active. No toolbar, menu, minimap, message,
 card, item, or line may overlap it. Nine points in the card are also hit-tested, which catches
 controls added later that nobody listed.
+
+A pinned page only has to fit the dock: canvas position, zoom, items, and Focus do not hide it.
 
 Eight pages can be open. Another one closes the page unused longest on a canvas that is not shown;
 if there is none, the card says so. The host enforces the same limit.
@@ -69,10 +78,14 @@ main window's checks, capability, and CSP are unchanged; two commands were added
 | New window | Canceled, with **Open here** in the card |
 | Permission, screen capture, download, external app link | Denied or canceled |
 | Invalid certificate | Canceled, with no way past it |
-| Password saving, autofill, developer tools | Off |
+| Password saving, autofill, developer tools | Off on Windows; `WKWebView` offers none of them by default |
 
-Each denial is explained in the card. SmartScreen stays on. A page can still reach servers on this
+Each denial is explained in the card. SmartScreen stays on in Windows. A page can still reach servers on this
 computer and the local network, as in any browser.
+
+On macOS, `src-tauri/Info.plist` sets `NSAllowsArbitraryLoadsInWebContent`, because App Transport Security
+otherwise blocks plain HTTP pages. It applies to web views only. `WKWebView` gives no event for location or
+notification requests, so those are refused without a message. JavaScript dialogs and file inputs do nothing.
 
 ## Workspace format
 
@@ -81,11 +94,13 @@ not change. A new item type would have made older versions reject the whole file
 
 - Older versions show the address as a note, and drop the mark if they save the workspace.
 - A mark on anything but a note holding a valid address is ignored, and the item opens as it is.
+- A canvas with a pinned website saves its whole dock as `websiteDock`, and `dock` with the terminals only,
+  because older versions reject a dock with anything else in it. A `websiteDock` that does not match is ignored.
 - The address follows the page. Undo never moves an open page back to an earlier address.
 
 ## Keyboard
 
-Enter types in the selected website. A page keeps every key except these:
+Enter types in the selected website. A page keeps every key except these (Cmd also works on macOS):
 
 | Shortcut | Action |
 | --- | --- |
@@ -97,5 +112,5 @@ Enter types in the selected website. A page keeps every key except these:
 
 ## Consequences
 
-- macOS needs its own `WKWebView` module and spike. Linux needs a layout that allows overlapping views.
+- Each platform has its own module, so a change to the rules must be made in both. Linux needs a layout that allows overlapping views.
 - Persistent sign-ins, OAuth pop-ups, extensions, and agent access to pages stay out of scope.

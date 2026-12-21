@@ -2,7 +2,7 @@
 
 A desktop canvas for managing multiple AI terminals, hosted by Tauri 2 and Rust with xterm.js.
 Keep independent shells, Claude Code, Codex, Gemini CLI, and custom commands in movable cards.
-On Windows, live websites can sit on the same canvas.
+On Windows and macOS, live websites can sit on the same canvas.
 
 ![Terminal Canvas desktop UI](docs/images/terminal-canvas.png)
 
@@ -231,8 +231,8 @@ or exit activity. Each tab keeps its shell and scrollback. Use the active termin
 rename, close, or unpin it. Drag any tab to a dock pane edge to give it its own pane, or onto
 the canvas to unpin it. Work tracked in [#69](https://github.com/yutigi/TerminalCanvas/issues/69).
 
-Each canvas saves its dock in the workspace file, so opening the workspace brings it back. Like the split view, it
-gives a single-canvas workspace canvas metadata, older versions ignore it, and in the browser every client keeps its
+Websites can be pinned too, each in its own pane. Each canvas saves its dock in the workspace file, so opening the
+workspace brings it back. Like the split view, it gives a single-canvas workspace canvas metadata, older versions ignore it, and in the browser every client keeps its
 own dock. Pinning and arranging are not undo steps; unpinning a terminal onto a spot of the canvas moves it there as
 one.
 
@@ -303,13 +303,15 @@ Line styles and fonts other than the size choices are not configurable.
 ### Website cards
 
 Choose **Add website** in the left toolbar, or right-click empty canvas, and enter an HTTP or HTTPS address.
-Live pages are available on Windows. On macOS and Linux, in a browser, and over SSH, the card shows a
-placeholder and keeps its place and address.
+Live pages are available on Windows and macOS (not yet tested on a Mac). On Linux, in a browser, and over SSH, the
+card shows a placeholder and keeps its place and address.
 
 - The card's bar has Back, Forward, Reload, the address, Focus, and Close. Drag the bar to move the card. Cards
   resize, duplicate, group, and join frames and canvases like other items.
 - A page is live while its card rests fully in view at 50% zoom or more with nothing over it. Otherwise the card
   shows a picture of the page, marked **Snapshot**, and the page keeps its state.
+- **Pin** in the card's bar moves the website into the [dock](#dock), where the page stays live at full size while
+  you pan, zoom, or use Focus on the canvas. Drag its bar, or a card from the canvas, to arrange the dock.
 - Up to eight pages can be open. Opening another closes the one unused longest on a canvas that is not shown.
 - Press Enter to type in the selected website and Ctrl + Shift + E to return to the canvas. Ctrl + L edits the
   address. Ctrl + Shift + F, Ctrl + Shift + P, and Ctrl + Shift + Page Up or Page Down also work while a page

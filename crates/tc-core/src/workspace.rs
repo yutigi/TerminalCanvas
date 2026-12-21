@@ -241,6 +241,10 @@ pub struct Canvas {
     pub split: Option<Split>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dock: Option<Dock>,
+    /// The whole dock when websites are pinned too. `dock` then holds its terminals only, because
+    /// versions without this field reject a dock with anything else in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub website_dock: Option<Dock>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bundles: Vec<Bundle>,
 }
@@ -1077,6 +1081,31 @@ fn canvas_dock(raw: &Value, card_ids: &[String]) -> Result<Dock> {
     }
 }
 
+/// The dock with its websites, or `None` when it does not fit the canvas or the terminals in `dock`.
+/// It only adds to `dock`, so one that is out of date never makes a workspace unreadable.
+fn canvas_website_dock(
+    raw: Option<&Value>,
+    card_ids: &[String],
+    website_ids: &[String],
+    dock: Option<&Dock>,
+) -> Option<Dock> {
+    let whole = canvas_dock(raw?, &[card_ids, website_ids].concat()).ok()?;
+    let (websites, terminals): (HashSet<&str>, HashSet<&str>) = dock_terminals(&whole.layout)
+        .into_iter()
+        .partition(|id| website_ids.iter().any(|website| website == id));
+    let pinned = dock.map(|dock| dock_terminals(&dock.layout)).unwrap_or_default();
+    let fits = !websites.is_empty() && terminals == pinned && !tabs_include(&whole.layout, &websites);
+    fits.then_some(whole)
+}
+
+/// Whether a pane with tabs holds any of `ids`. Only terminals share a pane.
+fn tabs_include(node: &DockNode, ids: &HashSet<&str>) -> bool {
+    match node {
+        PaneNode::Leaf(DockTerminal { tabs, .. }) => tabs.iter().flatten().any(|id| ids.contains(id.as_str())),
+        PaneNode::Split { children, .. } => children.iter().any(|child| tabs_include(child, ids)),
+    }
+}
+
 /// A pane of a dock or bundle layout: one terminal, or two or more tabs, each taken from `available`.
 fn dock_terminal_leaf(available: &mut HashSet<&str>, raw: &Map<String, Value>) -> Option<DockTerminal> {
     let id = raw.get("cardId")?.as_str()?;
@@ -1327,6 +1356,12 @@ fn validate_canvases(raw: &Value, cards: &[Card], items: &[Item]) -> Result<(Vec
             None | Some(Value::Null) => None,
             Some(value) => Some(canvas_dock(value, &card_ids)?),
         };
+        let website_ids: Vec<String> = items
+            .iter()
+            .filter(|item| item.website && item_ids.contains(&item.id))
+            .map(|item| item.id.clone())
+            .collect();
+        let website_dock = canvas_website_dock(canvas.get("websiteDock"), &card_ids, &website_ids, dock.as_ref());
         let bundles = canvas_bundles(canvas.get("bundles"), &card_ids, dock.as_ref())?;
         canvases.push(Canvas {
             id,
@@ -1338,6 +1373,7 @@ fn validate_canvases(raw: &Value, cards: &[Card], items: &[Item]) -> Result<(Vec
             focused,
             split,
             dock,
+            website_dock,
             bundles,
         });
     }
@@ -1604,6 +1640,51 @@ mod tests {
             let saved: Value = serde_json::from_str(&validated.to_file_string(None)).unwrap();
             assert_eq!(validate_workspace(&saved).unwrap(), validated);
         }
+    }
+
+    #[test]
+    fn a_pinned_website_is_saved_apart_from_the_dock_older_versions_read() {
+        let mut board = create_workspace().to_value();
+        let card = json!(create_card(&json!({})).unwrap());
+        let id = card["id"].clone();
+        board["cards"] = json!([card]);
+        let note = |id: &str, website: bool| json!({ "id": id, "type": "note", "x": 0, "y": 0, "w": 400, "h": 300, "text": "https://example.com/", "website": website });
+        board["items"] = json!([note("site", true), note("note", false)]);
+        board["activeCanvas"] = json!("one");
+        let open = |dock: Value, website_dock: Value| {
+            let mut board = board.clone();
+            board["canvases"] = json!([{ "id": "one", "name": "One", "camera": { "x": 0, "y": 0, "z": 1 },
+                "cardIds": [id], "itemIds": ["site", "note"], "dock": dock, "websiteDock": website_dock }]);
+            validate_workspace(&board).map(|board| json!(board)["canvases"][0].clone())
+        };
+        let dock = |layout: Value| json!({ "width": 0.4, "layout": layout });
+        let both = |other: &str| {
+            dock(
+                json!({ "orientation": "row", "children": [{ "cardId": id }, { "cardId": other }], "sizes": [0.5, 0.5] }),
+            )
+        };
+        let terminal = dock(json!({ "cardId": id }));
+        let canvas = open(terminal.clone(), both("site")).unwrap();
+        assert_eq!((&canvas["dock"], &canvas["websiteDock"]), (&terminal, &both("site")));
+        let alone = dock(json!({ "cardId": "site" }));
+        let canvas = open(Value::Null, alone.clone()).unwrap();
+        assert_eq!((canvas.get("dock"), &canvas["websiteDock"]), (None, &alone));
+        // One that does not fit is dropped, and the terminals stay pinned.
+        for (dock, website_dock) in [
+            (terminal.clone(), both("note")),
+            (terminal.clone(), both("gone")),
+            (terminal.clone(), alone),
+            (Value::Null, both("site")),
+            (terminal.clone(), terminal.clone()),
+            (terminal.clone(), dock(json!({ "cardId": id, "tabs": [id, "site"] }))),
+            (terminal.clone(), json!("wrong")),
+        ] {
+            let canvas = open(dock.clone(), website_dock.clone()).unwrap();
+            assert_eq!(canvas.get("websiteDock"), None, "{website_dock}");
+            assert_eq!(canvas.get("dock").unwrap_or(&Value::Null), &dock);
+        }
+        // The plain dock still holds terminals only.
+        assert!(open(both("site"), Value::Null).is_err());
     }
 
     #[test]

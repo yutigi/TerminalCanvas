@@ -3,10 +3,10 @@
 'use strict';
 let canvasStates = [], activeCanvas = null, canvasExtended = false, canvasMutation = false;
 const canvasNavigationControl = element => element?.closest?.('.canvas-manager') || element?.closest?.('.canvas-caption, .canvas-preview-activate');
-function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48, z: 1 }, cards = [], items = [], selected, focused, split = null, dock = null, bundles = [] } = {}) {
+function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48, z: 1 }, cards = [], items = [], selected, focused, split = null, dock = null, websiteDock = null, bundles = [] } = {}) {
     // Pinned terminals stay in the dock, out of Focus and the split view, which needs its Focus
     // terminal to be one of its panes.
-    dock = canvasDock(dock, cards);
+    dock = canvasDock(websiteDock, dockable({ cards, items })) || canvasDock(dock, cards);
     const pinned = new Set(Geometry.dockTerminals(dock?.layout));
     split = validSplit(split, cards);
     if (split?.cardIds.some(card => pinned.has(card))) split = null;
@@ -35,7 +35,7 @@ function workspaceSnapshot() {
             ...(canvas.selected && [...canvas.board.cards, ...canvas.board.items].some(item => item.id === canvas.selected) ? { selected: canvas.selected } : {}),
             ...(canvas.focused && canvas.board.cards.some(card => card.id === canvas.focused) ? { focused: canvas.focused } : {}),
             ...(canvas.focused && validSplit(canvas.split, canvas.board.cards) ? { split: validSplit(canvas.split, canvas.board.cards) } : {}),
-            ...(canvasDock(canvas.dock, canvas.board.cards) ? { dock: canvasDock(canvas.dock, canvas.board.cards) } : {}),
+            ...docksForFile(canvasDock(canvas.dock, dockable(canvas.board)), canvas.board.cards.map(card => card.id)),
             ...(savedBundles(canvas).length ? { bundles: savedBundles(canvas) } : {}) }));
         snapshot.activeCanvas = activeCanvas.id;
         if (canvasPaneTree) snapshot.canvasLayout = canvasPaneTreeForFile(canvasPaneTree);
@@ -45,7 +45,7 @@ function workspaceSnapshot() {
     return snapshot;
 }
 const savedBundles = canvas => Geometry.validBundles(canvas.bundles, canvas.board.cards.map(card => card.id),
-    Geometry.dockTerminals(canvasDock(canvas.dock, canvas.board.cards)?.layout));
+    Geometry.dockTerminals(canvasDock(canvas.dock, dockable(canvas.board))?.layout));
 function canvasForCard(id) { return canvasStates.find(canvas => canvas.board.cards.some(card => card.id === id)); }
 function anyCard(id) { return canvasForCard(id)?.board.cards.find(card => card.id === id); }
 function workspaceItemCount() { return canvasStates.reduce((count, canvas) => count + canvas.board.items.length, 0); }

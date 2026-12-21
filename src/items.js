@@ -230,6 +230,7 @@ function renderItem(item) {
     if (item.type === 'frame') { view.element.style.zIndex = String(-1 - Math.round(item.w * item.h / 100)); view.title.textContent = item.title; }
     else if (view.site) renderWebsite(item);
     else if (view.text && !view.editor) view.text.textContent = item.text;
+    placeDockGhost(item);
 }
 function renderLine(item) {
     const view = itemViews.get(item.id);
@@ -285,6 +286,7 @@ function removeItems(ids) {
     workspace.items = workspace.items.filter(item => !targets.includes(item.id));
     pruneGroups();
     if (targets.includes(selected)) selected = [...selection].at(-1) ?? null;
+    pruneDock();
     applySelection(); renderLines(); changed();
 }
 // Adds items as one undoable step and selects them. `edit` opens a single new item for typing.

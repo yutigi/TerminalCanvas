@@ -6065,9 +6065,9 @@ test('website addresses are completed and limited to plain HTTP and HTTPS', asyn
     }
 });
 
-test('a website is live only while it rests fully in view with nothing above it', async () => {
+for (const platform of ['win32', 'darwin']) test(`a website is live only while it rests fully in view with nothing above it (${platform})`, async () => {
     const card = website('https://example.com/');
-    const { context, elements, settle, document, frames } = await bootWebsites([card], { ratio: 1.5 });
+    const { context, elements, settle, document, frames } = await bootWebsites([card], { ratio: 1.5, platform });
     context.URL = URL; context.id = card.id;
     assert.equal((await settle(1)), undefined, 'a page waits until its card holds still');
     let sync = await settle();
@@ -6160,7 +6160,7 @@ test('blocked requests and failures are explained in the card', async () => {
     await settle();
     assert.deepEqual({ ...commands().find(command => command.action === 'navigate') }, { id: card.id, action: 'navigate', url: 'https://other.example/' });
     assert.equal(json(context, 'findItem(id).text'), 'https://other.example/');
-    for (const [blocked, detail, text] of [['permission', 'the camera', /access to the camera/], ['download', null, /download/], ['scheme', null, /another app/], ['address', null, /not HTTP/], ['certificate', null, /certificate/]]) {
+    for (const [blocked, detail, text] of [['permission', 'the camera', /access to the camera/], ['download', null, /download/], ['scheme', null, /another app/], ['address', null, /not HTTP/], ['certificate', null, /certificate/], ['load', 'No route to host.', /could not be opened: No route to host\./]]) {
         event({ type: 'website', id: card.id, blocked, detail });
         assert.match(shown().notice, text); assert.equal(shown().open, false);
     }
@@ -6189,7 +6189,7 @@ test('at most eight websites are open; hidden canvases give up the one unused lo
 });
 
 test('browsers, SSH, and other platforms show a placeholder and open no page', async () => {
-    for (const [options, text] of [[{ remote: true }, /open in the desktop app/], [{ platform: 'darwin' }, /on Windows only/], [{ platform: 'linux' }, /on Windows only/]]) {
+    for (const [options, text] of [[{ remote: true }, /open in the desktop app/], [{ platform: 'linux' }, /on Windows and macOS only/]]) {
         const card = website('https://example.com/');
         const { context, settle, elements } = await bootWebsites([card], options);
         context.URL = URL; context.id = card.id;
@@ -6219,4 +6219,72 @@ test('app shortcuts pressed in a page reach the canvas', async () => {
     event({ type: 'website', id: card.id, shortcut: 'f' });
     event({ type: 'website', id: card.id, shortcut: 'PageDown' });
     assert.deepEqual(sent, [['f', true, true], ['PageDown', true, true]]);
+});
+
+test('a pinned website stays live in the dock while the canvas moves, zooms, or shows Focus', async () => {
+    const board = splitBoard(0, 700), [a, b] = board.cards.map(card => card.id), card = website('https://example.com/', { x: 1500 });
+    board.items.push(card);
+    const { context, elements, settle, document } = await bootWebsites(null, { board });
+    dockRects(elements);
+    context.URL = URL; context.ids = [a, b]; context.id = card.id;
+    const site = expression => vm.runInContext(`itemViews.get(id).${expression}`, context);
+    assert.equal(await settle(), undefined, 'out of view on the canvas');
+    site('site.pin.dispatch("click")');
+    assert.deepEqual(json(context, 'dock'), { width: .35, layout: { cardId: card.id } });
+    assert.equal(site('element.parentElement'), elements.get('#dock'));
+    assert.equal(site('site.pin').attributes.get('aria-pressed'), 'true');
+    const ghost = elements.get('#world').children.find(child => child.className === 'pinned-ghost');
+    assert.deepEqual([ghost.textContent, ghost.style.left], ['example.com · pinned', '1500px']);
+    // The page fills its pane of the dock below the bar.
+    const pane = { left: 8, top: 50, width: 369, height: 662, right: 377, bottom: 712 };
+    context.__pane = pane;
+    vm.runInContext('__box = (left, top, width, height) => __pane', context);
+    document.elementFromPoint = () => site('site.content');
+    const view = async () => (await settle(4)).pages.find(page => page.id === card.id).view;
+    const expected = { x: 8, y: 50, w: 369, h: 662, zoom: 1 };
+    const same = async message => assert.deepEqual(JSON.parse(JSON.stringify(await view())), expected, message);
+    await same('live in the dock');
+    vm.runInContext('workspace.camera = { x: -4000, y: 900, z: .4 }', context);
+    await same('the camera does not matter');
+    vm.runInContext('setFocus(ids[0], { type: false })', context);
+    await same('Focus shows beside the dock');
+    vm.runInContext('setFocus(null); select(id)', context);
+    vm.runInContext('toggleFocus()', context);
+    assert.equal(json(context, 'focused'), null, 'a pinned website has no Focus of its own');
+    vm.runInContext('unpinTerminal(id)', context);
+    assert.equal(json(context, 'dock'), null);
+    assert.equal(site('element.parentElement'), elements.get('#world'));
+    assert.equal(site('element.classList.contains("pinned")'), false);
+});
+
+test('pinned websites are saved beside the dock older versions read, restored, and leave it when closed', async () => {
+    const board = splitBoard(0, 700), [a] = board.cards.map(card => card.id), card = website('https://example.com/');
+    board.items.push(card);
+    const { context, elements } = await bootWebsites(null, { board, respond: (action, payload) => action === 'remote-layout-save' ? { workspace: payload.workspace } : null });
+    context.URL = URL; context.ids = [a]; context.id = card.id;
+    vm.runInContext('pinTerminal(id); pinTerminal(ids[0], id, "right")', context);
+    const layout = { orientation: 'row', children: [{ cardId: card.id }, { cardId: a }], sizes: [.5, .5] };
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(saved.canvases[0].dock, { width: .35, layout: { cardId: a } });
+    assert.deepEqual(saved.canvases[0].websiteDock, { width: .35, layout });
+    // A browser's layout edit keeps this desktop's pins.
+    vm.runInContext('layoutDigest = async () => "digest"', context);
+    context.command = { action: 'layout', base: 'digest', workspace: structuredClone(saved) };
+    delete context.command.workspace.canvases[0].websiteDock;
+    await vm.runInContext('applyBrowserLayout(command, titleEpoch)', context);
+    assert.deepEqual(json(context, 'workspaceSnapshot().canvases[0].websiteDock.layout'), layout);
+    // Reopening pins both again, and a file that an older version saved keeps the terminal pinned.
+    context.saved = saved;
+    vm.runInContext('loadWorkspace(saved)', context);
+    assert.deepEqual(json(context, 'dock.layout'), layout);
+    assert.equal(vm.runInContext('itemViews.get(id).element.parentElement', context), elements.get('#dock'));
+    context.older = structuredClone(saved); delete context.older.canvases[0].websiteDock;
+    vm.runInContext('loadWorkspace(older)', context);
+    assert.deepEqual(json(context, 'dock.layout'), { cardId: a });
+    // Closing leaves the room to the terminal; undo returns the card to the canvas.
+    vm.runInContext('loadWorkspace(saved); closeWebsite(findItem(id))', context);
+    assert.deepEqual(json(context, 'dock.layout'), { cardId: a });
+    assert.equal(json(context, 'workspaceSnapshot().canvases[0].websiteDock ?? null'), null);
+    vm.runInContext('undo()', context);
+    assert.deepEqual([json(context, 'isPinned(id)'), vm.runInContext('itemViews.get(id).element.parentElement', context) === elements.get('#world')], [false, true]);
 });

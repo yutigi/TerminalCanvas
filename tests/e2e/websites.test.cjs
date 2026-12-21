@@ -235,3 +235,54 @@ test('a page gives way to everything drawn above it, and the keyboard moves pred
     assert.equal(await page.evaluate(id => websitePages.get(id).opened, id), false);
     assert.deepEqual(h.errors, []);
 });
+
+test('a pinned website keeps its page in the dock, whatever the canvas does, and is restored there', windows, async t => {
+    const { origin } = await serve(t), { h, page, count, site } = await start(t);
+    const id = await add(page, `${origin}/`);
+    await live(page, id);
+    const web = await site(`${origin}/`);
+    await web.locator('#count').click();
+    await page.evaluate(id => itemViews.get(id).site.pin.click(), id);
+    const docked = async () => {
+        await live(page, id);
+        const { content, dock } = await page.evaluate(id => {
+            const box = element => { const { left, top, right, bottom, width } = element.getBoundingClientRect(); return { left, top, right, bottom, width }; };
+            return { content: box(itemViews.get(id).site.content), dock: box($('#dock')) };
+        }, id);
+        assert.ok(content.left >= dock.left && content.right <= dock.right && content.top >= dock.top && content.bottom <= dock.bottom, JSON.stringify({ content, dock }));
+        await until(async () => Math.abs(await web.evaluate(() => innerWidth) - content.width) <= 2, 'The page does not fill its pane.');
+        return content;
+    };
+    await docked();
+    assert.equal(await web.evaluate(() => window.clicks), 1, 'Pinning keeps the running page.');
+    await screenshot(page, 'website-pinned');
+    // The canvas moves, zooms out, and gets a card over the old place; the page stays live.
+    await page.evaluate(() => { workspace.camera = { x: -5000, y: 300, z: .4 }; renderCamera(); addItem(makeItem('note', { x: 0, y: 0, w: 200, h: 200 })); });
+    await docked();
+    // A dialog still hides it.
+    await page.evaluate(() => $('#info-dialog').showModal());
+    await snapshot(page, id);
+    await page.evaluate(() => $('#info-dialog').close());
+    // The page follows the dock's width.
+    const wide = (await docked()).width;
+    await page.evaluate(() => { resizeDock(120); changed(); });
+    assert.ok((await docked()).width > wide + 60);
+
+    // Dragging its bar onto the canvas unpins it.
+    const saved = await page.evaluate(() => workspaceSnapshot());
+    assert.equal(saved.canvases[0].dock, undefined);
+    assert.equal(saved.canvases[0].websiteDock.layout.cardId, id);
+    const grip = await page.evaluate(id => { const box = itemViews.get(id).element.getBoundingClientRect(), area = viewport.getBoundingClientRect(); return { x: box.left + 3, y: box.top + 20, toX: area.left + area.width / 2, toY: area.top + area.height / 2 }; }, id);
+    await ensureFocus(page);
+    await page.mouse.move(grip.x, grip.y); await page.mouse.down(); await page.mouse.move(grip.toX, grip.toY, { steps: 5 }); await page.mouse.up();
+    await until(() => page.evaluate(id => !isPinned(id) && itemViews.get(id).element.parentElement === world, id), 'The website was not unpinned.');
+
+    // Opening what was saved pins the page again.
+    const checked = await page.evaluate(async saved => { await loadWorkspace(saved); return isPinned(saved.items[0].id); }, saved);
+    assert.equal(checked, true);
+    await live(page, id);
+    await page.evaluate(id => closeWebsite(findItem(id)), id);
+    await until(async () => await count() === 0, 'The closed website kept its page.');
+    assert.equal(await page.evaluate(() => $('#dock').hidden), true);
+    assert.deepEqual(h.errors, []);
+});

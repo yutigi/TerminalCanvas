@@ -22,6 +22,11 @@ pub mod websites;
 compile_error!("The e2e feature must never be enabled in release builds.");
 #[cfg(windows)]
 mod website_views;
+/// Public only for the native test in `tests/website_views_macos.rs`, which needs the main thread.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+#[path = "website_views_macos.rs"]
+pub mod website_views;
 #[cfg(windows)]
 mod webview2;
 
