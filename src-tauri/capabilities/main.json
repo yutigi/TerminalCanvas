@@ -25,6 +25,7 @@
     "allow-close",
     "allow-duplicate-directory",
     "allow-start",
+    "allow-scroll-output",
     "allow-stop",
     "allow-pick-folder",
     "allow-import-image",
