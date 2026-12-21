@@ -2645,6 +2645,122 @@ test('The scroll toggle and Option scroll Mac terminal output directly on the ca
     assert.equal(h.elements.get('#viewport').classList.contains('focus-mode'), false);
 });
 
+// Boots Mac terminals with the first one selected, and the pointer resting where a test puts it.
+async function bootHoverScroll(options = {}) {
+    const board = createWorkspace(); board.cards.push(createCard(), createCard());
+    const h = await bootSizedTerminals(board, { platform: 'darwin', ...options });
+    const timers = new Map(); let nextTimer = 1;
+    h.context.setTimeout = (callback, delay) => { timers.set(nextTimer, { callback, delay }); return nextTimer++; };
+    h.context.clearTimeout = id => timers.delete(id);
+    h.rest = () => { for (const [id, timer] of [...timers]) if (timer.delay === 500) { timers.delete(id); timer.callback(); } };
+    h.terminals = board.cards.map(card => {
+        h.context.cardId = card.id;
+        const session = vm.runInContext('sessions.get(cardId)', h.context), root = session.element;
+        root.classList.add('terminal-card'); root.dataset.id = card.id;
+        const inside = names => {
+            const target = new Element();
+            target.closest = selectors => selectors.split(',').some(name => names.includes(name.trim())) ? root : null;
+            return target;
+        };
+        session.terminal.buffer = { active: { type: 'normal' } };
+        session.terminal.modes = { mouseTrackingMode: 'none' };
+        const scrolled = [];
+        session.terminal.scrollLines = lines => scrolled.push(lines);
+        return { id: card.id, session, scrolled, body: inside(['.terminal-card', '.terminal-body']), header: inside(['.terminal-card']) };
+    });
+    vm.runInContext('select(workspace.cards[0].id)', h.context);
+    h.over = target => h.document.dispatch('pointerover', { target });
+    h.camera = () => json(h.context, 'workspace.camera');
+    h.lit = terminal => terminal.session.element.classList.contains('hover-scroll');
+    return h;
+}
+
+test('resting the pointer on the focused Mac terminal for half a second scrolls its output', async () => {
+    const h = await bootHoverScroll(), wheel = canvasWheel(h), [first, second] = h.terminals;
+    const start = h.camera();
+    h.over(first.body);
+    wheel({ target: first.body, deltaY: 21, timeStamp: 1000 });
+    assert.deepEqual(h.camera(), { ...start, y: start.y - 21 }, 'before the delay a swipe still pans');
+    h.rest();
+    assert.equal(h.lit(first), true);
+    wheel({ target: first.body, deltaY: 21, timeStamp: 1100 });
+    assert.deepEqual(first.scrolled, [], 'a pan already under way keeps panning');
+    assert.equal(h.lit(first), false, 'and restarts the delay');
+    h.rest();
+    const before = h.camera();
+    assert.equal(wheel({ target: first.body, deltaY: 41, timeStamp: 2000 }).defaultPrevented, true);
+    wheel({ target: first.body, deltaY: 40, timeStamp: 2016 });
+    assert.ok(first.scrolled.length > 0);
+    assert.deepEqual(h.camera(), before);
+    // Its title bar, another terminal, and empty canvas still pan.
+    for (const [target, timeStamp] of [[first.header, 3000], [second.body, 4000], [undefined, 5000]]) {
+        const from = h.camera(), count = first.scrolled.length;
+        h.over(target); h.rest();
+        wheel({ ...(target && { target }), deltaY: 7, timeStamp });
+        assert.deepEqual(h.camera(), { ...from, y: from.y - 7 });
+        assert.equal(first.scrolled.length, count);
+    }
+    assert.deepEqual(second.scrolled, []);
+    // Selecting the terminal already under the pointer moves the mode to it.
+    h.over(second.body); h.rest();
+    assert.equal(h.lit(second), false);
+    h.context.cardId = second.id; vm.runInContext('select(cardId)', h.context);
+    assert.equal(h.lit(second), true);
+    h.document.dispatch('pointerout', { target: second.body, relatedTarget: null });
+    assert.equal(h.lit(second), false, 'leaving the window ends it');
+});
+
+test('hover scrolling stays in Focus, and leaves mouse wheels and full-screen programs alone', async () => {
+    const h = await bootHoverScroll(), wheel = canvasWheel(h), [first] = h.terminals;
+    let nativeWheels = 0;
+    first.body.addEventListener('wheel', () => { nativeWheels++; });
+    vm.runInContext('setFocus(workspace.cards[0].id)', h.context);
+    const inFocus = () => h.elements.get('#viewport').classList.contains('focus-mode');
+    h.over(first.body); h.rest();
+    wheel({ target: first.body, deltaY: 41, timeStamp: 1000 });
+    assert.ok(first.scrolled.length > 0);
+    assert.equal(inFocus(), true);
+    const count = first.scrolled.length;
+    assert.equal(wheel({ target: first.body, deltaY: 120, timeStamp: 2000 }).defaultPrevented, false);
+    assert.equal(nativeWheels, 1, 'a mouse wheel reaches xterm as before');
+    first.session.terminal.modes.mouseTrackingMode = 'any';
+    wheel({ target: first.body, deltaY: 7, timeStamp: 3000 });
+    assert.equal(nativeWheels, 2, 'a program that asks for the wheel receives it');
+    assert.equal(inFocus(), true);
+    first.session.terminal.modes.mouseTrackingMode = 'none';
+    first.session.terminal.buffer.active.type = 'alternate';
+    wheel({ target: first.body, deltaY: 7, timeStamp: 4000 });
+    assert.equal(inFocus(), false, 'with no output to scroll, the gesture pans');
+    assert.equal(first.scrolled.length, count);
+    assert.equal(nativeWheels, 2);
+});
+
+test('Settings turns hover scrolling off and remembers it; only macOS offers it', async () => {
+    const key = 'terminal-canvas.scrolling.v1', values = new Map();
+    const localStorage = { getItem: name => values.get(name) ?? null, setItem: (name, value) => values.set(name, value) };
+    const h = await bootHoverScroll({ localStorage }), wheel = canvasWheel(h), [first] = h.terminals;
+    const setting = h.elements.get('#hover-scroll-setting');
+    assert.equal(setting.hidden, false);
+    assert.equal(setting.getAttribute('aria-checked'), 'true', 'on by default');
+    h.over(first.body); h.rest();
+    assert.equal(h.lit(first), true);
+    setting.click();
+    assert.equal(setting.getAttribute('aria-checked'), 'false');
+    assert.equal(h.elements.get('#hover-scroll-state').textContent, 'Off');
+    assert.equal(h.lit(first), false);
+    const before = h.camera();
+    wheel({ target: first.body, deltaY: 41, timeStamp: 1000 });
+    assert.deepEqual(first.scrolled, []);
+    assert.deepEqual(h.camera(), { ...before, y: before.y - 41 });
+    assert.deepEqual(JSON.parse(values.get(key)), { hover: false });
+    const restarted = await boot(createWorkspace(), { platform: 'darwin', localStorage });
+    assert.equal(restarted.elements.get('#hover-scroll-setting').getAttribute('aria-checked'), 'false');
+    values.set(key, '{"hover":"no"}');
+    const malformed = await boot(createWorkspace(), { localStorage });
+    assert.equal(malformed.elements.get('#hover-scroll-setting').getAttribute('aria-checked'), 'true');
+    assert.equal(malformed.elements.get('#hover-scroll-setting').hidden, true);
+});
+
 test('Option and the scroll toggle forward wheel reports only to programs that request them', async () => {
     const board = createWorkspace(); board.cards.push(createCard());
     const h = await bootSizedTerminals(board, { platform: 'darwin' }), wheel = canvasWheel(h);
