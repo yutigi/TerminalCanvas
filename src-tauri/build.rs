@@ -30,6 +30,7 @@ const COMMANDS: &[&str] = &[
     "close",
     "duplicate_directory",
     "start",
+    "scroll_output",
     "stop",
     "pick_folder",
     "import_image",

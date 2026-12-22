@@ -31,6 +31,10 @@ fn launch(id: &str) -> io::Result<i32> {
                 .arg(session_file.with_extension("settings.json"));
         }
         Provider::Codex => {
+            // Keeps the output in scrollback, as for Codex cards.
+            if cfg!(target_os = "macos") {
+                command.arg("--no-alt-screen");
+            }
             for config in tc_pty::shell::codex_hook_arguments(cfg!(windows)) {
                 command.args(["-c", &config]);
             }
