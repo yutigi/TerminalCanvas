@@ -6,6 +6,7 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
 const skill = read('skills/terminal-canvas/SKILL.md');
+const watchShells = read('skills/terminal-canvas/skills/watch-background-shells/SKILL.md');
 const guide = read('docs/agent-launch.md');
 const flagsIn = source => new Set([...source.matchAll(/"(--[a-z-]+)"/g)].map(match => match[1]));
 const newTerminalFlags = flagsIn(read('crates/tc-hook/src/new_terminal.rs'));
@@ -24,7 +25,7 @@ const hookLines = (text, command) => text.split('\n').filter(line => new RegExp(
 
 test('every documented tc-hook call uses options and profiles the hook accepts', () => {
     assert.ok(newTerminalFlags.has('--log') && bridgeFlags.has('--stdin'), 'The hook sources moved; update this test.');
-    for (const [name, text] of [['SKILL.md', skill], ['agent-launch.md', guide]]) {
+    for (const [name, text] of [['SKILL.md', skill], ['watch-background-shells', watchShells], ['agent-launch.md', guide]]) {
         for (const line of hookLines(text, 'new-terminal')) {
             for (const [flag] of unquote(line).matchAll(/--[a-z-]+/g)) {
                 assert.ok(newTerminalFlags.has(flag), `${name}: new-terminal has no ${flag}: ${line}`);
@@ -82,4 +83,24 @@ test('the launch guide documents watcher setup and one short invocation', () => 
     assert.match(watcher, /new-terminal --profile shell --title "Watcher: <target>" --command '<command>' --log --json/);
     assert.match(watcher, /SKILL\.md#6-start-a-watcher/);
     assert.match(guide, /\[starting a watcher\]\(#start-a-watcher\)/);
+});
+
+test('the background shell watcher is named terminal-canvas:watch-background-shells and only reads', () => {
+    // Claude Code builds the name from the plugin manifest and the nested skill's front matter.
+    assert.equal(JSON.parse(read('skills/terminal-canvas/.claude-plugin/plugin.json')).name, 'terminal-canvas');
+    assert.match(watchShells, /^---\nname: watch-background-shells\n/);
+
+    const launches = hookLines(watchShells, 'new-terminal');
+    assert.equal(launches.length, 2, 'One Bash and one PowerShell launch.');
+    for (const line of launches) {
+        assert.match(line, /--profile shell --title "Watch: [^"]+" --command "<follow command>" --json$/);
+    }
+    assert.match(watchShells, /Get-Content -LiteralPath '<output file>' .*-Wait/);
+    assert.match(watchShells, /tail -n 200 -f '<output file>'/);
+    assert.match(watchShells, /Do not guess a path/);
+    assert.match(watchShells, /open nothing/);
+    assert.equal(hookLines(watchShells, 'send-input').length, 0, 'Watching never types into a terminal.');
+
+    assert.match(skill, /`\/terminal-canvas:watch-background-shells`/);
+    assert.match(section(guide, '## Watch background shells'), /\/terminal-canvas:watch-background-shells/);
 });

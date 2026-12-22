@@ -299,7 +299,9 @@ running parallel workers in linked cards, and [starting a watcher](#start-a-watc
 
 Terminal Canvas installs it for you. The first launch offers **Set up AI agents**, and **Settings**
 (the gear at the bottom right) offers it again at any time, for example after an update changes the
-skill. It writes `terminal-canvas/SKILL.md`, and nothing else, into:
+skill. It writes the `terminal-canvas` folder (the skill, the nested
+[`watch-background-shells` skill](#watch-background-shells), and the plugin manifest that lets Claude
+Code name it `terminal-canvas:watch-background-shells`), and nothing else, into:
 
 - Claude Code: `~/.claude/skills/` (or `skills/` in `CLAUDE_CONFIG_DIR` when shells inherit it) and
   `skills/` in each Terminal Canvas Claude account folder;
@@ -307,7 +309,7 @@ skill. It writes `terminal-canvas/SKILL.md`, and nothing else, into:
 
 Agents load it in sessions started afterward. To install it by hand instead, copy the
 `skills/terminal-canvas` folder into those folders. The app ships the skill built in, so a change
-to `SKILL.md` reaches users with the next release.
+to its files reaches users with the next release.
 
 ## Delegate from Claude Code with Opus on Windows
 
@@ -358,6 +360,22 @@ build, a test run) without typing into that terminal. The bundled skill starts o
 
 Watchers open only on an explicit request; delegation still opens interactive cards as above. See
 [the bundled skill's watcher instructions](../skills/terminal-canvas/SKILL.md#6-start-a-watcher).
+
+## Watch background shells
+
+Agents run dev servers, builds, and test runs in background shells whose output stays in a file. The
+`watch-background-shells` skill opens one linked card per running background shell of the session and
+follows that file.
+
+1. Install or refresh the skill with **Settings → Set up AI agents**, then start a fresh agent session
+   in a Terminal Canvas card.
+2. In Claude Code, run `/terminal-canvas:watch-background-shells`, optionally followed by the shells to
+   watch. In other agents, ask to watch the background shells. An agent that does not report output
+   files for its background shells cannot show them this way.
+3. The cards only read the output, so Ctrl+C in a card or closing it leaves the shell running. A card
+   does not close or stop by itself when its shell ends.
+
+See [the skill](../skills/terminal-canvas/skills/watch-background-shells/SKILL.md).
 
 ## Sandboxes
 
