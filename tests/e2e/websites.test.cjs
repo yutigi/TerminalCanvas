@@ -32,6 +32,19 @@ async function start(t, options = {}) {
     let browser;
     t.after(async () => { await browser?.close().catch(() => {}); await h.dispose(); });
     await h.page.evaluate(async () => loadWorkspace((await invoke('new')).workspace));
+    // A page goes live only where nothing covers it, and CI screens are small: hide the minimap, and show
+    // a card whole at a zoom that leaves room for the toolbars on either side of it.
+    await h.page.evaluate(() => {
+        minimapVisible = false; renderMinimap();
+        window.__showWebsite = id => {
+            const area = viewport.getBoundingClientRect(), item = findItem(id);
+            const below = area.bottom - $('.canvas-toolbar').getBoundingClientRect().top + 8;
+            const beside = $('.create-toolbar').getBoundingClientRect().right - area.left + 8;
+            const z = Math.min(1, (area.height - 2 * below) / item.h, (area.width - 2 * beside) / item.w);
+            workspace.camera = { x: viewport.clientWidth / 2 - (item.x + item.w / 2) * z, y: viewport.clientHeight / 2 - (item.y + item.h / 2) * z, z };
+            renderCamera();
+        };
+    });
     return {
         h, page: h.page,
         count: () => h.page.evaluate(() => window.__TAURI__.core.invoke('e2e_websites')),
@@ -45,7 +58,7 @@ async function start(t, options = {}) {
         }
     };
 }
-const add = (page, url, point) => page.evaluate(({ url, point }) => addWebsite(url, point || viewportCenterWorld()).id, { url, point });
+const add = (page, url) => page.evaluate(url => { const { id } = addWebsite(url, viewportCenterWorld()); __showWebsite(id); return id; }, url);
 const live = (page, id) => until(() => page.evaluate(id => !!websitePages.get(id)?.live && !websitePages.get(id).loading, id), 'The website did not become live.')
     .catch(async error => { throw new Error(`${error.message} ${await page.evaluate(id => {
         const box = element => { const { left, top, right, bottom } = element.getBoundingClientRect(); return [left, top, right, bottom].map(Math.round); };
@@ -63,7 +76,7 @@ test('a site that refuses framing opens in a card, is interactive, and is saved,
     assert.match(await page.locator('#website-error').textContent(), /Only HTTP and HTTPS/);
     await page.locator('#website-url').fill(origin.replace('http://', ''));
     await page.locator('#website-form button[type=submit]').click();
-    const id = await page.evaluate(() => workspace.items[0].id);
+    const id = await page.evaluate(() => { const { id } = workspace.items[0]; __showWebsite(id); return id; });
     await live(page, id);
     const web = await site(`${origin}/`);
     await web.locator('#count').click();
@@ -222,14 +235,13 @@ test('a page gives way to everything drawn above it, and the keyboard moves pred
         for (let index = 1; index < 9; index++) addWebsite(`${origin}/page-${index}`, { x: index * 3000, y: 500 });
     }, { origin });
     for (let index = 1; index < 9; index++) {
-        await page.evaluate(index => { workspace.camera.x = viewport.clientWidth / 2 - index * 3000; workspace.camera.y = viewport.clientHeight / 2 - 500; renderCamera(); }, index);
-        const other = await page.evaluate(index => workspace.items[index].id, index);
+        const other = await page.evaluate(index => { const { id } = workspace.items[index]; __showWebsite(id); return id; }, index);
         if (index < 8) await live(page, other);
         else await until(() => page.evaluate(id => websitePages.get(id).limited, other), 'The ninth website was not held back.');
     }
     assert.equal(await count(), 8);
     // Nine pages on two canvases: the one unused longest on the hidden canvas closes.
-    await page.evaluate(({ origin }) => { createCanvas('More'); addWebsite(`${origin}/more`, viewportCenterWorld()); }, { origin });
+    await page.evaluate(({ origin }) => { createCanvas('More'); __showWebsite(addWebsite(`${origin}/more`, viewportCenterWorld()).id); }, { origin });
     await live(page, await page.evaluate(() => workspace.items[0].id));
     assert.equal(await count(), 8);
     assert.equal(await page.evaluate(id => websitePages.get(id).opened, id), false);

@@ -285,7 +285,18 @@ mod native {
 
         // Every other way out is refused and reported.
         page.blocked("location.href = 'tc-fixture-app:open'", "scheme");
-        page.blocked("location.href = 'http://user:secret@127.0.0.1:1/'", "address");
+        // Newer WebKit drops an address with a password before it asks the app; either way the page stays.
+        events.clear();
+        page.script("location.href = 'http://user:secret@127.0.0.1:1/'; ''");
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(2) && !events.any(|event| event["blocked"] == "address") {
+            pump();
+        }
+        assert!(
+            !events.any(|event| event["loading"] == true || event.get("url").is_some_and(|url| *url != json!(pushed))),
+            "The page left: {}",
+            events.describe()
+        );
         page.blocked("location.href = 'file:///etc/hosts'", "address");
         page.blocked("location.href = '/file'", "download");
         page.blocked("window.open('/popup')", "popup");
