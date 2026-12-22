@@ -274,6 +274,50 @@ test('Reload loads the page again, and Offload closes it until it is resumed', w
     assert.deepEqual(h.errors, []);
 });
 
+test('tabs keep their own running pages, along the top and down the left side', windows, async t => {
+    const { origin } = await serve(t), { h, page, count, site } = await start(t);
+    const id = await add(page, `${origin}/`);
+    const front = () => until(() => page.evaluate(id => { const shown = websitePage(findItem(id)); return !!shown?.live && !shown.loading; }, id), 'The tab in front did not become live.');
+    await front();
+    const web = await site(`${origin}/`);
+    await web.locator('#count').click();
+    await page.evaluate(id => itemViews.get(id).site.newTab.click(), id);
+    await page.keyboard.type(`${origin}/second`);
+    await page.keyboard.press('Enter');
+    await front();
+    assert.equal(await count(), 2);
+    const second = await site(`${origin}/second`);
+    // The page fills what the list of tabs leaves, on either side.
+    const fits = async () => until(async () => {
+        const width = await page.evaluate(id => itemViews.get(id).site.content.getBoundingClientRect().width, id);
+        return Math.abs(await second.evaluate(() => innerWidth) - width) <= 2;
+    }, 'The page does not fill its card.');
+    await fits();
+    await until(() => page.evaluate(id => [...itemViews.get(id).site.tabList.children].map(tab => tab.textContent).join() === 'Fixture home,/second', id), 'The tabs did not show their titles.');
+    await screenshot(page, 'website-tabs-top');
+    const { width } = await page.evaluate(id => itemViews.get(id).site.content.getBoundingClientRect().toJSON(), id);
+    await page.evaluate(id => itemViews.get(id).site.tabSide.click(), id);
+    await until(() => page.evaluate(({ id, width }) => itemViews.get(id).site.content.getBoundingClientRect().width < width - 80, { id, width }), 'The tabs did not move to the side.');
+    await front(); await fits();
+    await screenshot(page, 'website-tabs-left');
+    // A real click on the first tab returns to its running page.
+    await page.locator('.website-tab-label').first().click();
+    await front();
+    assert.equal(await page.evaluate(id => findItem(id).text, id), `${origin}/`);
+    assert.equal(await web.evaluate(() => window.clicks), 1);
+    // The saved tabs pass the host's checks and come back, each page opening when it is chosen.
+    const saved = await page.evaluate(() => workspaceSnapshot());
+    assert.equal(saved.items[0].tabs.length, 2);
+    await page.locator('.website-tab-close').nth(1).click();
+    await until(async () => await count() === 1, 'The closed tab kept its page.');
+    assert.equal(await page.evaluate(id => itemViews.get(id).site.strip.hidden, id), true);
+    await page.evaluate(saved => loadWorkspace(saved), saved);
+    await front();
+    assert.equal(await count(), 1);
+    assert.equal(await page.evaluate(id => itemViews.get(id).site.main.classList.contains('vertical'), id), true);
+    assert.deepEqual(h.errors, []);
+});
+
 test('F12 opens developer tools for the selected website only', windows, async t => {
     const { origin } = await serve(t), { h, page, count, devtools } = await start(t);
     const id = await add(page, `${origin}/`);

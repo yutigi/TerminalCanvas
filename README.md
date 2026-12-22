@@ -306,8 +306,11 @@ Choose **Add website** in the left toolbar, or right-click empty canvas, and ent
 Live pages are available on Windows and macOS (not yet tested on a Mac). On Linux, in a browser, and over SSH, the
 card shows a placeholder and keeps its place and address.
 
-- The card's bar has Back, Forward, Reload, the address, Offload, Pin, Focus, and Close. Drag the bar to move the card. Cards
+- The card's bar has Back, Forward, Reload, the address, New tab, Offload, Pin, Focus, and Close. Drag the bar to move the card. Cards
   resize, duplicate, group, and join frames and canvases like other items.
+- **+** in the card's bar, or Ctrl + T, opens another page in a new tab of the same card. The tabs run along the top;
+  the button at the end of the list moves them down the left side and back. Each tab keeps its running page, and
+  middle-click closes one. The workspace saves up to 32 tabs per card and their side; a saved tab loads when you choose it.
 - A page is live while its card rests fully in view at 50% zoom or more with nothing over it. Otherwise the card
   shows a picture of the page, marked **Snapshot**, and the page keeps its state.
 - **Pin** in the card's bar moves the website into the [dock](#dock), where the page stays live at full size while
@@ -315,16 +318,18 @@ card shows a placeholder and keeps its place and address.
 - **Offload** closes the page to free its memory and keeps the card. The page stays closed until you select **Resume**
   or Reload, press Enter, use Focus, or enter an address. It then loads again, so unsaved input and its Back history
   are lost. Offloading is not saved: opening the workspace again loads the page.
-- Up to eight pages can be open. Opening another closes the one unused longest on a canvas that is not shown.
+- Up to eight pages can be open, counting each tab. Opening another closes the one unused longest in a tab or canvas that
+  is not shown; it loads again when you return to it.
 - Press Enter to type in the selected website and Ctrl + Shift + E to return to the canvas. Ctrl + L edits the
-  address. Ctrl + Shift + F, Ctrl + Shift + P, and Ctrl + Shift + Page Up or Page Down also work while a page
+  address. Ctrl + T, Ctrl + W, Ctrl + Tab, and Ctrl + Shift + Tab open, close, and switch tabs; closing the only tab closes
+  the card. Ctrl + Shift + F, Ctrl + Shift + P, and Ctrl + Shift + Page Up or Page Down also work while a page
   has the keyboard; every other key except F12 goes to the page.
 - Press F12 in a website, or with its card selected, to inspect the page. On Windows its developer tools open in
   their own window. On macOS 13.3 or later the page is added to Safari's Develop menu. Terminals keep F12.
   The footer shows this shortcut while a website is selected.
 - Pages run apart from Terminal Canvas and cannot reach its terminals or files. New windows, downloads, permission
   requests, links to other apps, and untrusted certificates are blocked, and the card says so.
-- The workspace saves the current address only. Cookies and sign-ins last until you close the app.
+- The workspace saves the current addresses only. Cookies and sign-ins last until you close the app.
 
 Terminal links still open in your default browser. See the [decision record](docs/decisions/website-cards.md) for
 how this works and what has not been tested.
@@ -563,6 +568,8 @@ Before the first report, after a failed lookup, or in a PowerShell non-filesyste
 | Ctrl + Shift + D | Duplicate selected terminal into a fresh shell |
 | Ctrl + O, outside a terminal | Open workspace |
 | F12, with a website selected or in use | Inspect the page |
+| Ctrl + T / Ctrl + W, with a website selected or in use | New tab / close the tab |
+| Ctrl + Tab / Ctrl + Shift + Tab, with a website selected or in use | Next / previous tab |
 | Ctrl + Shift + F | Toggle focus for the selected terminal, or a split view of 2 to 4 selected terminals |
 | Ctrl + Shift + P / Command + Shift + P | Open the terminal switcher, including while typing in a terminal |
 | Ctrl/Cmd + Shift + B | Hide / show sidebar, including inside terminals |

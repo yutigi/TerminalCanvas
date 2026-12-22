@@ -64,11 +64,18 @@ controls added later that nobody listed.
 
 A pinned page only has to fit the dock: canvas position, zoom, items, and Focus do not hide it.
 
-Eight pages can be open. Another one closes the page unused longest on a canvas that is not shown;
+Eight pages can be open, counting each tab. Another one closes the page unused longest in a tab or canvas that is not shown;
 if there is none, the card says so. The host enforces the same limit.
 
 Offload in the card's bar leaves the page out of the list sent to the host, which closes it, until the user
 resumes it. This lasts for the session only and is not saved.
+
+## Tabs
+
+A card can hold up to 32 tabs, listed along the top or down the left side. Each tab is a page of its own to the host, which
+knows nothing about tabs: the first uses the card's ID and the others add a number to it. Only the tab in front can be live;
+the others stay open and hidden. The list is ordinary HTML beside the page, never over it. A blocked new window can be
+opened in a new tab, which loads its address without a link to the page that asked for it. Undo does not reopen a closed tab.
 
 ## Security
 
@@ -78,7 +85,7 @@ main window's checks, capability, and CSP are unchanged; two commands were added
 | Request | Result |
 | --- | --- |
 | Navigation other than HTTP(S), or with credentials in the address | Canceled |
-| New window | Canceled, with **Open here** in the card |
+| New window | Canceled, with **Open here** and **Open in new tab** in the card |
 | Permission, screen capture, download, external app link | Denied or canceled |
 | Invalid certificate | Canceled, with no way past it |
 | Password saving, autofill | Off on Windows; `WKWebView` offers neither by default |
@@ -100,6 +107,8 @@ not change. A new item type would have made older versions reject the whole file
 - A mark on anything but a note holding a valid address is ignored, and the item opens as it is.
 - A canvas with a pinned website saves its whole dock as `websiteDock`, and `dock` with the terminals only,
   because older versions reject a dock with anything else in it. A `websiteDock` that does not match is ignored.
+- Tabs are saved as `tabs` (ID and address each), `tab` (the ID in front), and `tabSide: "left"`. The note's text is always
+  the address in front, so versions without tabs keep that one. Tabs that do not match the text are ignored.
 - The address follows the page. Undo never moves an open page back to an earlier address.
 
 ## Keyboard
@@ -113,6 +122,8 @@ Enter types in the selected website. A page keeps every key except these (Cmd al
 | Ctrl + Shift + F | Focus on or off |
 | Ctrl + Shift + P | Find a terminal |
 | Ctrl + Shift + Page Up / Page Down | Switch canvas |
+| Ctrl + T / Ctrl + W | New tab / close the tab, and the card with its only tab |
+| Ctrl + Tab / Ctrl + Shift + Tab | Next / previous tab |
 | F12 | Open the page's developer tools |
 
 F12 also works with the card selected, and the footer then shows a hint for it. On Windows the host calls `OpenDevToolsWindow`. WebKit has no public way

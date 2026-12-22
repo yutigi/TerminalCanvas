@@ -111,6 +111,24 @@ dialog{border:1px solid #3e4751;border-radius:13px;background:#1c2128;color:var(
 .website-notice{display:flex;align-items:center;gap:8px;flex:none;margin-bottom:7px;padding:5px 6px 5px 10px;border:1px solid #6b5a2e;border-radius:6px;background:#33301f;color:#efe2b4;font-size:12px;cursor:default}
 .website-notice[hidden]{display:none}
 .website-notice>span{flex:1;min-width:0}
+.website-main,.website-body{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
+.website-main.vertical{flex-direction:row}
+.website-tabs{display:flex;align-items:center;gap:4px;flex:none;height:32px;margin-bottom:5px;cursor:default}
+.website-tabs[hidden]{display:none}
+.website-tabs>.icon-button{flex:none}
+.website-tab-list{position:relative;display:flex;gap:2px;flex:1;min-width:0;overflow:auto hidden;scrollbar-width:none}
+.website-tab{display:flex;align-items:center;flex:0 1 180px;min-width:84px;height:28px;border-radius:6px;color:#9ca3b1}
+.website-tab:hover{background:#262d36}
+.website-tab.active{background:#303844;color:var(--text)}
+.website-tab-label{flex:1;min-width:0;height:100%;padding:0 4px 0 9px;border:0;border-radius:6px;background:none;color:inherit;font-size:12px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.website-tab-close{display:grid;place-items:center;flex:none;width:20px;height:20px;margin-right:4px;padding:0;border:0;border-radius:4px;background:none;color:inherit;cursor:pointer}
+.website-tab-close svg{width:12px;height:12px}
+.website-tab-close:hover{background:#444d5a}
+.website-tab-label:focus-visible,.website-tab-close:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.website-main.vertical .website-tabs{flex-direction:column;align-items:stretch;width:min(168px,36%);height:auto;margin:0 7px 0 0}
+.website-main.vertical .website-tab-list{flex-direction:column;min-height:0;overflow:hidden auto;scrollbar-width:thin}
+.website-main.vertical .website-tab{flex:none;min-width:0}
+.website-main.vertical .website-tabs>.icon-button{align-self:flex-start}
 .website-content{position:relative;flex:1;min-height:0;overflow:hidden;border-radius:4px;background:#14191f}
 .website-picture{display:block;width:100%;height:100%;object-fit:cover;object-position:left top;pointer-events:none}
 .website-picture[hidden],.website-message[hidden]{display:none}
@@ -441,6 +459,10 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 :where(.app-themed) .item-website{background:var(--app-raised);border-color:var(--app-border)}
 :where(.app-themed) .website-address,:where(.app-themed) .website-content{background:var(--app-bg);border-color:var(--app-border)}
 :where(.app-themed) .website-state,:where(.app-themed) .website-message{color:var(--muted)}
+:where(.app-themed) .website-tab{color:var(--muted)}
+:where(.app-themed) .website-tab:hover{background:var(--app-bg)}
+:where(.app-themed) .website-tab.active{background:var(--app-active);color:var(--text)}
+:where(.app-themed) .website-tab-close:hover{background:var(--app-border)}
 :where(.app-themed) .website-notice{background:var(--app-active);border-color:var(--app-active-line);color:var(--text)}
 :where(.app-themed) .item-frame{background:color-mix(in srgb,var(--app-fg) 2%,transparent)}
 :where(.app-themed) .frame-fit,:where(.app-themed) .item-image,:where(.app-themed) .line-handle,:where(.app-themed) .item-resize{background:var(--app-bg);fill:var(--app-bg)}

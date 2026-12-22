@@ -4,12 +4,52 @@
 //! `website: true`. Older versions drop the mark and show the note, so they still open the
 //! workspace (see `docs/decisions/website-cards.md`).
 
+use std::collections::HashSet;
+
 use ada_url::Url;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The longest address a card saves, in bytes.
 pub const URL_MAX: usize = 4096;
 /// The most pages open at once.
 pub const LIMIT: usize = 8;
+/// The most tabs one website card saves.
+pub const TAB_LIMIT: usize = 32;
+
+/// One tab of a website card. Its ID is unique within the card and names the tab's page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tab {
+    pub id: u32,
+    pub url: String,
+}
+
+/// The tabs of a website card. A card that never had a second tab saves none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tabs {
+    pub tabs: Vec<Tab>,
+    /// The ID of the tab in front, whose address is also the card's text.
+    pub active: u32,
+    /// Listed down the left side instead of along the top.
+    pub vertical: bool,
+}
+
+impl Tabs {
+    /// Reads the tabs of a card whose text is `address`, or `None` when they do not fit it.
+    pub fn read(item: &Value, address: &str) -> Option<Tabs> {
+        let tabs = Vec::<Tab>::deserialize(item.get("tabs")?).ok()?;
+        let active = u32::try_from(item.get("tab")?.as_u64()?).ok()?;
+        let mut ids = HashSet::new();
+        let valid = tabs.len() <= TAB_LIMIT
+            && tabs.iter().all(|tab| ids.insert(tab.id) && is_web_url(&tab.url))
+            && tabs.iter().any(|tab| tab.id == active && tab.url == address);
+        valid.then(|| Tabs {
+            tabs,
+            active,
+            vertical: item.get("tabSide").and_then(Value::as_str) == Some("left"),
+        })
+    }
+}
 
 /// Whether a website card may navigate to `url`: HTTP or HTTPS with a host, without credentials.
 pub fn may_open(url: &str) -> bool {

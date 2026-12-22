@@ -6614,6 +6614,109 @@ test('an offloaded website closes its page and opens again only when asked', asy
     assert.equal((await settle()).pages[0].url, 'https://other.example/');
 });
 
+test('tabs in a card are pages of their own, listed along the top or down the left side', async () => {
+    const card = website('https://a.example/');
+    const { context, event, settle, elements } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    const run = script => vm.runInContext(script, context);
+    const tabs = () => json(context, '[findItem(id).text, (findItem(id).tabs || []).map(tab => tab.url), websiteTabs(findItem(id)).findIndex(tab => tab.id === websiteTabId(findItem(id)))]');
+    const pages = async () => JSON.parse(JSON.stringify((await settle()).pages)).map(({ id, url, view }) => [id, url, !!view]);
+    await settle();
+    assert.equal(json(context, 'itemViews.get(id).site.strip.hidden'), true, 'one tab needs no list');
+
+    // The address bar asks for the new tab's address, and Escape gives the old one back.
+    const press = key => { context.key = key; run("itemViews.get(id).site.address.dispatch('keydown', { key })"); };
+    run('startWebsiteTab(findItem(id))');
+    assert.equal(json(context, 'itemViews.get(id).site.address.value'), '');
+    press('Escape');
+    assert.equal(json(context, 'itemViews.get(id).site.address.value'), 'https://a.example/');
+    run("startWebsiteTab(findItem(id)); itemViews.get(id).site.address.value = 'file:///C:/'"); press('Enter');
+    assert.match(elements.get('#toast').textContent, /Only HTTP/);
+    run("itemViews.get(id).site.address.value = 'b.example'"); press('Enter');
+    assert.deepEqual(tabs(), ['https://b.example/', ['https://a.example/', 'https://b.example/'], 1]);
+    const second = `${card.id}-${json(context, 'findItem(id).tab')}`;
+    assert.deepEqual(await pages(), [[card.id, 'https://a.example/', false], [second, 'https://b.example/', true]]);
+    assert.equal(json(context, 'itemViews.get(id).site.strip.hidden'), false);
+
+    // A page behind keeps its own address and title; the card shows the page in front.
+    event({ type: 'website', id: card.id, url: 'https://a.example/next', title: 'Page A' });
+    assert.deepEqual(tabs(), ['https://b.example/', ['https://a.example/next', 'https://b.example/'], 1]);
+    assert.deepEqual(json(context, 'itemViews.get(id).site.tabList.children.map(tab => [tab.children[0].textContent, tab.children[0].attributes.get("aria-selected")])'), [['Page A', 'false'], ['b.example', 'true']]);
+
+    // Shortcuts pressed in a page switch, open, and close tabs.
+    event({ type: 'website', id: second, shortcut: 'NextTab' });
+    assert.equal(tabs()[0], 'https://a.example/next');
+    assert.deepEqual((await pages()).map(page => page[2]), [true, false], 'the tab behind keeps its page');
+    event({ type: 'website', id: card.id, shortcut: 'PreviousTab' });
+    assert.equal(tabs()[0], 'https://b.example/');
+    event({ type: 'website', id: second, blocked: 'popup', target: 'https://c.example/' });
+    run("itemViews.get(id).site.noticeTab.dispatch('click')");
+    assert.deepEqual(tabs(), ['https://c.example/', ['https://a.example/next', 'https://b.example/', 'https://c.example/'], 2]);
+
+    // The side is saved, undo keeps the open tabs, and a copy has pages of its own.
+    run('toggleWebsiteTabSide(findItem(id))');
+    assert.equal(json(context, 'itemViews.get(id).site.main.classList.contains("vertical")'), true);
+    run('recordChange(() => { findItem(id).x = 120; }); closeWebsiteTab(findItem(id), findItem(id).tabs[1].id); undo()');
+    assert.deepEqual(tabs(), ['https://c.example/', ['https://a.example/next', 'https://c.example/'], 1]);
+    const saved = json(context, 'workspaceSnapshot()').items[0];
+    assert.equal(saved.tabSide, 'left');
+    assert.deepEqual(Object.keys(saved.tabs[0]), ['id', 'url']);
+    run('select(id); duplicateSelection(); setWebsiteAddress(workspace.items[1], "https://copy.example/")');
+    assert.equal(tabs()[0], 'https://c.example/');
+    run('removeItems([workspace.items[1].id])');
+
+    // Closing the tab in front shows its neighbor, and closing the only one closes the card.
+    event({ type: 'website', id: json(context, 'websiteKey(findItem(id))'), shortcut: 'w' });
+    assert.deepEqual(tabs(), ['https://a.example/next', ['https://a.example/next'], 0]);
+    assert.deepEqual(await pages(), [[card.id, 'https://a.example/', true]]);
+    // A closed tab's page ID is not used again.
+    const used = json(context, 'websiteTabSerial');
+    run("openWebsiteTab(findItem(id), 'd.example')");
+    assert.ok(json(context, 'findItem(id).tab') > used);
+    run('closeWebsiteTab(findItem(id)); closeWebsiteTab(findItem(id))');
+    assert.deepEqual(await pages(), []);
+    run('undo()');
+    assert.equal(tabs()[0], 'https://a.example/next');
+});
+
+test('tabs behind give up their page before a visible one is refused, and Offload closes them all', async () => {
+    const urls = Array.from({ length: 9 }, (_, index) => `https://example.com/${index}`);
+    const card = website(urls[8], { tabs: urls.map((url, id) => ({ id, url })), tab: 8 });
+    const { context, settle } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    assert.equal((await settle()).pages.length, 1, 'a restored tab opens only when it is chosen');
+    for (let id = 0; id < 8; id++) { vm.runInContext(`showWebsiteTab(findItem(id), ${id})`, context); await settle(4); }
+    const { pages } = await settle();
+    assert.equal(pages.length, 8);
+    assert.equal(pages.some(page => page.id === `${card.id}-8`), false, 'the tab unused longest closed');
+    vm.runInContext('offloadWebsite(findItem(id))', context);
+    assert.equal((await settle()).pages.length, 0);
+});
+
+test('Ctrl+T, Ctrl+W, and Ctrl+Tab act on the selected website, and never on a terminal', async () => {
+    const card = website('https://a.example/', { tabs: [{ id: 0, url: 'https://a.example/' }, { id: 1, url: 'https://b.example/' }], tab: 0 });
+    const { context, document } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    const press = (key, values = {}, target = canvasTarget('#viewport')) => {
+        let prevented = false;
+        document.dispatch('keydown', { key, ctrlKey: true, target, preventDefault() { prevented = true; }, ...values });
+        return prevented;
+    };
+    assert.equal(press('Tab'), false, 'no website is selected');
+    vm.runInContext('select(id)', context);
+    assert.equal(press('w', {}, canvasTarget('.xterm')), false);
+    assert.equal(press('Tab'), true);
+    assert.equal(json(context, 'findItem(id).text'), 'https://b.example/');
+    assert.equal(press('Tab', { shiftKey: true }), true);
+    assert.equal(json(context, 'findItem(id).text'), 'https://a.example/');
+    assert.equal(press('t'), true);
+    assert.equal(json(context, 'itemViews.get(id).site.adding'), true);
+    assert.equal(press('w', { repeat: true }), true);
+    assert.equal(json(context, 'findItem(id).tabs.length'), 2, 'a held key closes nothing');
+    assert.equal(press('w'), true);
+    assert.deepEqual(json(context, 'findItem(id).tabs'), [{ id: 1, url: 'https://b.example/' }]);
+});
+
 test('at most eight websites are open; hidden canvases give up the one unused longest', async () => {
     const board = twoCanvases();
     board.cards = []; board.items = Array.from({ length: 10 }, (_, index) => website(`https://example.com/${index}`));

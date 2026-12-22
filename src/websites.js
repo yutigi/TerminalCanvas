@@ -12,11 +12,23 @@ const WEBSITE_ZOOM_MIN = .5;
 // How long a card must hold still before its page is live again.
 const WEBSITE_SETTLE = 150;
 const isWebsite = item => item?.type === 'note' && item.website === true;
-// What is open now, by card ID. Never saved, and kept when a card's elements are rebuilt.
+// What is open now, by page ID (see `websiteKey`). Never saved, and kept when a card's elements are rebuilt.
 const websitePages = new Map();
 const websitesLive = () => !!bridge && !bridge.remote && ['win32', 'darwin'].includes(pointerPlatform);
 const websiteItems = () => canvasStates.flatMap(canvas => canvas.board.items).filter(isWebsite);
-const findWebsite = id => websiteItems().find(item => item.id === id);
+/* Each tab is a page of its own. `item.text` is always the address of the tab in front, and `item.tabs`
+   exists only once a card has had a second tab. Tab 0, the first, keeps the card's ID for its page. */
+const WEBSITE_TAB_LIMIT = 32;
+const websiteTabs = item => item.tabs || [{ id: 0, url: item.text }];
+const websiteTabId = item => (item.tabs ? item.tab : 0);
+const websiteKey = (item, id = websiteTabId(item)) => (id ? `${item.id}-${id}` : item.id);
+// The page of the tab in front.
+const websitePage = item => websitePages.get(websiteKey(item));
+// The card and tab a page belongs to.
+function websiteOwner(key) {
+    for (const item of websiteItems()) for (const tab of websiteTabs(item)) if (websiteKey(item, tab.id) === key) return { item, tab };
+    return null;
+}
 const websiteReadOnly = () => !!bridge?.remote && !remoteController();
 
 // The address to open for what was typed. Without a scheme, this computer's own servers use HTTP.
@@ -52,7 +64,7 @@ function mountWebsite(item, el, view) {
         back: button('back', 'Back', () => websiteCommand(item, 'back')),
         forward: button('forward', 'Forward', () => websiteCommand(item, 'forward')),
         reload: button('refresh', 'Reload', () => reloadWebsite(item)),
-        offload: button('power', 'Offload website to free memory', () => { if (websitePages.get(item.id)?.offloaded) resumeWebsite(item); else offloadWebsite(item); }),
+        offload: button('power', 'Offload website to free memory', () => { if (websitePage(item)?.offloaded) resumeWebsite(item); else offloadWebsite(item); }),
         address: document.createElement('input'),
         state: document.createElement('span'),
         pin: button('pin', 'Pin beside the canvas', () => { if (isPinned(item.id)) unpinTerminal(item.id); else pinTerminal(item.id); }),
@@ -61,30 +73,43 @@ function mountWebsite(item, el, view) {
         notice: document.createElement('div'),
         noticeText: document.createElement('span'),
         noticeOpen: document.createElement('button'),
+        noticeTab: document.createElement('button'),
+        main: document.createElement('div'),
+        strip: document.createElement('div'),
+        tabList: document.createElement('div'),
+        tabViews: new Map(),
+        newTab: button('plus', 'New tab (Ctrl+T)', () => startWebsiteTab(item)),
+        tabSide: button('columns', 'Show tabs on the left', () => toggleWebsiteTabSide(item)),
         content: document.createElement('div'),
         picture: document.createElement('img'),
         message: document.createElement('p')
     };
     site.focus.dataset.action = 'focus';
-    const { address, notice, noticeText, noticeOpen, content, picture, message } = site;
+    const { address, notice, noticeText, noticeOpen, noticeTab, main, strip, tabList, content, picture, message } = site;
     address.className = 'website-address'; address.type = 'text'; address.spellcheck = false;
     address.maxLength = WEBSITE_URL_MAX; address.setAttribute('aria-label', 'Website address');
     address.setAttribute('autocomplete', 'off');
     address.addEventListener('keydown', event => {
-        if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); navigateWebsite(item, address.value); }
-        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); address.value = item.text; viewport.focus({ preventScroll: true }); }
+        if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); if (site.adding) openWebsiteTab(item, address.value); else navigateWebsite(item, address.value); }
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopWebsiteTab(item, site); viewport.focus({ preventScroll: true }); }
     });
-    address.addEventListener('blur', () => { address.value = item.text; });
+    address.addEventListener('blur', () => stopWebsiteTab(item, site));
     site.state.className = 'website-state';
     notice.className = 'website-notice'; notice.setAttribute('role', 'status');
     noticeOpen.type = 'button'; noticeOpen.className = 'button'; noticeOpen.textContent = 'Open here';
     noticeOpen.addEventListener('click', event => {
         event.stopPropagation();
-        const target = websitePages.get(item.id)?.notice?.target;
+        const target = websitePage(item)?.notice?.target;
         if (target) navigateWebsite(item, target);
     });
-    notice.append(noticeText, noticeOpen, button('x', 'Dismiss message', () => {
-        const page = websitePages.get(item.id);
+    noticeTab.type = 'button'; noticeTab.className = 'button'; noticeTab.textContent = 'Open in new tab';
+    noticeTab.addEventListener('click', event => {
+        event.stopPropagation();
+        const page = websitePage(item), target = page?.notice?.target;
+        if (target && openWebsiteTab(item, target)) page.notice = null;
+    });
+    notice.append(noticeText, noticeOpen, noticeTab, button('x', 'Dismiss message', () => {
+        const page = websitePage(item);
         if (page) page.notice = null;
         renderWebsite(item);
     }));
@@ -92,17 +117,84 @@ function mountWebsite(item, el, view) {
     picture.className = 'website-picture'; picture.alt = ''; picture.draggable = false;
     message.className = 'website-message';
     content.append(picture, message);
-    bar.append(site.back, site.forward, site.reload, address, site.state, site.offload, site.pin, site.focus, site.close);
+    main.className = 'website-main'; strip.className = 'website-tabs';
+    tabList.className = 'website-tab-list'; tabList.setAttribute('role', 'tablist'); tabList.setAttribute('aria-label', 'Website tabs');
+    // A plain wheel scrolls a row of tabs sideways.
+    tabList.addEventListener('wheel', event => {
+        if (event.ctrlKey || event.metaKey || item.tabSide === 'left' || tabList.scrollWidth <= tabList.clientWidth) return;
+        tabList.scrollLeft += event.deltaX || event.deltaY; event.preventDefault(); event.stopPropagation();
+    }, { passive: false });
+    strip.append(tabList, site.tabSide);
+    const body = document.createElement('div'); body.className = 'website-body';
+    body.append(notice, content); main.append(strip, body);
+    bar.append(site.back, site.forward, site.reload, address, site.state, site.newTab, site.offload, site.pin, site.focus, site.close);
     // Using a control neither drags the card nor pans the canvas, but still selects the card.
-    for (const control of [site.back, site.forward, site.reload, address, site.offload, site.pin, site.focus, site.close, notice]) {
+    for (const control of [site.back, site.forward, site.reload, address, site.newTab, site.offload, site.pin, site.focus, site.close, tabList, site.tabSide, notice]) {
         control.addEventListener('pointerdown', event => {
             event.stopPropagation();
             if (event.button === 0 && !focused && selected !== item.id) select(item.id, { type: false });
         });
     }
     view.site = site;
-    el.append(bar, notice, content);
+    el.append(bar, main);
     watchWebsites();
+}
+// One tab in a card's list. Its elements stay while it is open, so a click is never lost to a redraw.
+function mountWebsiteTab(item, site, id) {
+    const root = document.createElement('div'), label = document.createElement('button'), close = document.createElement('button');
+    root.className = 'website-tab'; root.setAttribute('role', 'presentation');
+    label.type = 'button'; label.className = 'website-tab-label'; label.setAttribute('role', 'tab');
+    label.addEventListener('click', event => { event.stopPropagation(); showWebsiteTab(item, id); enterWebsite(item); });
+    label.addEventListener('keydown', event => {
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        const ids = websiteTabs(item).map(tab => tab.id), at = ids.indexOf(id), vertical = item.tabSide === 'left';
+        const target = { [vertical ? 'ArrowUp' : 'ArrowLeft']: ids.at(at - 1), [vertical ? 'ArrowDown' : 'ArrowRight']: ids[(at + 1) % ids.length], Home: ids[0], End: ids.at(-1) }[event.key];
+        if (event.key === 'Delete') closeWebsiteTab(item, id);
+        else if (target !== undefined) showWebsiteTab(item, target);
+        else return;
+        event.preventDefault(); event.stopPropagation();
+        site.tabViews.get(websiteTabId(item))?.label.focus({ preventScroll: true });
+    });
+    close.type = 'button'; close.className = 'website-tab-close'; close.innerHTML = icon('x'); close.tabIndex = -1;
+    close.addEventListener('click', event => { event.stopPropagation(); closeWebsiteTab(item, id); viewport.focus({ preventScroll: true }); });
+    root.addEventListener('auxclick', event => { if (event.button === 1) { event.preventDefault(); event.stopPropagation(); closeWebsiteTab(item, id); } });
+    root.append(label, close);
+    return { root, label, close };
+}
+function renderWebsiteTabs(item, site) {
+    const tabs = websiteTabs(item), active = websiteTabId(item), vertical = item.tabSide === 'left', readOnly = !!bridge?.remote;
+    site.newTab.disabled = readOnly;
+    site.strip.hidden = tabs.length < 2;
+    site.main.classList.toggle('vertical', vertical);
+    site.tabList.setAttribute('aria-orientation', vertical ? 'vertical' : 'horizontal');
+    const side = vertical ? 'Show tabs along the top' : 'Show tabs on the left';
+    site.tabSide.innerHTML = icon(vertical ? 'rows' : 'columns'); site.tabSide.title = side; site.tabSide.setAttribute('aria-label', side);
+    site.tabSide.disabled = readOnly;
+    for (const id of [...site.tabViews.keys()]) if (!tabs.some(tab => tab.id === id)) site.tabViews.delete(id);
+    for (const { id, url } of tabs) {
+        let view = site.tabViews.get(id);
+        if (!view) site.tabViews.set(id, view = mountWebsiteTab(item, site, id));
+        const page = websitePages.get(websiteKey(item, id)), name = page?.title || websiteTabLabel(url), current = id === active;
+        view.root.classList.toggle('active', current);
+        view.label.textContent = name; view.label.title = `${name}\n${url}`;
+        view.label.setAttribute('aria-selected', String(current)); view.label.tabIndex = current ? 0 : -1;
+        view.label.disabled = view.close.disabled = readOnly;
+        view.close.title = 'Close tab'; view.close.setAttribute('aria-label', `Close tab ${name}`);
+    }
+    // Tabs are only added and removed, never reordered, so the elements move only when the list changes.
+    const roots = tabs.map(tab => site.tabViews.get(tab.id).root);
+    if (roots.length !== site.tabList.children.length || roots.some((root, index) => site.tabList.children[index] !== root)) site.tabList.replaceChildren(...roots);
+    if (site.shownTab !== active) { site.shownTab = active; revealWebsiteTab(site.tabList, site.tabViews.get(active).root); }
+}
+// Scrolls the list itself; `scrollIntoView` would also scroll the canvas.
+function revealWebsiteTab(list, tab) {
+    for (const [offset, size, view, scroll] of [['offsetLeft', 'offsetWidth', 'clientWidth', 'scrollLeft'], ['offsetTop', 'offsetHeight', 'clientHeight', 'scrollTop']]) {
+        if (tab[offset] < list[scroll]) list[scroll] = tab[offset];
+        else if (tab[offset] + tab[size] > list[scroll] + list[view]) list[scroll] = tab[offset] + tab[size] - list[view];
+    }
+}
+function websiteTabLabel(url) {
+    try { const { host, pathname } = new URL(url); return pathname === '/' ? host : host + pathname; } catch { return 'Website'; }
 }
 function websiteMessage(page) {
     if (bridge?.remote) return 'Websites open in the desktop app. This card keeps its place and address.';
@@ -116,7 +208,8 @@ function websiteMessage(page) {
 function renderWebsite(item) {
     const site = itemViews.get(item.id)?.site;
     if (!site) return;
-    const page = websitePages.get(item.id), open = !!page?.opened, readOnly = websiteReadOnly();
+    const page = websitePage(item), open = !!page?.opened, readOnly = websiteReadOnly();
+    renderWebsiteTabs(item, site);
     if (document.activeElement !== site.address) site.address.value = item.text;
     site.address.title = page?.title || item.text;
     site.address.readOnly = !!bridge?.remote;
@@ -138,7 +231,7 @@ function renderWebsite(item) {
     site.state.title = site.state.textContent === 'Snapshot' ? 'This is a picture of the page. The page itself shows again when the whole card is in view, at 50% zoom or more, with nothing over it.' : '';
     site.notice.hidden = !page?.notice;
     if (page?.notice) site.noticeText.textContent = page.notice.text;
-    site.noticeOpen.hidden = !page?.notice?.target;
+    site.noticeOpen.hidden = site.noticeTab.hidden = !page?.notice?.target;
     site.picture.hidden = !page?.picture;
     if (page?.picture && site.picture.src !== page.picture) site.picture.src = page.picture;
     site.message.textContent = websiteMessage(page);
@@ -146,17 +239,82 @@ function renderWebsite(item) {
 }
 
 /* ---------- Actions ---------- */
-function setWebsiteAddress(item, url) {
-    if (item.text === url) return;
-    item.text = url;
+function setWebsiteAddress(item, url, id = websiteTabId(item)) {
+    const tab = websiteTabs(item).find(tab => tab.id === id);
+    if (!tab || tab.url === url) return;
+    tab.url = url;
+    if (id === websiteTabId(item)) item.text = url;
     placeDockGhost(item);
     changed();
+}
+// IDs are never used again while the app runs, or a new tab could take over a closed tab's page.
+let websiteTabSerial = 0;
+function showWebsiteTab(item, id) {
+    const tab = websiteTabs(item).find(tab => tab.id === id);
+    if (bridge?.remote || !tab || id === websiteTabId(item)) return;
+    item.tab = id; item.text = tab.url;
+    placeDockGhost(item);
+    changed(); renderWebsite(item); watchWebsites();
+}
+// Opens an address in a new tab after the one in front. False when it could not.
+function openWebsiteTab(item, input) {
+    if (bridge?.remote) return false;
+    let url;
+    try { url = websiteUrl(input); } catch (error) { toast(error.message); return false; }
+    const tabs = websiteTabs(item);
+    if (tabs.length >= WEBSITE_TAB_LIMIT) { toast(`A website card can have up to ${WEBSITE_TAB_LIMIT} tabs.`); return false; }
+    const id = websiteTabSerial = Math.max(websiteTabSerial, ...tabs.map(tab => tab.id)) + 1;
+    if (!item.tabs) Object.assign(item, { tabs, tab: 0 });
+    tabs.splice(tabs.findIndex(tab => tab.id === item.tab) + 1, 0, { id, url });
+    if (websitesLive()) websitePages.set(websiteKey(item, id), { opened: false, live: null, used: 0 });
+    showWebsiteTab(item, id);
+    enterWebsite(item);
+    viewport.focus({ preventScroll: true });
+    return true;
+}
+// Closes a tab and shows the one after it, or the last. A card's only tab closes the card, which undo restores.
+function closeWebsiteTab(item, id = websiteTabId(item)) {
+    if (bridge?.remote) return;
+    const tabs = websiteTabs(item), at = tabs.findIndex(tab => tab.id === id);
+    if (at < 0) return;
+    if (tabs.length === 1) { closeWebsite(item); return; }
+    if (id === item.tab) showWebsiteTab(item, (tabs[at + 1] || tabs[at - 1]).id);
+    tabs.splice(at, 1);
+    changed(); renderWebsite(item); watchWebsites();
+}
+function toggleWebsiteTabSide(item) {
+    if (bridge?.remote || !item.tabs) return;
+    if (item.tabSide === 'left') delete item.tabSide; else item.tabSide = 'left';
+    changed(); renderWebsite(item); watchWebsites();
+}
+// Asks for a new tab's address in the address bar. The tab opens with Enter, so there are no empty tabs.
+function startWebsiteTab(item) {
+    const site = itemViews.get(item.id)?.site;
+    if (!site || bridge?.remote) return;
+    site.address.focus({ preventScroll: true });
+    site.adding = true; site.address.value = '';
+    site.address.placeholder = 'Address for the new tab'; site.address.setAttribute('aria-label', 'Address for the new tab');
+}
+function stopWebsiteTab(item, site) {
+    site.adding = false; site.address.value = item.text;
+    site.address.placeholder = ''; site.address.setAttribute('aria-label', 'Website address');
+}
+// Ctrl+T, Ctrl+W, Ctrl+Tab, and Ctrl+Shift+Tab, from a page or with its card selected.
+function websiteTabShortcut(item, key) {
+    if (key === 't') { startWebsiteTab(item); return; }
+    if (key === 'w') closeWebsiteTab(item);
+    else {
+        const ids = websiteTabs(item).map(tab => tab.id), at = ids.indexOf(websiteTabId(item));
+        showWebsiteTab(item, key === 'NextTab' ? ids[(at + 1) % ids.length] : ids.at(at - 1));
+    }
+    viewport.focus({ preventScroll: true });
+    if (findItem(item.id)) enterWebsite(item);
 }
 function navigateWebsite(item, input) {
     if (bridge?.remote) return;
     let url;
     try { url = websiteUrl(input); } catch (error) { toast(error.message); return; }
-    const page = websitePages.get(item.id);
+    const page = websitePage(item);
     setWebsiteAddress(item, url);
     if (page) {
         page.notice = null;
@@ -169,11 +327,11 @@ function navigateWebsite(item, input) {
     renderWebsite(item); watchWebsites();
 }
 function websiteCommand(item, action, details = {}) {
-    if (!websitePages.get(item.id)?.opened) return;
-    run(() => invoke('website-command', { id: item.id, action, ...details }));
+    if (!websitePage(item)?.opened) return;
+    run(() => invoke('website-command', { id: websiteKey(item), action, ...details }));
 }
 function reloadWebsite(item) {
-    const page = websitePages.get(item.id);
+    const page = websitePage(item);
     if (page?.offloaded) resumeWebsite(item);
     else if (page?.failed) { page.failed = null; renderWebsite(item); watchWebsites(); }
     else websiteCommand(item, 'reload');
@@ -181,13 +339,18 @@ function reloadWebsite(item) {
 // Closes the page to free its memory and keeps the card. Unlike a page closed to make room, it opens
 // again only when asked. Its picture goes too, since it may be older than what the page last showed.
 function offloadWebsite(item) {
-    const page = websitePages.get(item.id);
+    const page = websitePage(item);
     if (!page?.opened) return;
+    // Its other tabs close too, and open again when chosen.
+    for (const { id } of websiteTabs(item)) {
+        const other = websitePages.get(websiteKey(item, id));
+        if (other && other !== page) Object.assign(other, { opened: false, live: null, back: false, forward: false, loading: false, picture: null });
+    }
     Object.assign(page, { offloaded: true, opened: false, live: null, back: false, forward: false, loading: false, picture: null, notice: null, focusUntil: 0, focusAfterSync: false });
     renderWebsite(item); watchWebsites();
 }
 function resumeWebsite(item) {
-    const page = websitePages.get(item.id);
+    const page = websitePage(item);
     if (!page?.offloaded) return;
     page.offloaded = false;
     renderWebsite(item); watchWebsites();
@@ -201,7 +364,7 @@ function closeWebsite(item) {
 // Types in a website once its page is live. A page that takes longer does not take the keyboard later.
 const WEBSITE_FOCUS_WAIT = 2000;
 function enterWebsite(item) {
-    const page = websitePages.get(item.id);
+    const page = websitePage(item);
     if (!page || page.failed) return;
     resumeWebsite(item);
     page.focusUntil = performance.now() + WEBSITE_FOCUS_WAIT;
@@ -211,14 +374,15 @@ function enterWebsite(item) {
 function editWebsiteAddress(item) {
     const address = itemViews.get(item?.id)?.site?.address;
     if (!address) return false;
+    stopWebsiteTab(item, itemViews.get(item.id).site);
     address.focus({ preventScroll: true }); address.select();
     return true;
 }
 // F12, from a page or with its card selected. False when no website is meant, so the key stays unused.
 function openWebsiteDevtools(item) {
     if (!isWebsite(item) || !websitesLive()) return false;
-    if (websitePages.get(item.id)?.opened) websiteCommand(item, 'devtools');
-    else if (websitePages.get(item.id)?.offloaded) toast('Resume this website first.');
+    if (websitePage(item)?.opened) websiteCommand(item, 'devtools');
+    else if (websitePage(item)?.offloaded) toast('Resume this website first.');
     else toast('Open this website first: zoom in and bring the whole card into view.');
     return true;
 }
@@ -296,11 +460,11 @@ function websiteView(item, area, overlays, ratio) {
     const x = Math.ceil(rect.left * ratio), y = Math.ceil(rect.top * ratio);
     return { x, y, w: Math.max(1, Math.floor(rect.right * ratio) - x), h: Math.max(1, Math.floor(rect.bottom * ratio) - y), zoom: Math.round(zoom * 1000) / 1000 };
 }
-// Makes room for another page by closing the one unused longest on a canvas that is not shown.
+// Makes room for another page by closing the one unused longest in a tab or canvas that is not shown.
 function makeWebsiteRoom() {
     if ([...websitePages.values()].filter(page => page.opened).length < WEBSITE_LIMIT) return true;
-    const hidden = canvasStates.filter(canvas => !isCanvasVisible(canvas)).flatMap(canvas => canvas.board.items)
-        .map(item => websitePages.get(item.id)).filter(page => page?.opened).sort((a, b) => a.used - b.used);
+    const shown = new Set(canvasStates.filter(isCanvasVisible).flatMap(canvas => canvas.board.items).filter(isWebsite).map(item => websiteKey(item)));
+    const hidden = [...websitePages].filter(([key, page]) => page.opened && !shown.has(key)).map(([, page]) => page).sort((a, b) => a.used - b.used);
     if (!hidden.length) return false;
     Object.assign(hidden[0], { opened: false, live: null, back: false, forward: false, loading: false });
     return true;
@@ -328,21 +492,22 @@ function updateWebsites() {
     websiteFrame = false;
     const now = performance.now();
     let waiting = activeDrags > 0;
-    const items = websiteItems(), kept = new Set(items.map(item => item.id));
+    const items = websiteItems(), tabs = items.flatMap(item => websiteTabs(item).map(tab => ({ item, tab, pageKey: websiteKey(item, tab.id) })));
+    const kept = new Set(tabs.map(({ pageKey }) => pageKey));
     for (const id of [...websitePages.keys()]) if (!kept.has(id)) websitePages.delete(id);
     const shown = ready && !boardGesture() ? workspace.items.filter(isWebsite) : [];
     const area = shown.length ? viewport.getBoundingClientRect() : null;
     const overlays = shown.length ? [...document.querySelectorAll(WEBSITE_OVERLAYS)].map(visibleRect).filter(Boolean) : [];
     const views = new Map(shown.map(item => [item.id, websiteView(item, area, overlays, window.devicePixelRatio || 1)]));
-    for (const item of items) {
-        let page = websitePages.get(item.id);
-        if (!page) websitePages.set(item.id, page = { opened: false, live: null, used: 0 });
-        const view = views.get(item.id) || null, key = JSON.stringify(view), before = `${page.opened}${!!page.live}${!!page.limited}`;
+    for (const { item, tab, pageKey } of tabs) {
+        let page = websitePages.get(pageKey);
+        if (!page) websitePages.set(pageKey, page = { opened: false, live: null, used: 0 });
+        const view = (tab.id === websiteTabId(item) && views.get(item.id)) || null, key = JSON.stringify(view), before = `${page.opened}${!!page.live}${!!page.limited}`;
         if (key !== page.place) { page.place = key; page.since = now; page.live = null; }
         if (view && !page.live && !page.failed && !page.offloaded && now - page.since >= WEBSITE_SETTLE) {
             if (!page.opened) {
                 page.limited = !makeWebsiteRoom();
-                if (!page.limited) Object.assign(page, { opened: true, url: item.text, loading: true });
+                if (!page.limited) Object.assign(page, { opened: true, url: tab.url, loading: true });
             }
             if (page.opened) { page.live = view; page.used = now; }
         }
@@ -377,8 +542,9 @@ const WEBSITE_NOTICES = {
     certificate: () => 'This website’s certificate is not trusted, so it was not opened.'
 };
 function websiteEvent(event) {
-    const item = findWebsite(event.id), page = websitePages.get(event.id);
-    if (!item || !page) return;
+    const page = websitePages.get(event.id), owner = page && websiteOwner(event.id);
+    if (!owner) return;
+    const { item, tab } = owner;
     if (event.shortcut) { websiteShortcut(item, event.shortcut); return; }
     if (event.focused) {
         // A click in a page selects its card, which this document never sees.
@@ -389,7 +555,7 @@ function websiteEvent(event) {
     if (page.offloaded) return;
     for (const key of ['loading', 'back', 'forward', 'title']) if (event[key] !== undefined) page[key] = event[key];
     if (event.loading) page.notice = null;
-    if (event.url) setWebsiteAddress(item, event.url);
+    if (event.url) setWebsiteAddress(item, event.url, tab.id);
     if (event.snapshot) page.picture = event.snapshot;
     if (event.blocked) page.notice = { text: WEBSITE_NOTICES[event.blocked]?.(event) || 'Blocked a request.', target: event.target || null };
     if (event.inspectable !== undefined) {
@@ -409,6 +575,7 @@ function websiteShortcut(item, key) {
     if (key === 'l') { editWebsiteAddress(item); return; }
     if (key === 'F12') { openWebsiteDevtools(item); return; }
     if (!focused) select(item.id, { type: false });
+    if (['t', 'w', 'NextTab', 'PreviousTab'].includes(key)) { websiteTabShortcut(item, key); return; }
     viewport.focus({ preventScroll: true });
     if (key !== 'e') viewport.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
 }

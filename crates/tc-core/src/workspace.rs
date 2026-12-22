@@ -216,6 +216,8 @@ pub struct Item {
     /// A note whose text is a web address, shown as a live website card (see [`crate::websites`]).
     /// Versions without website cards drop this field and show the note.
     pub website: bool,
+    /// The tabs of a website card. Versions without them drop them and keep the address in front.
+    pub website_tabs: Option<crate::websites::Tabs>,
     pub id: String,
     pub kind: ItemKind,
     pub color: Option<Color>,
@@ -529,6 +531,13 @@ impl Serialize for Item {
         }
         if self.website {
             map.serialize_entry("website", &true)?;
+        }
+        if let Some(tabs) = &self.website_tabs {
+            map.serialize_entry("tabs", &tabs.tabs)?;
+            map.serialize_entry("tab", &tabs.active)?;
+            if tabs.vertical {
+                map.serialize_entry("tabSide", "left")?;
+            }
         }
         if let Some(color) = self.color {
             map.serialize_entry("color", &color)?;
@@ -864,9 +873,14 @@ pub fn validate_item(raw: &Value, version: u32) -> Result<Item> {
     // Best effort, like session metadata: without a usable address the card stays a plain note.
     let website = field(fields, "website") == Some(&Value::Bool(true))
         && matches!(&kind, ItemKind::Note { text, .. } if crate::websites::is_web_url(text));
+    let website_tabs = match &kind {
+        ItemKind::Note { text, .. } if website => crate::websites::Tabs::read(raw, text),
+        _ => None,
+    };
     Ok(Item {
         hook,
         website,
+        website_tabs,
         id,
         kind,
         color,
@@ -1717,6 +1731,43 @@ mod tests {
             assert!(!other.website, "{kind} {text}");
             assert!(json!(other).get("website").is_none());
             assert_eq!(json!(other)["text"], text);
+        }
+    }
+
+    #[test]
+    fn website_tabs_are_saved_only_when_they_fit_their_card() {
+        let url = "https://example.com/";
+        let item = |tabs: Value, tab: Value, side: Value| {
+            let raw = json!({ "id": "site", "type": "note", "x": 1, "y": 2, "w": 720, "h": 520,
+                "text": url, "website": true, "tabs": tabs, "tab": tab, "tabSide": side });
+            (json!(validate_item(&raw, VERSION).unwrap()), raw)
+        };
+        let two = json!([{ "id": 0, "url": "https://other.example/" }, { "id": 3, "url": url }]);
+        let (saved, raw) = item(two.clone(), json!(3), json!("left"));
+        assert_eq!(saved, raw);
+        let (saved, _) = item(two.clone(), json!(3), json!("elsewhere"));
+        assert_eq!((&saved["tabs"], saved.get("tabSide")), (&two, None));
+        // Anything else leaves a card with its one address.
+        let many: Vec<Value> = (0..=crate::websites::TAB_LIMIT)
+            .map(|id| json!({ "id": id, "url": url }))
+            .collect();
+        for (tabs, tab) in [
+            (two.clone(), json!(0)),
+            (two.clone(), json!(9)),
+            (two.clone(), json!("3")),
+            (json!([]), json!(0)),
+            (json!("tabs"), json!(0)),
+            (json!([{ "id": 0, "url": url }, { "id": 0, "url": url }]), json!(0)),
+            (
+                json!([{ "id": 0, "url": url }, { "id": 1, "url": "file:///C:/" }]),
+                json!(0),
+            ),
+            (json!([{ "id": -1, "url": url }]), json!(-1)),
+            (json!(many), json!(0)),
+        ] {
+            let (saved, _) = item(tabs.clone(), tab, Value::Null);
+            assert_eq!(saved["website"], true);
+            assert_eq!((saved.get("tabs"), saved.get("tab")), (None, None), "{tabs}");
         }
     }
 

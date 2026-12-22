@@ -117,6 +117,10 @@ pub fn shortcut(virtual_key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<
         (0x21, true, true, false) => Some("PageUp"),
         (0x22, true, true, false) => Some("PageDown"),
         (0x4c, true, false, false) => Some("l"),
+        (0x54, true, false, false) => Some("t"),
+        (0x57, true, false, false) => Some("w"),
+        (0x09, true, false, false) => Some("NextTab"),
+        (0x09, true, true, false) => Some("PreviousTab"),
         (0x7b, false, false, false) => Some(DEVTOOLS_KEY),
         _ => None,
     }
@@ -130,6 +134,10 @@ pub fn mac_virtual_key(characters: &str) -> Option<u32> {
         "f" | "F" => Some(0x46),
         "l" | "L" => Some(0x4c),
         "p" | "P" => Some(0x50),
+        "t" | "T" => Some(0x54),
+        "w" | "W" => Some(0x57),
+        // Shift turns Tab into a back tab.
+        "\t" | "\u{19}" => Some(0x09),
         "\u{f70f}" => Some(0x7b),
         "\u{f72c}" => Some(0x21),
         "\u{f72d}" => Some(0x22),
@@ -285,6 +293,8 @@ mod tests {
         assert_eq!(run("E", true), Some("e"));
         assert_eq!(run("l", false), Some("l"));
         assert_eq!(run("\u{f72d}", true), Some("PageDown"));
+        assert_eq!(run("t", false), Some("t"));
+        assert_eq!(run("\u{19}", true), Some("PreviousTab"));
         assert_eq!(
             shortcut(mac_virtual_key("\u{f70f}").unwrap(), false, false, false),
             Some("F12")
@@ -299,6 +309,10 @@ mod tests {
         assert_eq!(shortcut(0x22, true, true, false), Some("PageDown"));
         assert_eq!(shortcut(0x4c, true, false, false), Some("l"));
         assert_eq!(shortcut(0x7b, false, false, false), Some("F12"));
+        assert_eq!(shortcut(0x54, true, false, false), Some("t"));
+        assert_eq!(shortcut(0x57, true, false, false), Some("w"));
+        assert_eq!(shortcut(0x09, true, false, false), Some("NextTab"));
+        assert_eq!(shortcut(0x09, true, true, false), Some("PreviousTab"));
         for (key, ctrl, shift, alt) in [
             (0x45, true, false, false),
             (0x45, true, true, true),
@@ -306,6 +320,10 @@ mod tests {
             (0x43, true, false, false),
             (0x7b, false, true, false),
             (0x7b, true, false, false),
+            (0x09, false, false, false),
+            (0x09, false, true, false),
+            (0x54, true, true, false),
+            (0x57, true, true, false),
             (0x0d, false, false, false),
         ] {
             assert_eq!(shortcut(key, ctrl, shift, alt), None);
