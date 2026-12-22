@@ -15,9 +15,9 @@ above the whole renderer and ignores CSS, z-order, and dialogs. The issue asked 
 - `src-tauri/src/website_views.rs` creates one WebView2 controller per open page through
   `webview2-com`, each in its own child window of the main window.
 - `src-tauri/src/website_views_macos.rs` does the same on macOS with one `WKWebView` per page, placed above
-  the main webview in its parent view. Pages share one non-persistent data store.
-- On Windows, all pages share one InPrivate session, with a separate data folder (`website-webview`) and browser
-  process. Cookies and sign-ins end with the app.
+  the main webview in its parent view. Pages share one data store of their own, which is persistent on macOS 14 or later.
+- On Windows, all pages share one profile, with a separate data folder (`website-webview`) and browser
+  process. It keeps cookies and sign-ins; the first version used an InPrivate session, which ended them with the app.
 - `src/websites.js` decides which pages may be live and sends the host the complete list with a
   sequence number (`website-sync`). The host closes pages missing from it and ignores a late list.
 - A card that is not live shows a JPEG from `CapturePreview` or `takeSnapshot`. Pictures stay in memory only.
@@ -76,8 +76,27 @@ A card can hold up to 32 tabs, listed along the top or down the left side. Each 
 knows nothing about tabs: the first uses the card's ID and the others add a number to it. Only the tab in front can be live;
 the others stay open and hidden. The list is ordinary HTML beside the page, never over it. A blocked new window can be
 opened in a new tab, which loads its address without a link to the page that asked for it. Undo does not reopen a closed tab.
+A new tab stays empty until an address is entered. It exists in the renderer only: a card is saved by its address, so an empty tab is not saved and cannot be a card's only one.
+
+## Import from Chrome and Edge
+
+`tc_core::browsers` reads a chosen profile's `Bookmarks`, the default search engine in its preferences, and the files of its 1Password
+extension. The result is `browser-import.json` in the app's data folder; workspaces do not contain it. The renderer names a
+profile by ID and never sees or sends a path.
+
+- **Sign-ins are not imported.** Both browsers encrypt cookies and passwords for themselves only, and getting around that is what
+  password stealers do. Website cards keep their own sign-ins instead, and **Sign out of all websites** clears them.
+- **1Password** runs from a copy in `website-extensions/`, because a browser update deletes the folder it came from. A newer version in
+  the browser is copied when the app starts; WebView2 keeps the extension's data, since its ID stays the same.
+- WebView2 has no extension toolbar, so `website_profile.rs` opens the extension's pages in a window of their own. It allows only that
+  extension and HTTP(S), with the same denials as a card. Only the app and the extension can open it, not a website.
+- Bookmark suggestions are ordinary HTML over the page, so the card shows its picture while the list is open.
+
+Checked with the real extension 8.12 in WebView2 159: it installs and shows its setup. A stand-in
+extension covers the rest in the end-to-end tests. **Not verified:** signing in to an account, the menu in login fields, filling a login, passkeys, and unlocking through the 1Password desktop app. `WKWebView` runs no Chrome extensions.
 
 ## Security
+
 
 Websites get no Tauri IPC, app command, capability, or host object, and web messages are off. The
 main window's checks, capability, and CSP are unchanged; two commands were added for the main webview.
@@ -88,7 +107,7 @@ main window's checks, capability, and CSP are unchanged; two commands were added
 | New window | Canceled, with **Open here** and **Open in new tab** in the card |
 | Permission, screen capture, download, external app link | Denied or canceled |
 | Invalid certificate | Canceled, with no way past it |
-| Password saving, autofill | Off on Windows; `WKWebView` offers neither by default |
+| The browser's own password saving, autofill | Off on Windows; `WKWebView` offers neither by default |
 | Developer tools | Only when the user presses F12; the browser's own shortcuts and menu item stay off on Windows |
 
 Each denial is explained in the card. SmartScreen stays on in Windows. A page can still reach servers on this
@@ -133,4 +152,6 @@ later) and the card points to Safari's Develop menu. The app's own webview is no
 ## Consequences
 
 - Each platform has its own module, so a change to the rules must be made in both. Linux needs a layout that allows overlapping views.
-- Persistent sign-ins, OAuth pop-ups, extensions, and agent access to pages stay out of scope.
+- Sign-ins on disk are protected by the user's account on the computer only, as in a browser.
+- 1Password can read and change every page in a card, as in the browser it came from.
+- OAuth pop-ups, other extensions, and agent access to pages stay out of scope.

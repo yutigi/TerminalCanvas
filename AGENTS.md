@@ -28,6 +28,7 @@ Install with `npm ci`, build `cargo build -p tc-hook`, then `cargo run -p termin
 `npm start`. `cargo xtask check` runs required local checks; `npm test` runs UI tests.
 `cargo xtask icons [--check]` regenerates/verifies native icons. Windows E2E requires the hook,
 `cargo build -p terminal-canvas --features e2e`, PowerShell 7, then `npm run test:e2e`.
+Locally, run it out of sight with `npm run test:e2e:headless`; `scripts/headless.ps1` does so for any command.
 `cargo xtask package-windows` needs MSVC/Windows SDK and the pinned Tauri CLI in the README.
 `cargo xtask package [--target <triple>] [--updater]` builds this platform's packages into `release/`;
 `--updater` signs them with `TAURI_SIGNING_PRIVATE_KEY`. `cargo xtask release` verifies every signed

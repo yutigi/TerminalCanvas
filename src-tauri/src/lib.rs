@@ -17,9 +17,12 @@ mod remote_tls;
 mod ssh;
 mod ssh_pair;
 pub mod updates;
+mod website_data;
 pub mod websites;
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
 compile_error!("The e2e feature must never be enabled in release builds.");
+#[cfg(windows)]
+mod website_profile;
 #[cfg(windows)]
 mod website_views;
 /// Public only for the native test in `tests/website_views_macos.rs`, which needs the main thread.
@@ -139,7 +142,8 @@ async fn initialize(
         let _ = events.send(event);
     }));
     host.emit(updates.event());
-    let restored = host.command("initialize", None).await?;
+    let mut restored = host.command("initialize", None).await?;
+    restored["websiteLibrary"] = website_data::start(webview.app_handle()).await?;
     // The window is up and the workspace loaded: a portable update has started successfully.
     updates.started();
     Ok(restored)
@@ -157,6 +161,13 @@ async fn website_sync(webview: Webview, payload: Value) -> Result<(), String> {
 async fn website_command(webview: Webview, payload: Value) -> Result<(), String> {
     authorized(&webview)?;
     websites::command(webview.app_handle(), &payload)
+}
+
+/// What website cards took over from Chrome or Edge, and the sign-ins they keep.
+#[tauri::command]
+async fn website_settings(webview: Webview, payload: Value) -> Result<Value, String> {
+    authorized(&webview)?;
+    website_data::run(webview.app_handle(), &payload).await
 }
 
 /// The user asked to check for updates now. Returns at once; progress and the result follow as
@@ -519,6 +530,7 @@ pub fn run() {
             open_link,
             website_sync,
             website_command,
+            website_settings,
             clipboard_read,
             clipboard_write,
             launch_result,

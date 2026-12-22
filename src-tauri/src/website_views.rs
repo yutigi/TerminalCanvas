@@ -4,8 +4,8 @@
 //! its IPC into every page and needs its `unstable` feature, which also changes how the main
 //! webview is hosted. A page here has no message channel to the app at all.
 //!
-//! - All pages share one InPrivate session in their own data folder and browser process, so they
-//!   never touch the app's profile, and cookies end with the app.
+//! - All pages share one profile in their own data folder and browser process, so they never touch
+//!   the app's profile. It keeps cookies until the user signs out (see `website_profile`).
 //! - Each page sits in its own child window above the main webview. The renderer decides when a
 //!   page may be live; otherwise its card shows a picture taken with `CapturePreview`.
 //! - Everything runs on the main thread. WebView2 can call a handler while one of its methods is
@@ -41,6 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use crate::host::Host;
+use crate::website_profile;
 use crate::websites::{Command, DEVTOOLS_KEY, Layout, View, shortcut};
 
 /// Parks a page outside the window while its last picture is taken.
@@ -64,10 +65,14 @@ struct Site {
     epoch: u64,
 }
 
+/// Waits for the shared environment, or the reason there is none.
+pub type Ready = Box<dyn FnOnce(Result<ICoreWebView2Environment, String>)>;
+
 struct Views {
     app: AppHandle,
     environment: Option<ICoreWebView2Environment>,
     creating: bool,
+    waiting: Vec<Ready>,
     sites: HashMap<String, Site>,
     seq: u64,
     serial: u64,
@@ -164,17 +169,37 @@ pub fn count() -> usize {
     with(|views| views.sites.len()).unwrap_or_default()
 }
 
-pub fn sync(app: &AppHandle, layout: Layout) {
+fn ensure(app: &AppHandle) {
     VIEWS.with_borrow_mut(|views| {
         views.get_or_insert_with(|| Views {
             app: app.clone(),
             environment: None,
             creating: false,
+            waiting: Vec::new(),
             sites: HashMap::new(),
             seq: 0,
             serial: 0,
         });
     });
+}
+
+/// Passes the environment every page shares to `ready`, creating it first if needed.
+pub fn environment(app: &AppHandle, ready: Ready) {
+    ensure(app);
+    if let Some(environment) = with(|views| views.environment.clone()).flatten() {
+        return ready(Ok(environment));
+    }
+    let start = with(|views| {
+        views.waiting.push(ready);
+        !std::mem::replace(&mut views.creating, true)
+    });
+    if start == Some(true) {
+        start_pages(app);
+    }
+}
+
+pub fn sync(app: &AppHandle, layout: Layout) {
+    ensure(app);
     let closed = with(|views| {
         if layout.seq <= views.seq {
             return None;
@@ -286,10 +311,16 @@ fn start_pages(app: &AppHandle) {
 fn environment_failed(message: &str) {
     let waiting = with(|views| {
         views.creating = false;
+        let ready = std::mem::take(&mut views.waiting);
         let waiting = views.sites.iter().filter(|(_, site)| !site.creating);
-        waiting.map(|(id, site)| (id.clone(), site.serial)).collect::<Vec<_>>()
+        let waiting: Vec<_> = waiting.map(|(id, site)| (id.clone(), site.serial)).collect();
+        (ready, waiting)
     });
-    for (id, serial) in waiting.into_iter().flatten() {
+    let Some((ready, waiting)) = waiting else { return };
+    for ready in ready {
+        ready(Err(message.to_owned()));
+    }
+    for (id, serial) in waiting {
         fail(&id, serial, message);
     }
 }
@@ -311,6 +342,8 @@ fn create_environment(app: &AppHandle) -> windows::core::Result<()> {
     // SAFETY: main thread; the handler runs once, on this thread.
     unsafe {
         options.set_additional_browser_arguments(arguments);
+        // Only `website_profile` adds one: the copy of 1Password the user asked for.
+        options.set_are_browser_extensions_enabled(true);
         CreateCoreWebView2EnvironmentWithOptions(
             PCWSTR::null(),
             &folder,
@@ -318,10 +351,14 @@ fn create_environment(app: &AppHandle) -> windows::core::Result<()> {
             &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
                 match (result, environment) {
                     (Ok(()), Some(environment)) => {
-                        with(|views| {
+                        let ready = with(|views| {
                             views.creating = false;
-                            views.environment = Some(environment);
+                            views.environment = Some(environment.clone());
+                            std::mem::take(&mut views.waiting)
                         });
+                        for ready in ready.into_iter().flatten() {
+                            ready(Ok(environment.clone()));
+                        }
                         start_pages(&handle);
                     }
                     (Err(error), _) => environment_failed(&error.message()),
@@ -341,12 +378,8 @@ fn create_controller(
 ) -> windows::core::Result<()> {
     // SAFETY: main thread; `window` is live now, and a page closed meanwhile is detected by serial.
     unsafe {
-        let environment: ICoreWebView2Environment10 = environment.cast()?;
-        let options = environment.CreateCoreWebView2ControllerOptions()?;
-        options.SetIsInPrivateModeEnabled(true)?;
-        environment.CreateCoreWebView2ControllerWithOptions(
+        environment.CreateCoreWebView2Controller(
             window,
-            &options,
             &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
                 let controller = match (result, controller) {
                     (Ok(()), Some(controller)) => controller,
@@ -383,7 +416,7 @@ fn create_controller(
 }
 
 /// Reads a string a WebView2 getter allocates.
-fn text(get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
+pub(crate) fn text(get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
     let mut value = PWSTR::null();
     match get(&mut value) {
         Ok(()) => take_pwstr(value),
@@ -504,6 +537,12 @@ fn configure(id: &str, serial: u64, controller: &ICoreWebView2Controller) -> win
                 let Some(args) = args else { return Ok(()) };
                 args.SetHandled(true)?;
                 let url = text(|value| args.Uri(value));
+                if website_profile::requested(&args) {
+                    if let Some(app) = with(|views| views.app.clone()) {
+                        website_profile::extension_page(app, url);
+                    }
+                    return Ok(());
+                }
                 emit(
                     &site,
                     json!({ "blocked": "popup", "target": is_web_url(&url).then_some(url) }),

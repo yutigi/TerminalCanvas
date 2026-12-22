@@ -308,9 +308,10 @@ card shows a placeholder and keeps its place and address.
 
 - The card's bar has Back, Forward, Reload, the address, New tab, Offload, Pin, Focus, and Close. Drag the bar to move the card. Cards
   resize, duplicate, group, and join frames and canvases like other items.
-- **+** in the card's bar, or Ctrl + T, opens another page in a new tab of the same card. The tabs run along the top;
+- **+** in the card's bar, or Ctrl + T, opens an empty tab in the same card: enter an address, or choose a suggestion. The tabs run along the top;
   the button at the end of the list moves them down the left side and back. Each tab keeps its running page, and
   middle-click closes one. The workspace saves up to 32 tabs per card and their side; a saved tab loads when you choose it.
+  A card has one empty tab at a time, which is not saved.
 - A page is live while its card rests fully in view at 50% zoom or more with nothing over it. Otherwise the card
   shows a picture of the page, marked **Snapshot**, and the page keeps its state.
 - **Pin** in the card's bar moves the website into the [dock](#dock), where the page stays live at full size while
@@ -329,7 +330,17 @@ card shows a placeholder and keeps its place and address.
   The footer shows this shortcut while a website is selected.
 - Pages run apart from Terminal Canvas and cannot reach its terminals or files. New windows, downloads, permission
   requests, links to other apps, and untrusted certificates are blocked, and the card says so.
-- The workspace saves the current addresses only. Cookies and sign-ins last until you close the app.
+- The workspace saves the current addresses only. Cookies and sign-ins stay on this device, in a browser profile only
+  website cards use, until you choose **Settings › Sign out of all websites**. On macOS 13 and earlier they end with the app.
+- **Settings › Import from Chrome or Edge** takes over a browser profile's settings:
+  - *Bookmarks* are suggested while you type an address (arrow keys and Enter choose one).
+  - *Search engine*: words typed in an address bar are searched with it. Add a slash, as in `intranet/`, to open a one-word address.
+  - *1Password* (Windows): website cards use a copy of the installed extension and follow its updates when the app starts.
+    Sign in once in the window that opens after the import. The lock in a card's bar then opens 1Password; if it only
+    shows "Loading…", no account was added yet: import it again. This copy has not been tested with a signed-in
+    account or the 1Password desktop app.
+  - Cookies and passwords are not imported, because browsers encrypt them against other apps. Sign in once in a card instead.
+  - An import is a copy: later changes in the browser need another import. **Remove imported** in the same dialog undoes it.
 
 Terminal links still open in your default browser. See the [decision record](docs/decisions/website-cards.md) for
 how this works and what has not been tested.

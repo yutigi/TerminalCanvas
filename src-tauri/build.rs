@@ -40,6 +40,7 @@ const COMMANDS: &[&str] = &[
     "open_link",
     "website_sync",
     "website_command",
+    "website_settings",
     "clipboard_read",
     "clipboard_write",
     "launch_result",

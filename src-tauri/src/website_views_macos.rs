@@ -10,7 +10,7 @@
 //!   methods is still running, so the state is never borrowed across such a call.
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::null_mut;
@@ -21,15 +21,17 @@ use base64::Engine;
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject, ProtocolObject};
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, available, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSImage, NSView,
     NSWindow, NSWindowOrderingMode,
 };
 use objc2_foundation::{
-    NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey, NSKeyValueObservingOptions,
+    NSDate, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey, NSKeyValueObservingOptions,
     NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
-    ns_string,
+    NSUUID, ns_string,
 };
 use objc2_web_kit::{
     WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
@@ -506,6 +508,8 @@ pub fn sync(app: &AppHandle, layout: Layout) {
         };
         let host = Arc::clone(&app.state::<Arc<Host>>());
         attach(window, move |event| host.emit(event), mtm);
+        let store = profile(mtm);
+        with(|views| views.store = store);
     }
     apply(layout, mtm);
 }
@@ -524,6 +528,37 @@ pub fn attach(window: Retained<NSWindow>, emit: impl Fn(Value) + 'static, mtm: M
         serial: 0,
     };
     VIEWS.with_borrow_mut(|current| *current = Some(views));
+}
+
+/// The websites' own store, which keeps sign-ins. Older systems can only share the app's, so their
+/// sign-ins end with the app.
+fn profile(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    // SAFETY: main thread; the identifier is not zero.
+    unsafe {
+        if available!(macos = 14.0) {
+            // Changing this would sign everyone out.
+            let id = NSUUID::from_bytes(*b"TerminalCanvasWS");
+            WKWebsiteDataStore::dataStoreForIdentifier(&id, mtm)
+        } else {
+            WKWebsiteDataStore::nonPersistentDataStore(mtm)
+        }
+    }
+}
+
+/// Removes every website's cookies and data, then calls `done`.
+pub fn sign_out(done: impl FnOnce() + 'static, mtm: MainThreadMarker) {
+    let store = with(|views| views.store.clone()).unwrap_or_else(|| profile(mtm));
+    let done = Cell::new(Some(done));
+    let finished = RcBlock::new(move || {
+        if let Some(done) = done.take() {
+            done();
+        }
+    });
+    // SAFETY: main thread; WebKit calls the block once.
+    unsafe {
+        let types = WKWebsiteDataStore::allWebsiteDataTypes(mtm);
+        store.removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &finished);
+    }
 }
 
 #[doc(hidden)]

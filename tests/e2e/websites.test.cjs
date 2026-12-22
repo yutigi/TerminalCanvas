@@ -2,6 +2,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const { chromium } = require('playwright-core');
 const { launch, until, freePort, probeCdp, ensureFocus, screenshot } = require('./harness.cjs');
 const windows = { skip: process.platform !== 'win32', timeout: 180000 };
@@ -28,9 +30,10 @@ async function serve(t) {
 }
 async function start(t, options = {}) {
     const port = await freePort();
-    const h = await launch({ clean: true, env: { TC_E2E_WEBSITE_CDP_PORT: String(port) }, ...options });
-    let browser;
-    t.after(async () => { await browser?.close().catch(() => {}); await h.dispose(); });
+    const h = await launch({ clean: true, ...options, env: { TC_E2E_WEBSITE_CDP_PORT: String(port) } });
+    let browser, stopped = false;
+    const stop = async () => { if (stopped) return; stopped = true; await browser?.close().catch(() => {}); await h.dispose(); };
+    t.after(stop);
     await h.page.evaluate(async () => loadWorkspace((await invoke('new')).workspace));
     // A page goes live only where nothing covers it, and CI screens are small: hide the minimap, and show
     // a card whole at a zoom that leaves room for the toolbars on either side of it.
@@ -46,7 +49,7 @@ async function start(t, options = {}) {
         };
     });
     return {
-        h, page: h.page,
+        h, page: h.page, port, stop, browser: () => browser,
         // Developer tools windows, which the website browser lists among its own targets.
         devtools: async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter(target => target.url.startsWith('devtools://')).length,
         count: () => h.page.evaluate(() => window.__TAURI__.core.invoke('e2e_websites')),
@@ -142,6 +145,10 @@ test('a website cannot reach the app or leave HTTP, and every blocked request is
     const { origin, requests } = await serve(t), { page, count, site } = await start(t);
     const id = await add(page, `${origin}/`);
     await live(page, id);
+    // Before the test connects to the website browser: its connection handles downloads itself.
+    await page.evaluate(({ id, url }) => navigateWebsite(findItem(id), url), { id, url: `${origin}/file` });
+    await notice(page, id, /download/);
+    await until(() => page.evaluate(({ id, url }) => findItem(id).text === url, { id, url: `${origin}/` }), 'The address did not return to the page.');
     const web = await site(`${origin}/`);
     const reach = await web.evaluate(async () => {
         const attempt = async task => { try { return String(await task()); } catch (error) { return `blocked: ${error.name}`; } };
@@ -169,7 +176,6 @@ test('a website cannot reach the app or leave HTTP, and every blocked request is
     assert.equal(await page.evaluate(id => websitePages.get(id).notice.target, id), `${origin}/popup`);
     assert.equal(requests.includes('/popup'), false);
     await blocked(`navigator.geolocation.getCurrentPosition(() => {}, () => {})`, /your location/);
-    await blocked(`location.href = '/file'`, /download/);
     await blocked(`location.href = 'tc-fixture-app:open'`, /another app|not HTTP/);
     await blocked(`location.href = 'http://user:secret@127.0.0.1:1/'`, /not HTTP/);
     // The page asks to close itself; only the card's button does that.
@@ -281,7 +287,12 @@ test('tabs keep their own running pages, along the top and down the left side', 
     await front();
     const web = await site(`${origin}/`);
     await web.locator('#count').click();
-    await page.evaluate(id => itemViews.get(id).site.newTab.click(), id);
+    await page.locator('.website-bar [aria-label^="New tab"]').click();
+    // The empty tab shows at once, in place of the page, and typing goes to its address.
+    assert.deepEqual(await page.locator('.website-tab-label').allTextContents(), ['Fixture home', 'New tab']);
+    await until(() => page.evaluate(id => !websitePages.get(id).live, id), 'The page still covers the empty tab.');
+    assert.match(await page.locator('.website-message').textContent(), /^Enter an address/);
+    await screenshot(page, 'website-empty-tab');
     await page.keyboard.type(`${origin}/second`);
     await page.keyboard.press('Enter');
     await front();
@@ -383,4 +394,101 @@ test('a pinned website keeps its page in the dock, whatever the canvas does, and
     await until(async () => await count() === 0, 'The closed website kept its page.');
     assert.equal(await page.evaluate(() => $('#dock').hidden), true);
     assert.deepEqual(h.errors, []);
+});
+
+// A stand-in for an installed 1Password, in the browser folders test builds read instead of the user's.
+async function installBrowser(profile, version) {
+    const edge = path.join(profile, 'home/browsers/Microsoft/Edge/User Data'), folder = path.join(edge, 'Default/Extensions/dppgmdbiimibapkepcbdbmkaabgiofem', `${version}_0`);
+    const write = async (file, value) => { await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, typeof value === 'string' ? value : JSON.stringify(value)); };
+    await write(path.join(edge, 'Local State'), { profile: { info_cache: { Default: { name: 'Fixture' } } } });
+    await write(path.join(edge, 'Default/Preferences'), { default_search_provider_data: { template_url_data: { short_name: 'Fixture search', url: 'http://127.0.0.1:9/find?q={searchTerms}' } } });
+    await write(path.join(edge, 'Default/Bookmarks'), { roots: { bookmark_bar: { children: [{ name: 'Fixture docs', url: 'https://docs.example/' }, { name: 'Script', url: 'javascript:1' }] } } });
+    // The key keeps the ID the same in every folder, as the real extension's does.
+    await write(path.join(folder, 'manifest.json'), { manifest_version: 3, name: 'Fixture', version, action: { default_popup: 'popup.html' }, permissions: ['storage', 'tabs'],
+        key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'q'.repeat(341) + 'QIDAQAB', background: { service_worker: 'worker.js' },
+        content_scripts: [{ matches: ['<all_urls>'], js: ['content.js'] }] });
+    await write(path.join(folder, 'content.js'), `document.documentElement.dataset.extension = '${version}';`);
+    await write(path.join(folder, 'popup.html'), '<!doctype html><title>Fixture vault</title><body>Vault');
+    await write(path.join(folder, 'worker.js'), '');
+}
+test('settings import from a browser: bookmarks, searches, sign-ins that last, and an extension that updates', windows, async t => {
+    const { origin } = await serve(t);
+    let first = await start(t), { h, page } = first;
+    const menu = async (page, id) => { await page.locator('#settings').click(); await page.locator(id).click(); };
+    await installBrowser(h.profile, '1.0');
+    await menu(page, '#browser-setup');
+    await page.locator('#browser-dialog[open]').waitFor();
+    assert.match(await page.locator('#browser-bookmarks-detail').textContent(), /^1 found/);
+    assert.match(await page.locator('#browser-search-detail').textContent(), /^Fixture search/);
+    assert.match(await page.locator('#browser-one-password-detail').textContent(), /^Version 1\.0/);
+    await screenshot(page, 'browser-import');
+    await page.locator('#browser-import').click();
+    await until(() => page.evaluate(() => !$('#browser-dialog').open || $('#browser-error').textContent), 'The import did not finish.');
+    assert.equal(await page.locator('#browser-error').textContent(), '');
+    assert.equal(await page.evaluate(() => websiteTarget('two words')), 'http://127.0.0.1:9/find?q=two%20words');
+
+    const id = await add(page, `${origin}/`);
+    await live(page, id);
+    let web = await first.site(`${origin}/`);
+    assert.equal(await web.evaluate(() => document.documentElement.dataset.extension), '1.0', 'the extension runs in the page');
+    await web.evaluate(() => { document.cookie = 'kept=1; max-age=86400'; });
+    // Typing suggests bookmarks over a picture of the page, which is live again once the list closes.
+    const address = page.locator('.website-address');
+    await address.fill('');
+    await address.pressSequentially('fixture');
+    await snapshot(page, id);
+    await screenshot(page, 'website-suggestions');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.locator('.website-suggestions [aria-selected=true]').textContent(), 'Fixture docshttps://docs.example/');
+    await page.keyboard.press('Escape');
+    assert.equal(await address.inputValue(), 'fixture', 'Escape closes only the list');
+    await page.keyboard.press('Escape');
+    assert.equal(await address.inputValue(), `${origin}/`);
+    await live(page, id);
+    await page.evaluate(url => { websiteLibrary.bookmarks[0].url = url; }, `${origin}/bookmarked`);
+    await address.fill('');
+    await address.pressSequentially('fixture');
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
+    await until(() => page.evaluate(({ id, url }) => findItem(id).text === url, { id, url: `${origin}/bookmarked` }), 'The bookmark did not open.');
+    await live(page, id);
+    web = await first.site(`${origin}/bookmarked`);
+
+    // The button opens the extension's window once. A website cannot open it.
+    const vaults = async () => (await (await fetch(`http://127.0.0.1:${first.port}/json/list`)).json()).filter(target => target.url.includes('/popup.html'));
+    await page.locator('.website-bar [aria-label="1Password"]').click();
+    const [vault] = await until(async () => { const found = await vaults(); return found.length && found; }, 'The extension window did not open.');
+    await page.evaluate(() => invoke('website-settings', { action: 'one-password' }));
+    await web.evaluate(url => { window.open(url); }, vault.url);
+    await notice(page, id, /Blocked a new window/);
+    assert.equal((await vaults()).length, 1);
+    // The extension itself can open its pages.
+    const worker = await until(() => first.browser().contexts()[0].serviceWorkers()[0], 'The extension did not start.');
+    await worker.evaluate(async () => { await chrome.storage.local.set({ kept: 1 }); await chrome.tabs.create({ url: 'popup.html?second' }); });
+    await until(async () => (await vaults()).length === 2, 'The extension could not open its page.');
+    await new Promise(resolve => setTimeout(resolve, 1500));
+
+    // The next start keeps the sign-in, and follows the browser's update of the extension.
+    await first.stop();
+    await installBrowser(h.profile, '1.1');
+    const second = await start(t, { clean: false });
+    page = second.page;
+    await until(() => page.evaluate(() => websiteLibrary.search?.name === 'Fixture search'), 'The import was not kept.');
+    await until(async () => JSON.parse(await fs.readFile(path.join(h.profile, 'browser-import.json'), 'utf8')).onePassword.version === '1.1', 'The extension was not updated.');
+    const again = await add(page, `${origin}/`);
+    await live(page, again);
+    web = await second.site(`${origin}/`);
+    assert.match(await web.evaluate(() => document.cookie), /kept=1/);
+    assert.equal(await web.evaluate(() => document.documentElement.dataset.extension), '1.1');
+    const kept = await until(() => second.browser().contexts()[0].serviceWorkers()[0], 'The updated extension did not start.');
+    assert.equal(await kept.evaluate(async () => (await chrome.storage.local.get('kept')).kept), 1, 'an update keeps the extension signed in');
+
+    // Signing out clears cookies, and removing the import takes the extension away.
+    await menu(page, '#website-sign-out');
+    await page.locator('#confirm-ok').click();
+    await until(async () => !/kept=1/.test(await web.evaluate(() => document.cookie)), 'The cookies were not removed.');
+    await menu(page, '#browser-setup');
+    await page.locator('#browser-forget').click();
+    await until(() => page.evaluate(() => !$('#browser-dialog').open && !websiteLibrary.onePassword), 'The import was not removed.');
+    await page.evaluate(id => reloadWebsite(findItem(id)), again);
+    await until(() => web.evaluate(() => document.readyState === 'complete' && !document.documentElement.dataset.extension).catch(() => false), 'The extension still runs.');
 });

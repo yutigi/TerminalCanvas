@@ -22,6 +22,15 @@ const WEBSITE_TAB_LIMIT = 32;
 const websiteTabs = item => item.tabs || [{ id: 0, url: item.text }];
 const websiteTabId = item => (item.tabs ? item.tab : 0);
 const websiteKey = (item, id = websiteTabId(item)) => (id ? `${item.id}-${id}` : item.id);
+// A card's empty tab, at the end of its list until an address is entered: `{ active, text }` by card ID.
+// It has no address to save, so it lasts for the session only.
+const EMPTY_TAB = 'new';
+const emptyTabs = new Map();
+const emptyTabShown = item => !!emptyTabs.get(item.id)?.active;
+// The tabs as listed, and the one the card shows, counting the empty one.
+const listedTabs = item => (emptyTabs.has(item.id) ? [...websiteTabs(item), { id: EMPTY_TAB }] : websiteTabs(item));
+const shownTabId = item => (emptyTabShown(item) ? EMPTY_TAB : websiteTabId(item));
+const websiteTyped = item => (emptyTabShown(item) ? emptyTabs.get(item.id).text : item.text);
 // The page of the tab in front.
 const websitePage = item => websitePages.get(websiteKey(item));
 // The card and tab a page belongs to.
@@ -46,8 +55,128 @@ function websiteUrl(input) {
     if (url.href.length > WEBSITE_URL_MAX) throw new Error('This address is too long.');
     return url.href;
 }
+// The address for what was typed in an address bar: a website, or a search with the imported engine.
+function websiteTarget(input) {
+    const value = String(input ?? '').trim(), host = value.split(/[/?#]/)[0], { search } = websiteLibrary;
+    const words = /\s/.test(host) || (host === value && !/[.:]/.test(host) && !/^localhost$/i.test(host));
+    return websiteUrl(value && search && words ? search.url.replaceAll('%s', encodeURIComponent(value)) : value);
+}
 function websiteLabel(url) {
     try { return new URL(url).host; } catch { return 'Website'; }
+}
+
+/* ---------- Taken over from Chrome or Edge ---------- */
+let websiteLibrary = { bookmarks: [], search: null, onePassword: null }, websiteProfiles = [], browserBusy = false;
+function showWebsiteLibrary(library) {
+    websiteLibrary = library;
+    for (const item of websiteItems()) renderWebsite(item);
+}
+// Bookmarks that contain every typed word, those whose title or site starts with it first.
+const WEBSITE_SUGGESTIONS = 6;
+function matchingBookmarks(input) {
+    const text = String(input ?? '').trim().toLowerCase(), words = text.split(/\s+/);
+    if (!text) return [];
+    const starts = ({ title, url }) => title.toLowerCase().startsWith(text) || websiteLabel(url).replace(/^www\./, '').startsWith(text);
+    const found = websiteLibrary.bookmarks.filter(({ title, url }) => { const all = `${title} ${url}`.toLowerCase(); return words.every(word => all.includes(word)); });
+    return [...found.filter(starts), ...found.filter(bookmark => !starts(bookmark))].slice(0, WEBSITE_SUGGESTIONS);
+}
+// Suggests bookmarks below an address field while typing. Over a card, the list covers the page, which
+// shows its picture until the list closes. Call this before adding other key handlers to the field.
+let websiteListSerial = 0;
+function suggestBookmarks(input, open) {
+    const list = document.createElement('ul'); list.className = 'website-suggestions'; list.hidden = true;
+    list.id = `website-suggestions-${++websiteListSerial}`; list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Bookmarks');
+    for (const [name, value] of [['role', 'combobox'], ['aria-autocomplete', 'list'], ['aria-controls', list.id], ['aria-expanded', 'false']]) input.setAttribute(name, value);
+    let shown = [], active = -1;
+    const mark = index => {
+        active = index;
+        [...list.children].forEach((row, at) => row.setAttribute('aria-selected', String(at === index)));
+        if (index < 0) input.removeAttribute('aria-activedescendant'); else input.setAttribute('aria-activedescendant', `${list.id}-${index}`);
+    };
+    const show = bookmarks => {
+        shown = bookmarks; list.hidden = !shown.length; input.setAttribute('aria-expanded', String(!list.hidden));
+        list.replaceChildren(...shown.map(({ title, url }, index) => {
+            const row = document.createElement('li'), name = document.createElement('span'), address = document.createElement('span');
+            row.id = `${list.id}-${index}`; row.setAttribute('role', 'option'); row.title = url;
+            name.textContent = title || websiteLabel(url); address.textContent = url; row.append(name, address);
+            // Before the field loses the keyboard, which closes the list.
+            row.addEventListener('pointerdown', event => { event.preventDefault(); event.stopPropagation(); if (event.button === 0) { input.value = url; show([]); open(); } });
+            return row;
+        }));
+        mark(-1);
+    };
+    input.addEventListener('input', () => show(matchingBookmarks(input.value)));
+    input.addEventListener('blur', () => show([]));
+    input.addEventListener('keydown', event => {
+        if (!shown.length || event.isComposing) return;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') mark(event.key === 'ArrowDown' ? (active + 1) % shown.length : (active < 1 ? shown.length : active) - 1);
+        // The field's own Enter then opens the address.
+        else if (event.key === 'Enter') { if (active >= 0) input.value = shown[active].url; show([]); return; }
+        else if (event.key === 'Escape') show([]);
+        else return;
+        event.preventDefault(); event.stopImmediatePropagation();
+    });
+    return list;
+}
+async function openBrowserImport() {
+    if (!ready || browserBusy || !websitesLive() || document.querySelector('dialog[open]')) return;
+    const { profiles } = await invoke('website-settings', { action: 'profiles' });
+    if (document.querySelector('dialog[open]')) return;
+    websiteProfiles = profiles;
+    $('#browser-profile').replaceChildren(...profiles.map(({ id, browser, name }) => {
+        const option = document.createElement('option'); option.value = id; option.textContent = `${browser} – ${name}`;
+        return option;
+    }));
+    // Starts with the profile that has the most to offer.
+    const best = [...profiles].sort((a, b) => !!b.onePassword - !!a.onePassword || b.bookmarks - a.bookmarks)[0];
+    if (best) $('#browser-profile').value = best.id;
+    showBrowserError(profiles.length ? '' : 'No Chrome or Edge profile was found on this computer.');
+    renderBrowserProfile();
+    $('#browser-dialog').showModal();
+}
+function showBrowserError(message) { $('#browser-error').textContent = message; $('#browser-error').hidden = !message; }
+function renderBrowserProfile() {
+    const profile = websiteProfiles.find(({ id }) => id === $('#browser-profile').value), { bookmarks, search, onePassword } = websiteLibrary;
+    $('#browser-profile').disabled = !profile;
+    for (const [name, found, detail] of [
+        ['bookmarks', !!profile?.bookmarks, profile?.bookmarks ? `${profile.bookmarks} found. Suggested while you type an address.` : 'None in this profile.'],
+        ['search', !!profile, profile ? `${profile.search}. Words typed in an address bar are searched with it.` : ''],
+        ['one-password', !!profile?.onePassword, hostPlatform !== 'win32' ? 'Available on Windows only.' : profile?.onePassword ? `Version ${profile.onePassword}. Uses a copy of the extension; you sign in to it once here.` : 'The extension is not installed in this profile.']
+    ]) {
+        const box = $(`#browser-${name}`);
+        box.disabled = !found; box.checked = found;
+        $(`#browser-${name}-detail`).textContent = detail;
+    }
+    $('#browser-forget').hidden = !bookmarks.length && !search && !onePassword;
+    renderBrowserImport();
+}
+function renderBrowserImport() {
+    $('#browser-import').disabled = browserBusy || !['bookmarks', 'search', 'one-password'].some(name => $(`#browser-${name}`).checked);
+    $('#browser-import').textContent = browserBusy ? 'Importing…' : 'Import';
+    $('#browser-forget').disabled = browserBusy;
+}
+async function changeWebsiteLibrary(request, notice) {
+    if (browserBusy) return;
+    browserBusy = true; showBrowserError(''); renderBrowserImport();
+    try {
+        showWebsiteLibrary(await invoke('website-settings', request));
+        $('#browser-dialog').close();
+        toast(notice);
+    } catch (error) {
+        // Bookmarks and the search engine may have been imported before 1Password failed.
+        showBrowserError(error.message);
+        await invoke('website-settings', { action: 'library' }).then(showWebsiteLibrary, () => {});
+    } finally { browserBusy = false; renderBrowserImport(); }
+}
+function importFromBrowser() {
+    const [bookmarks, search, onePassword] = ['bookmarks', 'search', 'one-password'].map(name => $(`#browser-${name}`).checked);
+    return changeWebsiteLibrary({ action: 'import', profile: $('#browser-profile').value, bookmarks, search, onePassword },
+        onePassword ? 'Imported. Sign in to 1Password in its window, then reload open websites.' : 'Imported for website cards.');
+}
+async function signOutWebsites() {
+    if (!websitesLive() || !await confirmAction('Sign out of all websites?', 'This removes the cookies and saved data of every website card. Chrome and Edge are not affected.', 'Sign out')) return;
+    await invoke('website-settings', { action: 'sign-out' });
+    toast('Signed out. Reload open websites to see it.');
 }
 
 /* ---------- The card ---------- */
@@ -67,6 +196,7 @@ function mountWebsite(item, el, view) {
         offload: button('power', 'Offload website to free memory', () => { if (websitePage(item)?.offloaded) resumeWebsite(item); else offloadWebsite(item); }),
         address: document.createElement('input'),
         state: document.createElement('span'),
+        password: button('lock', '1Password', () => run(() => invoke('website-settings', { action: 'one-password' }))),
         pin: button('pin', 'Pin beside the canvas', () => { if (isPinned(item.id)) unpinTerminal(item.id); else pinTerminal(item.id); }),
         focus: button('maximize', 'Focus website', () => setFocus(focused === item.id ? null : item.id)),
         close: button('x', 'Close website', () => closeWebsite(item)),
@@ -89,11 +219,14 @@ function mountWebsite(item, el, view) {
     address.className = 'website-address'; address.type = 'text'; address.spellcheck = false;
     address.maxLength = WEBSITE_URL_MAX; address.setAttribute('aria-label', 'Website address');
     address.setAttribute('autocomplete', 'off');
+    const openAddress = () => { if (emptyTabShown(item)) openWebsiteTab(item, address.value); else navigateWebsite(item, address.value); };
+    const suggestions = suggestBookmarks(address, openAddress);
     address.addEventListener('keydown', event => {
-        if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); if (site.adding) openWebsiteTab(item, address.value); else navigateWebsite(item, address.value); }
-        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopWebsiteTab(item, site); viewport.focus({ preventScroll: true }); }
+        if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); openAddress(); }
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); address.value = websiteTyped(item); viewport.focus({ preventScroll: true }); }
     });
-    address.addEventListener('blur', () => stopWebsiteTab(item, site));
+    address.addEventListener('input', () => { if (emptyTabShown(item)) emptyTabs.get(item.id).text = address.value; });
+    address.addEventListener('blur', () => { address.value = websiteTyped(item); });
     site.state.className = 'website-state';
     notice.className = 'website-notice'; notice.setAttribute('role', 'status');
     noticeOpen.type = 'button'; noticeOpen.className = 'button'; noticeOpen.textContent = 'Open here';
@@ -127,9 +260,9 @@ function mountWebsite(item, el, view) {
     strip.append(tabList, site.tabSide);
     const body = document.createElement('div'); body.className = 'website-body';
     body.append(notice, content); main.append(strip, body);
-    bar.append(site.back, site.forward, site.reload, address, site.state, site.newTab, site.offload, site.pin, site.focus, site.close);
+    bar.append(site.back, site.forward, site.reload, address, site.state, site.password, site.newTab, site.offload, site.pin, site.focus, site.close, suggestions);
     // Using a control neither drags the card nor pans the canvas, but still selects the card.
-    for (const control of [site.back, site.forward, site.reload, address, site.newTab, site.offload, site.pin, site.focus, site.close, tabList, site.tabSide, notice]) {
+    for (const control of [site.back, site.forward, site.reload, address, site.password, site.newTab, site.offload, site.pin, site.focus, site.close, tabList, site.tabSide, notice]) {
         control.addEventListener('pointerdown', event => {
             event.stopPropagation();
             if (event.button === 0 && !focused && selected !== item.id) select(item.id, { type: false });
@@ -147,13 +280,13 @@ function mountWebsiteTab(item, site, id) {
     label.addEventListener('click', event => { event.stopPropagation(); showWebsiteTab(item, id); enterWebsite(item); });
     label.addEventListener('keydown', event => {
         if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-        const ids = websiteTabs(item).map(tab => tab.id), at = ids.indexOf(id), vertical = item.tabSide === 'left';
+        const ids = listedTabs(item).map(tab => tab.id), at = ids.indexOf(id), vertical = item.tabSide === 'left';
         const target = { [vertical ? 'ArrowUp' : 'ArrowLeft']: ids.at(at - 1), [vertical ? 'ArrowDown' : 'ArrowRight']: ids[(at + 1) % ids.length], Home: ids[0], End: ids.at(-1) }[event.key];
         if (event.key === 'Delete') closeWebsiteTab(item, id);
         else if (target !== undefined) showWebsiteTab(item, target);
         else return;
         event.preventDefault(); event.stopPropagation();
-        site.tabViews.get(websiteTabId(item))?.label.focus({ preventScroll: true });
+        site.tabViews.get(shownTabId(item))?.label.focus({ preventScroll: true });
     });
     close.type = 'button'; close.className = 'website-tab-close'; close.innerHTML = icon('x'); close.tabIndex = -1;
     close.addEventListener('click', event => { event.stopPropagation(); closeWebsiteTab(item, id); viewport.focus({ preventScroll: true }); });
@@ -162,7 +295,7 @@ function mountWebsiteTab(item, site, id) {
     return { root, label, close };
 }
 function renderWebsiteTabs(item, site) {
-    const tabs = websiteTabs(item), active = websiteTabId(item), vertical = item.tabSide === 'left', readOnly = !!bridge?.remote;
+    const tabs = listedTabs(item), active = shownTabId(item), vertical = item.tabSide === 'left', readOnly = !!bridge?.remote;
     site.newTab.disabled = readOnly;
     site.strip.hidden = tabs.length < 2;
     site.main.classList.toggle('vertical', vertical);
@@ -174,9 +307,9 @@ function renderWebsiteTabs(item, site) {
     for (const { id, url } of tabs) {
         let view = site.tabViews.get(id);
         if (!view) site.tabViews.set(id, view = mountWebsiteTab(item, site, id));
-        const page = websitePages.get(websiteKey(item, id)), name = page?.title || websiteTabLabel(url), current = id === active;
+        const page = websitePages.get(websiteKey(item, id)), name = id === EMPTY_TAB ? 'New tab' : page?.title || websiteTabLabel(url), current = id === active;
         view.root.classList.toggle('active', current);
-        view.label.textContent = name; view.label.title = `${name}\n${url}`;
+        view.label.textContent = name; view.label.title = url ? `${name}\n${url}` : name;
         view.label.setAttribute('aria-selected', String(current)); view.label.tabIndex = current ? 0 : -1;
         view.label.disabled = view.close.disabled = readOnly;
         view.close.title = 'Close tab'; view.close.setAttribute('aria-label', `Close tab ${name}`);
@@ -208,11 +341,13 @@ function websiteMessage(page) {
 function renderWebsite(item) {
     const site = itemViews.get(item.id)?.site;
     if (!site) return;
-    const page = websitePage(item), open = !!page?.opened, readOnly = websiteReadOnly();
+    const empty = emptyTabShown(item), page = empty ? null : websitePage(item), open = !!page?.opened, readOnly = websiteReadOnly();
     renderWebsiteTabs(item, site);
-    if (document.activeElement !== site.address) site.address.value = item.text;
-    site.address.title = page?.title || item.text;
+    if (document.activeElement !== site.address) site.address.value = websiteTyped(item);
+    site.address.placeholder = empty ? 'Address for the new tab' : ''; site.address.setAttribute('aria-label', empty ? 'Address for the new tab' : 'Website address');
+    site.address.title = empty ? '' : page?.title || item.text;
     site.address.readOnly = !!bridge?.remote;
+    site.password.hidden = !websiteLibrary.onePassword;
     site.focus.disabled = !websitesLive();
     site.back.disabled = !open || !page.back;
     site.forward.disabled = !open || !page.forward;
@@ -234,7 +369,7 @@ function renderWebsite(item) {
     site.noticeOpen.hidden = site.noticeTab.hidden = !page?.notice?.target;
     site.picture.hidden = !page?.picture;
     if (page?.picture && site.picture.src !== page.picture) site.picture.src = page.picture;
-    site.message.textContent = websiteMessage(page);
+    site.message.textContent = empty ? `Enter an address above${websiteLibrary.search ? ', or words to search for' : ''}.` : websiteMessage(page);
     site.message.hidden = !site.message.textContent;
 }
 
@@ -250,22 +385,28 @@ function setWebsiteAddress(item, url, id = websiteTabId(item)) {
 // IDs are never used again while the app runs, or a new tab could take over a closed tab's page.
 let websiteTabSerial = 0;
 function showWebsiteTab(item, id) {
-    const tab = websiteTabs(item).find(tab => tab.id === id);
-    if (bridge?.remote || !tab || id === websiteTabId(item)) return;
+    const tab = listedTabs(item).find(tab => tab.id === id);
+    if (bridge?.remote || !tab || id === shownTabId(item)) return;
+    const empty = emptyTabs.get(item.id);
+    if (empty) empty.active = id === EMPTY_TAB;
+    // Nothing to save: the card's address stays as it is.
+    if (id === EMPTY_TAB || id === websiteTabId(item)) { renderWebsite(item); watchWebsites(); return; }
     item.tab = id; item.text = tab.url;
     placeDockGhost(item);
     changed(); renderWebsite(item); watchWebsites();
 }
-// Opens an address in a new tab after the one in front. False when it could not.
+// Opens an address in a new tab after the one in front, or in the empty tab when that is shown. False when it could not.
 function openWebsiteTab(item, input) {
     if (bridge?.remote) return false;
     let url;
-    try { url = websiteUrl(input); } catch (error) { toast(error.message); return false; }
+    try { url = websiteTarget(input); } catch (error) { toast(error.message); return false; }
     const tabs = websiteTabs(item);
     if (tabs.length >= WEBSITE_TAB_LIMIT) { toast(`A website card can have up to ${WEBSITE_TAB_LIMIT} tabs.`); return false; }
     const id = websiteTabSerial = Math.max(websiteTabSerial, ...tabs.map(tab => tab.id)) + 1;
     if (!item.tabs) Object.assign(item, { tabs, tab: 0 });
-    tabs.splice(tabs.findIndex(tab => tab.id === item.tab) + 1, 0, { id, url });
+    const empty = emptyTabShown(item);
+    tabs.splice(empty ? tabs.length : tabs.findIndex(tab => tab.id === item.tab) + 1, 0, { id, url });
+    if (empty) emptyTabs.delete(item.id);
     if (websitesLive()) websitePages.set(websiteKey(item, id), { opened: false, live: null, used: 0 });
     showWebsiteTab(item, id);
     enterWebsite(item);
@@ -273,12 +414,19 @@ function openWebsiteTab(item, input) {
     return true;
 }
 // Closes a tab and shows the one after it, or the last. A card's only tab closes the card, which undo restores.
-function closeWebsiteTab(item, id = websiteTabId(item)) {
+function closeWebsiteTab(item, id = shownTabId(item)) {
     if (bridge?.remote) return;
+    if (id === EMPTY_TAB) { emptyTabs.delete(item.id); renderWebsite(item); watchWebsites(); return; }
     const tabs = websiteTabs(item), at = tabs.findIndex(tab => tab.id === id);
     if (at < 0) return;
+    // A card is saved by its address, so it cannot be left with the empty tab alone.
+    if (tabs.length === 1 && emptyTabs.has(item.id)) { toast('Enter an address in the new tab first, or close that tab.'); return; }
     if (tabs.length === 1) { closeWebsite(item); return; }
-    if (id === item.tab) showWebsiteTab(item, (tabs[at + 1] || tabs[at - 1]).id);
+    if (id === item.tab) {
+        const next = tabs[at + 1] || tabs[at - 1];
+        if (emptyTabShown(item)) Object.assign(item, { tab: next.id, text: next.url });
+        else showWebsiteTab(item, next.id);
+    }
     tabs.splice(at, 1);
     changed(); renderWebsite(item); watchWebsites();
 }
@@ -287,24 +435,22 @@ function toggleWebsiteTabSide(item) {
     if (item.tabSide === 'left') delete item.tabSide; else item.tabSide = 'left';
     changed(); renderWebsite(item); watchWebsites();
 }
-// Asks for a new tab's address in the address bar. The tab opens with Enter, so there are no empty tabs.
+// Shows a card's empty tab, adding it first, and waits for its address. A card has at most one.
 function startWebsiteTab(item) {
-    const site = itemViews.get(item.id)?.site;
-    if (!site || bridge?.remote) return;
-    site.address.focus({ preventScroll: true });
-    site.adding = true; site.address.value = '';
-    site.address.placeholder = 'Address for the new tab'; site.address.setAttribute('aria-label', 'Address for the new tab');
-}
-function stopWebsiteTab(item, site) {
-    site.adding = false; site.address.value = item.text;
-    site.address.placeholder = ''; site.address.setAttribute('aria-label', 'Website address');
+    if (!itemViews.get(item.id)?.site || bridge?.remote) return;
+    if (!emptyTabs.has(item.id)) {
+        if (websiteTabs(item).length >= WEBSITE_TAB_LIMIT) { toast(`A website card can have up to ${WEBSITE_TAB_LIMIT} tabs.`); return; }
+        emptyTabs.set(item.id, { active: false, text: '' });
+    }
+    showWebsiteTab(item, EMPTY_TAB);
+    editWebsiteAddress(item);
 }
 // Ctrl+T, Ctrl+W, Ctrl+Tab, and Ctrl+Shift+Tab, from a page or with its card selected.
 function websiteTabShortcut(item, key) {
     if (key === 't') { startWebsiteTab(item); return; }
     if (key === 'w') closeWebsiteTab(item);
     else {
-        const ids = websiteTabs(item).map(tab => tab.id), at = ids.indexOf(websiteTabId(item));
+        const ids = listedTabs(item).map(tab => tab.id), at = ids.indexOf(shownTabId(item));
         showWebsiteTab(item, key === 'NextTab' ? ids[(at + 1) % ids.length] : ids.at(at - 1));
     }
     viewport.focus({ preventScroll: true });
@@ -313,7 +459,7 @@ function websiteTabShortcut(item, key) {
 function navigateWebsite(item, input) {
     if (bridge?.remote) return;
     let url;
-    try { url = websiteUrl(input); } catch (error) { toast(error.message); return; }
+    try { url = websiteTarget(input); } catch (error) { toast(error.message); return; }
     const page = websitePage(item);
     setWebsiteAddress(item, url);
     if (page) {
@@ -364,6 +510,7 @@ function closeWebsite(item) {
 // Types in a website once its page is live. A page that takes longer does not take the keyboard later.
 const WEBSITE_FOCUS_WAIT = 2000;
 function enterWebsite(item) {
+    if (emptyTabShown(item)) { editWebsiteAddress(item); return; }
     const page = websitePage(item);
     if (!page || page.failed) return;
     resumeWebsite(item);
@@ -374,14 +521,15 @@ function enterWebsite(item) {
 function editWebsiteAddress(item) {
     const address = itemViews.get(item?.id)?.site?.address;
     if (!address) return false;
-    stopWebsiteTab(item, itemViews.get(item.id).site);
+    address.value = websiteTyped(item);
     address.focus({ preventScroll: true }); address.select();
     return true;
 }
 // F12, from a page or with its card selected. False when no website is meant, so the key stays unused.
 function openWebsiteDevtools(item) {
     if (!isWebsite(item) || !websitesLive()) return false;
-    if (websitePage(item)?.opened) websiteCommand(item, 'devtools');
+    if (emptyTabShown(item)) toast('Enter an address in the new tab first.');
+    else if (websitePage(item)?.opened) websiteCommand(item, 'devtools');
     else if (websitePage(item)?.offloaded) toast('Resume this website first.');
     else toast('Open this website first: zoom in and bring the whole card into view.');
     return true;
@@ -396,7 +544,7 @@ function openWebsiteDialog(point = null) {
 }
 function submitWebsite() {
     let url;
-    try { url = websiteUrl($('#website-url').value); }
+    try { url = websiteTarget($('#website-url').value); }
     catch (error) { $('#website-error').textContent = error.message; $('#website-error').hidden = false; $('#website-url').focus(); return; }
     $('#website-dialog').close();
     addWebsite(url, websitePoint);
@@ -407,7 +555,7 @@ function addWebsite(url, point) {
 }
 
 /* ---------- Which pages are open and live ---------- */
-const WEBSITE_OVERLAYS = '.canvas-toolbar,.create-toolbar,.style-toolbar,.terminal-style,.minimap,.canvas-menu,.settings-menu,.exit-focus,.split-layout,.remote-banner,#toast,#dock-drop,#canvas-pane-drop';
+const WEBSITE_OVERLAYS = '.canvas-toolbar,.create-toolbar,.style-toolbar,.terminal-style,.minimap,.canvas-menu,.settings-menu,.exit-focus,.split-layout,.remote-banner,.website-suggestions,#toast,#dock-drop,#canvas-pane-drop';
 const visibleRect = element => { const rect = element.getBoundingClientRect(); return rect.width > 0 && rect.height > 0 ? rect : null; };
 const rectsOverlap = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 const boardGesture = () => activeDrags > 0 || !!minimapDrag || !!canvasDragId || !!draggedDockTab || activeTool !== 'select' || !!document.querySelector('dialog[open]');
@@ -495,6 +643,7 @@ function updateWebsites() {
     const items = websiteItems(), tabs = items.flatMap(item => websiteTabs(item).map(tab => ({ item, tab, pageKey: websiteKey(item, tab.id) })));
     const kept = new Set(tabs.map(({ pageKey }) => pageKey));
     for (const id of [...websitePages.keys()]) if (!kept.has(id)) websitePages.delete(id);
+    for (const id of [...emptyTabs.keys()]) if (!items.some(item => item.id === id)) emptyTabs.delete(id);
     const shown = ready && !boardGesture() ? workspace.items.filter(isWebsite) : [];
     const area = shown.length ? viewport.getBoundingClientRect() : null;
     const overlays = shown.length ? [...document.querySelectorAll(WEBSITE_OVERLAYS)].map(visibleRect).filter(Boolean) : [];
@@ -502,7 +651,7 @@ function updateWebsites() {
     for (const { item, tab, pageKey } of tabs) {
         let page = websitePages.get(pageKey);
         if (!page) websitePages.set(pageKey, page = { opened: false, live: null, used: 0 });
-        const view = (tab.id === websiteTabId(item) && views.get(item.id)) || null, key = JSON.stringify(view), before = `${page.opened}${!!page.live}${!!page.limited}`;
+        const view = (tab.id === shownTabId(item) && views.get(item.id)) || null, key = JSON.stringify(view), before = `${page.opened}${!!page.live}${!!page.limited}`;
         if (key !== page.place) { page.place = key; page.since = now; page.live = null; }
         if (view && !page.live && !page.failed && !page.offloaded && now - page.since >= WEBSITE_SETTLE) {
             if (!page.opened) {

@@ -41,6 +41,7 @@ pub mod accounts;
 pub mod assets;
 pub mod atomic;
 pub mod bridge;
+pub mod browsers;
 pub mod dirs;
 pub mod js;
 pub mod launch;

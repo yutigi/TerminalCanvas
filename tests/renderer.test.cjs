@@ -6470,6 +6470,62 @@ test('website addresses are completed and limited to plain HTTP and HTTPS', asyn
     }
 });
 
+test('imported settings from a browser give website cards bookmarks, searches, and 1Password', async () => {
+    const card = website('https://example.com/');
+    const profiles = [{ id: 'Chrome:Default', browser: 'Chrome', name: 'Home', bookmarks: 0, search: 'Google', onePassword: null },
+        { id: 'Edge:Profile 1', browser: 'Edge', name: 'Work', bookmarks: 2, search: 'Bing', onePassword: '8.1' }];
+    const imported = { bookmarks: [{ title: 'Docs', url: 'https://docs.example/' }, { title: '', url: 'https://b.example/' }],
+        search: { name: 'Bing', url: 'https://www.bing.com/search?q=%s' }, onePassword: '8.1' };
+    let failure = null;
+    const { context, elements, calls } = await bootWebsites([card], { URL, respond: (action, payload) => {
+        if (action !== 'website-settings') return undefined;
+        if (payload.action === 'profiles') return { profiles };
+        if (payload.action === 'library') return { bookmarks: [], search: null, onePassword: null };
+        if (payload.action === 'import') return failure || imported;
+        return undefined;
+    } });
+    context.URL = URL; context.id = card.id;
+    const settings = () => JSON.parse(JSON.stringify(calls.filter(call => call.action === 'website-settings').at(-1).payload));
+    const target = value => vm.runInContext(`websiteTarget(${JSON.stringify(value)})`, context);
+    assert.equal(elements.get('#browser-setup').hidden, false);
+    assert.throws(() => target('two words'), /valid website/, 'nothing is searched before an engine is imported');
+    assert.equal(vm.runInContext('itemViews.get(id).site.password.hidden', context), true);
+
+    // The profile with 1Password is chosen first, and each part can be left out.
+    await vm.runInContext('openBrowserImport()', context);
+    assert.equal(elements.get('#browser-dialog').open, true);
+    assert.equal(elements.get('#browser-profile').value, 'Edge:Profile 1');
+    assert.equal(elements.get('#browser-one-password').checked, true);
+    elements.get('#browser-profile').value = 'Chrome:Default';
+    vm.runInContext('renderBrowserProfile()', context);
+    assert.deepEqual(['bookmarks', 'search', 'one-password'].map(name => elements.get(`#browser-${name}`).checked), [false, true, false]);
+    elements.get('#browser-profile').value = 'Edge:Profile 1';
+    vm.runInContext('renderBrowserProfile()', context);
+    failure = { error: '1Password could not be added.' };
+    await vm.runInContext('importFromBrowser()', context);
+    assert.equal(elements.get('#browser-dialog').open, true);
+    assert.match(elements.get('#browser-error').textContent, /could not be added/);
+    failure = null;
+    await vm.runInContext('importFromBrowser()', context);
+    assert.deepEqual(settings(), { action: 'import', profile: 'Edge:Profile 1', bookmarks: true, search: true, onePassword: true });
+    assert.equal(elements.get('#browser-dialog').open, false);
+    const matches = value => vm.runInContext(`matchingBookmarks(${JSON.stringify(value)}).map(bookmark => bookmark.url)`, context).join(' ');
+    assert.equal(matches('DOC'), 'https://docs.example/');
+    assert.equal(matches('b'), 'https://b.example/', 'the scheme and other sites do not match');
+    assert.equal(matches('example'), 'https://docs.example/ https://b.example/');
+    assert.equal(matches('docs missing'), ''); assert.equal(matches(' '), '');
+    assert.equal(vm.runInContext('itemViews.get(id).site.password.hidden', context), false);
+
+    for (const [value, url] of [['two words', 'two%20words'], ['rust', 'rust'], ['what is a/b?', 'what%20is%20a%2Fb%3F'], ['$& cost', '%24%26%20cost']]) {
+        assert.equal(target(value), `https://www.bing.com/search?q=${url}`, value);
+    }
+    for (const [value, url] of [['example.com/a b', 'https://example.com/a%20b'], ['localhost', 'http://localhost/'], ['localhost:3000', 'http://localhost:3000/'], ['intranet/', 'https://intranet/'], ['http://intranet', 'http://intranet/']]) {
+        assert.equal(target(value), url, value);
+    }
+    assert.throws(() => target(''), /Enter a website/);
+    assert.throws(() => target('file:///C:/x'), /Only HTTP/);
+});
+
 for (const platform of ['win32', 'darwin']) test(`a website is live only while it rests fully in view with nothing above it (${platform})`, async () => {
     const card = website('https://example.com/');
     const { context, elements, settle, document, frames } = await bootWebsites([card], { ratio: 1.5, platform });
@@ -6624,12 +6680,32 @@ test('tabs in a card are pages of their own, listed along the top or down the le
     await settle();
     assert.equal(json(context, 'itemViews.get(id).site.strip.hidden'), true, 'one tab needs no list');
 
-    // The address bar asks for the new tab's address, and Escape gives the old one back.
+    // A new tab is listed and shown at once, empty, and the page behind it is no longer live.
     const press = key => { context.key = key; run("itemViews.get(id).site.address.dispatch('keydown', { key })"); };
     run('startWebsiteTab(findItem(id))');
-    assert.equal(json(context, 'itemViews.get(id).site.address.value'), '');
-    press('Escape');
-    assert.equal(json(context, 'itemViews.get(id).site.address.value'), 'https://a.example/');
+    const listed = () => json(context, "itemViews.get(id).site.tabList.children.map(tab => tab.children[0].textContent + (tab.classList.contains('active') ? '*' : ''))");
+    const address = () => json(context, 'itemViews.get(id).site.address.value');
+    assert.equal(json(context, 'itemViews.get(id).site.strip.hidden'), false);
+    assert.deepEqual(listed(), ['a.example', 'New tab*']);
+    assert.equal(address(), '');
+    assert.match(json(context, 'itemViews.get(id).site.message.textContent'), /^Enter an address/);
+    assert.deepEqual(await pages(), [[card.id, 'https://a.example/', false]]);
+    run('startWebsiteTab(findItem(id))');
+    assert.equal(listed().length, 2, 'a card has one empty tab');
+    // It keeps what was typed while another tab is shown, and is not saved.
+    run("itemViews.get(id).site.address.value = 'half'; itemViews.get(id).site.address.dispatch('input', {}); websiteTabShortcut(findItem(id), 'NextTab'); itemViews.get(id).site.address.dispatch('blur', {})");
+    assert.deepEqual(listed(), ['a.example*', 'New tab']);
+    assert.equal(address(), 'https://a.example/');
+    assert.deepEqual(await pages(), [[card.id, 'https://a.example/', true]]);
+    assert.equal(json(context, 'workspaceSnapshot().items[0].tabs ?? null'), null);
+    run('closeWebsiteTab(findItem(id))');
+    assert.match(elements.get('#toast').textContent, /Enter an address in the new tab first/);
+    assert.equal(listed().length, 2);
+    run("websiteTabShortcut(findItem(id), 'PreviousTab')");
+    assert.equal(address(), 'half');
+    run("websiteTabShortcut(findItem(id), 'w')");
+    assert.deepEqual(listed(), ['a.example*']);
+    assert.equal(json(context, 'itemViews.get(id).site.strip.hidden'), true);
     run("startWebsiteTab(findItem(id)); itemViews.get(id).site.address.value = 'file:///C:/'"); press('Enter');
     assert.match(elements.get('#toast').textContent, /Only HTTP/);
     run("itemViews.get(id).site.address.value = 'b.example'"); press('Enter');
@@ -6710,9 +6786,12 @@ test('Ctrl+T, Ctrl+W, and Ctrl+Tab act on the selected website, and never on a t
     assert.equal(press('Tab', { shiftKey: true }), true);
     assert.equal(json(context, 'findItem(id).text'), 'https://a.example/');
     assert.equal(press('t'), true);
-    assert.equal(json(context, 'itemViews.get(id).site.adding'), true);
+    assert.equal(json(context, 'emptyTabShown(findItem(id))'), true);
     assert.equal(press('w', { repeat: true }), true);
-    assert.equal(json(context, 'findItem(id).tabs.length'), 2, 'a held key closes nothing');
+    assert.equal(json(context, 'emptyTabShown(findItem(id))'), true, 'a held key closes nothing');
+    assert.equal(press('w'), true);
+    assert.equal(json(context, 'emptyTabs.size'), 0);
+    assert.equal(json(context, 'findItem(id).tabs.length'), 2);
     assert.equal(press('w'), true);
     assert.deepEqual(json(context, 'findItem(id).tabs'), [{ id: 1, url: 'https://b.example/' }]);
 });
