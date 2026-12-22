@@ -191,6 +191,13 @@ function editWebsiteAddress(item) {
     address.focus({ preventScroll: true }); address.select();
     return true;
 }
+// F12, from a page or with its card selected. False when no website is meant, so the key stays unused.
+function openWebsiteDevtools(item) {
+    if (!isWebsite(item) || !websitesLive()) return false;
+    if (websitePages.get(item.id)?.opened) websiteCommand(item, 'devtools');
+    else toast('Open this website first: zoom in and bring the whole card into view.');
+    return true;
+}
 let websitePoint = null;
 function openWebsiteDialog(point = null) {
     if (!ready || focused || boardBusy() || websiteReadOnly()) return;
@@ -359,6 +366,9 @@ function websiteEvent(event) {
     if (event.url) setWebsiteAddress(item, event.url);
     if (event.snapshot) page.picture = event.snapshot;
     if (event.blocked) page.notice = { text: WEBSITE_NOTICES[event.blocked]?.(event) || 'Blocked a request.', target: event.target || null };
+    if (event.inspectable !== undefined) {
+        page.notice = { text: event.inspectable ? 'Ready to inspect. In Safari, open the Develop menu, choose this Mac, then this page.' : 'Inspecting a website needs macOS 13.3 or later.', target: null };
+    }
     if (event.failed) {
         // The host closed the page. Reload opens it again at its current address.
         Object.assign(page, { failed: event.failed, opened: false, live: null, back: false, forward: false, loading: false, picture: null });
@@ -366,10 +376,12 @@ function websiteEvent(event) {
     }
     renderWebsite(item);
 }
-// The few app shortcuts that work while a page has the keyboard. The host has already returned it here.
+// The few app shortcuts that work while a page has the keyboard. The host has already returned it here,
+// except for F12, which leaves it with the page.
 function websiteShortcut(item, key) {
     if (!findItem(item.id)) return;
     if (key === 'l') { editWebsiteAddress(item); return; }
+    if (key === 'F12') { openWebsiteDevtools(item); return; }
     if (!focused) select(item.id, { type: false });
     viewport.focus({ preventScroll: true });
     if (key !== 'e') viewport.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));

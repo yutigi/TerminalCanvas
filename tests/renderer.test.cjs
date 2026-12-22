@@ -6593,6 +6593,38 @@ test('app shortcuts pressed in a page reach the canvas', async () => {
     assert.deepEqual(sent, [['f', true, true], ['PageDown', true, true]]);
 });
 
+test('F12 opens the developer tools of the website in use, and nothing else', async () => {
+    const card = website('https://example.com/');
+    const { context, event, elements, settle, commands, document } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    const press = (target = canvasTarget('#viewport'), values = {}) => {
+        let prevented = false;
+        document.dispatch('keydown', { key: 'F12', target, preventDefault() { prevented = true; }, ...values });
+        return prevented;
+    };
+    assert.equal(press(), false, 'no website is selected');
+    vm.runInContext('select(id)', context);
+    assert.equal(press(), true);
+    assert.match(elements.get('#toast').textContent, /Open this website first/);
+    assert.deepEqual(commands(), []);
+    await settle();
+    assert.equal(press(canvasTarget('.xterm')), false, 'a terminal keeps the key');
+    assert.equal(press(undefined, { shiftKey: true }), false);
+    assert.equal(press(undefined, { repeat: true }), true);
+    assert.deepEqual(commands(), []);
+    assert.equal(press(), true);
+    const focusCount = elements.get('#viewport').focusCount;
+    event({ type: 'website', id: card.id, shortcut: 'F12' });
+    await settle();
+    assert.deepEqual(commands().map(({ id, action }) => ({ id, action })), Array(2).fill({ id: card.id, action: 'devtools' }));
+    assert.equal(elements.get('#viewport').focusCount, focusCount, 'the page keeps the keyboard');
+    // macOS cannot open its inspector, so the card says where to find the page.
+    event({ type: 'website', id: card.id, inspectable: true });
+    assert.match(json(context, 'itemViews.get(id).site.noticeText.textContent'), /Safari/);
+    event({ type: 'website', id: card.id, inspectable: false });
+    assert.match(json(context, 'itemViews.get(id).site.noticeText.textContent'), /macOS 13\.3/);
+});
+
 test('a pinned website stays live in the dock while the canvas moves, zooms, or shows Focus', async () => {
     const board = splitBoard(0, 700), [a, b] = board.cards.map(card => card.id), card = website('https://example.com/', { x: 1500 });
     board.items.push(card);

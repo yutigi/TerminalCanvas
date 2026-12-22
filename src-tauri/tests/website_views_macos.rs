@@ -24,12 +24,14 @@ mod native {
     use block2::RcBlock;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
-    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2::{MainThreadMarker, MainThreadOnly, sel};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType,
         NSWindow, NSWindowStyleMask,
     };
-    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSError, NSPoint, NSRect, NSRunLoop, NSSize, NSString};
+    use objc2_foundation::{
+        NSDate, NSDefaultRunLoopMode, NSError, NSObjectProtocol, NSPoint, NSRect, NSRunLoop, NSSize, NSString,
+    };
     use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
     use serde_json::{Value, json};
     use terminal_canvas::website_views as views;
@@ -336,6 +338,15 @@ mod native {
             "Only the page with the keyboard runs shortcuts."
         );
         command(json!({ "id": "one", "action": "focus" }));
+        events.clear();
+        assert!(press("\u{f70f}", NSEventModifierFlags::Function));
+        assert_eq!(events.last("shortcut"), Some(json!("F12")));
+        assert_eq!(events.last("focused"), None, "F12 leaves the keyboard with the page.");
+        command(json!({ "id": "one", "action": "devtools" }));
+        let inspectable = page.view().respondsToSelector(sel!(setInspectable:));
+        assert_eq!(events.last("inspectable"), Some(json!(inspectable)));
+        // SAFETY: main thread, live page, and the property exists.
+        assert!(!inspectable || unsafe { page.view().isInspectable() });
         views::apply(layout(4, false, &home), mtm);
         assert!(focused(false), "Hiding the page returns the keyboard to the app.");
 

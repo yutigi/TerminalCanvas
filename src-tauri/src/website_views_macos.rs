@@ -41,7 +41,7 @@ use tauri::{AppHandle, Manager};
 use tc_core::websites::is_web_url;
 
 use crate::host::Host;
-use crate::websites::{Command, Layout, View, mac_virtual_key, refusal, shortcut};
+use crate::websites::{Command, DEVTOOLS_KEY, Layout, View, mac_virtual_key, refusal, shortcut};
 
 /// Parks a page outside the window while its last picture is taken.
 const OFFSCREEN: f64 = -32_000.0;
@@ -128,7 +128,9 @@ define_class!(
             let focused = with_site(&self.ivars().id, self.ivars().serial, |site| site.focused) == Some(true);
             if let Some(name) = focused.then(|| app_shortcut(event)).flatten() {
                 if !event.isARepeat() {
-                    focus_app();
+                    if name != DEVTOOLS_KEY {
+                        focus_app();
+                    }
                     self.ivars().emit(json!({ "shortcut": name }));
                 }
                 return Bool::YES;
@@ -744,6 +746,15 @@ pub fn command(command: Command) {
                 if shown {
                     window.makeFirstResponder(Some(&page));
                 }
+            }
+            // WebKit has no public way to open its inspector, and the private one can dock it over the
+            // app. The page is offered to Safari's Develop menu instead, from macOS 13.3.
+            Command::Devtools { id } => {
+                let inspectable = page.respondsToSelector(sel!(setInspectable:));
+                if inspectable {
+                    page.setInspectable(true);
+                }
+                emit(&id, json!({ "inspectable": inspectable }));
             }
         }
     }

@@ -46,6 +46,7 @@ pub enum Command {
     Forward { id: String },
     Reload { id: String },
     Focus { id: String },
+    Devtools { id: String },
 }
 
 impl Command {
@@ -55,7 +56,8 @@ impl Command {
             | Command::Back { id }
             | Command::Forward { id }
             | Command::Reload { id }
-            | Command::Focus { id } => id,
+            | Command::Focus { id }
+            | Command::Devtools { id } => id,
         }
     }
 }
@@ -100,6 +102,10 @@ pub fn parse_command(payload: &Value) -> Result<Command, String> {
     }
 }
 
+/// The shortcut for a page's developer tools. Unlike the others, it leaves the keyboard with the page.
+#[cfg(any(windows, target_os = "macos", test))]
+pub const DEVTOOLS_KEY: &str = "F12";
+
 /// The app shortcut a key press in a website runs instead of reaching the page. Everything else
 /// belongs to the page. `Alt` never matches, because AltGr arrives as Ctrl+Alt.
 #[cfg(any(windows, target_os = "macos", test))]
@@ -111,6 +117,7 @@ pub fn shortcut(virtual_key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<
         (0x21, true, true, false) => Some("PageUp"),
         (0x22, true, true, false) => Some("PageDown"),
         (0x4c, true, false, false) => Some("l"),
+        (0x7b, false, false, false) => Some(DEVTOOLS_KEY),
         _ => None,
     }
 }
@@ -123,6 +130,7 @@ pub fn mac_virtual_key(characters: &str) -> Option<u32> {
         "f" | "F" => Some(0x46),
         "l" | "L" => Some(0x4c),
         "p" | "P" => Some(0x50),
+        "\u{f70f}" => Some(0x7b),
         "\u{f72c}" => Some(0x21),
         "\u{f72d}" => Some(0x22),
         _ => None,
@@ -235,6 +243,10 @@ mod tests {
             parse_command(&json!({ "id": "a", "action": "back" })).unwrap(),
             Command::Back { id: "a".into() }
         );
+        assert_eq!(
+            parse_command(&json!({ "id": "a", "action": "devtools" })).unwrap(),
+            Command::Devtools { id: "a".into() }
+        );
         assert!(parse_command(&json!({ "id": "a", "action": "navigate", "url": "https://example.com/" })).is_ok());
         for bad in [
             json!({ "id": "a", "action": "navigate", "url": "file:///C:/" }),
@@ -273,6 +285,10 @@ mod tests {
         assert_eq!(run("E", true), Some("e"));
         assert_eq!(run("l", false), Some("l"));
         assert_eq!(run("\u{f72d}", true), Some("PageDown"));
+        assert_eq!(
+            shortcut(mac_virtual_key("\u{f70f}").unwrap(), false, false, false),
+            Some("F12")
+        );
         assert_eq!(run("c", false), None);
         assert_eq!(run("", true), None);
     }
@@ -282,11 +298,14 @@ mod tests {
         assert_eq!(shortcut(0x45, true, true, false), Some("e"));
         assert_eq!(shortcut(0x22, true, true, false), Some("PageDown"));
         assert_eq!(shortcut(0x4c, true, false, false), Some("l"));
+        assert_eq!(shortcut(0x7b, false, false, false), Some("F12"));
         for (key, ctrl, shift, alt) in [
             (0x45, true, false, false),
             (0x45, true, true, true),
             (0x4c, true, true, false),
             (0x43, true, false, false),
+            (0x7b, false, true, false),
+            (0x7b, true, false, false),
             (0x0d, false, false, false),
         ] {
             assert_eq!(shortcut(key, ctrl, shift, alt), None);

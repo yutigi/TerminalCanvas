@@ -315,7 +315,9 @@ card shows a placeholder and keeps its place and address.
 - Up to eight pages can be open. Opening another closes the one unused longest on a canvas that is not shown.
 - Press Enter to type in the selected website and Ctrl + Shift + E to return to the canvas. Ctrl + L edits the
   address. Ctrl + Shift + F, Ctrl + Shift + P, and Ctrl + Shift + Page Up or Page Down also work while a page
-  has the keyboard; every other key goes to the page.
+  has the keyboard; every other key except F12 goes to the page.
+- Press F12 in a website, or with its card selected, to inspect the page. On Windows its developer tools open in
+  their own window. On macOS 13.3 or later the page is added to Safari's Develop menu. Terminals keep F12.
 - Pages run apart from Terminal Canvas and cannot reach its terminals or files. New windows, downloads, permission
   requests, links to other apps, and untrusted certificates are blocked, and the card says so.
 - The workspace saves the current address only. Cookies and sign-ins last until you close the app.

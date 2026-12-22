@@ -47,6 +47,8 @@ async function start(t, options = {}) {
     });
     return {
         h, page: h.page,
+        // Developer tools windows, which the website browser lists among its own targets.
+        devtools: async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter(target => target.url.startsWith('devtools://')).length,
         count: () => h.page.evaluate(() => window.__TAURI__.core.invoke('e2e_websites')),
         // The website's own page, through the test-only debugging port of the website browser.
         async site(url) {
@@ -245,6 +247,22 @@ test('a page gives way to everything drawn above it, and the keyboard moves pred
     await live(page, await page.evaluate(() => workspace.items[0].id));
     assert.equal(await count(), 8);
     assert.equal(await page.evaluate(id => websitePages.get(id).opened, id), false);
+    assert.deepEqual(h.errors, []);
+});
+
+test('F12 opens developer tools for the selected website only', windows, async t => {
+    const { origin } = await serve(t), { h, page, count, devtools } = await start(t);
+    const id = await add(page, `${origin}/`);
+    await live(page, id);
+    await page.evaluate(() => { setSelection([]); viewport.focus(); });
+    await page.keyboard.press('F12');
+    await page.evaluate(id => select(id), id);
+    assert.equal(await devtools(), 0);
+    await page.keyboard.press('F12');
+    await until(async () => await devtools() === 1, 'The developer tools did not open.');
+    // They belong to the page, and close with it.
+    await page.evaluate(id => closeWebsite(findItem(id)), id);
+    await until(async () => await count() === 0 && await devtools().catch(() => 0) === 0, 'The developer tools outlived their page.');
     assert.deepEqual(h.errors, []);
 });
 

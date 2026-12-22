@@ -41,7 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use crate::host::Host;
-use crate::websites::{Command, Layout, View, shortcut};
+use crate::websites::{Command, DEVTOOLS_KEY, Layout, View, shortcut};
 
 /// Parks a page outside the window while its last picture is taken.
 const OFFSCREEN: i32 = -32_000;
@@ -438,6 +438,7 @@ fn configure(id: &str, serial: u64, controller: &ICoreWebView2Controller) -> win
         let settings: ICoreWebView2Settings6 = core.Settings()?.cast()?;
         settings.SetIsWebMessageEnabled(false)?;
         settings.SetAreHostObjectsAllowed(false)?;
+        // Only the browser's own shortcuts and menu item; `Command::Devtools` still opens the window.
         settings.SetAreDevToolsEnabled(false)?;
         settings.SetIsStatusBarEnabled(false)?;
         settings.SetIsPasswordAutosaveEnabled(false)?;
@@ -636,7 +637,9 @@ fn configure(id: &str, serial: u64, controller: &ICoreWebView2Controller) -> win
                 let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                 args.PhysicalKeyStatus(&mut status)?;
                 if !status.WasKeyDown.as_bool() {
-                    focus_app();
+                    if name != DEVTOOLS_KEY {
+                        focus_app();
+                    }
                     emit(&site, json!({ "shortcut": name }));
                 }
                 Ok(())
@@ -794,6 +797,7 @@ pub fn command(command: Command) {
             Command::Reload { .. } => core.Reload(),
             Command::Focus { .. } if shown => controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC),
             Command::Focus { .. } => Ok(()),
+            Command::Devtools { .. } => core.OpenDevToolsWindow(),
         })
     };
     if let Err(error) = result {

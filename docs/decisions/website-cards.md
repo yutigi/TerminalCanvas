@@ -78,7 +78,8 @@ main window's checks, capability, and CSP are unchanged; two commands were added
 | New window | Canceled, with **Open here** in the card |
 | Permission, screen capture, download, external app link | Denied or canceled |
 | Invalid certificate | Canceled, with no way past it |
-| Password saving, autofill, developer tools | Off on Windows; `WKWebView` offers none of them by default |
+| Password saving, autofill | Off on Windows; `WKWebView` offers neither by default |
+| Developer tools | Only when the user presses F12; the browser's own shortcuts and menu item stay off on Windows |
 
 Each denial is explained in the card. SmartScreen stays on in Windows. A page can still reach servers on this
 computer and the local network, as in any browser.
@@ -109,6 +110,11 @@ Enter types in the selected website. A page keeps every key except these (Cmd al
 | Ctrl + Shift + F | Focus on or off |
 | Ctrl + Shift + P | Find a terminal |
 | Ctrl + Shift + Page Up / Page Down | Switch canvas |
+| F12 | Open the page's developer tools |
+
+F12 also works with the card selected. On Windows the host calls `OpenDevToolsWindow`. WebKit has no public way
+to open its inspector, and the private one can dock over the app, so on macOS F12 sets `inspectable` (13.3 or
+later) and the card points to Safari's Develop menu. The app's own webview is not affected.
 
 ## Consequences
 
