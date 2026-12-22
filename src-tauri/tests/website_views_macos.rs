@@ -236,7 +236,9 @@ mod native {
         // A page that refuses framing opens where its card is, measured from the top left.
         views::apply(layout(1, true, &home), mtm);
         page.arrives(&home);
-        assert_eq!(events.last("title"), Some(json!("Fixture home")));
+        until("the page title is reported", &events, || {
+            events.last("title") == Some(json!("Fixture home"))
+        });
         let frame = page.view().frame();
         assert_eq!(
             (frame.origin.x, frame.size.width, frame.size.height),
