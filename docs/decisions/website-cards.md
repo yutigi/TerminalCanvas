@@ -112,7 +112,7 @@ Enter types in the selected website. A page keeps every key except these (Cmd al
 | Ctrl + Shift + Page Up / Page Down | Switch canvas |
 | F12 | Open the page's developer tools |
 
-F12 also works with the card selected. On Windows the host calls `OpenDevToolsWindow`. WebKit has no public way
+F12 also works with the card selected, and the footer then shows a hint for it. On Windows the host calls `OpenDevToolsWindow`. WebKit has no public way
 to open its inspector, and the private one can dock over the app, so on macOS F12 sets `inspectable` (13.3 or
 later) and the card points to Safari's Develop menu. The app's own webview is not affected.
 

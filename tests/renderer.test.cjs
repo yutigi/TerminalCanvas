@@ -2396,8 +2396,8 @@ test('terminal Command+C/V aliases work without taking over Alt/AltGr, IME, or w
         assert.equal(shortcut(terminal, key, { isComposing: true }).allowTerminal, true);
         assert.equal(shortcut(terminal, key, { ctrlKey: false }).allowTerminal, true);
     }
-    for (const [key, shiftKey] of [['s', false], ['o', false], ['n', true], ['f', true]]) {
-        const result = shortcut(terminal, key, { shiftKey });
+    for (const [key, values] of [['o', { ctrlKey: false, metaKey: true }], ['n', { shiftKey: true }], ['f', { shiftKey: true }]]) {
+        const result = shortcut(terminal, key, values);
         assert.equal(result.allowTerminal, false, 'workspace shortcuts still bubble out of xterm');
         assert.equal(result.event.stopped, false);
     }
@@ -3203,6 +3203,39 @@ test('clipboard shortcuts outside terminals leave native text editing and canvas
     }
     await flush();
     assert.equal(calls.some(c => c.action.startsWith('clipboard-')), false);
+});
+
+test('Ctrl+S belongs to the terminal and never saves the workspace', async () => {
+    const workspace = createWorkspace(); workspace.cards.push(createCard());
+    const { context, calls, document, elements } = await boot(workspace, { terminals: true });
+    const terminal = vm.runInContext('sessions.get(workspace.cards[0].id).terminal', context);
+    // Claude Code sends a queued message at once on Ctrl+X Ctrl+S, so both keys must reach it.
+    for (const key of ['x', 's']) {
+        const { allowTerminal, event } = shortcut(terminal, key);
+        assert.equal(allowTerminal, true);
+        assert.equal(event.prevented, false);
+    }
+    document.dispatch('keydown', { target: elements.get('#viewport'), key: 's', ctrlKey: true, preventDefault() {} });
+    await flush();
+    assert.equal(calls.some(c => c.action === 'save'), false);
+});
+
+test('Ctrl+O reaches the program in a terminal and opens a workspace elsewhere', async () => {
+    const workspace = createWorkspace(); workspace.cards.push(createCard());
+    const { context, document, elements } = await boot(workspace, { terminals: true });
+    const terminal = vm.runInContext('sessions.get(workspace.cards[0].id).terminal', context);
+    let opened = 0;
+    elements.get('#open-workspace').click = () => opened++;
+    const press = target => {
+        let prevented = false;
+        document.dispatch('keydown', { target, key: 'o', ctrlKey: true, preventDefault() { prevented = true; } });
+        return prevented;
+    };
+    assert.equal(shortcut(terminal, 'o').allowTerminal, true);
+    assert.equal(press(canvasTarget('.xterm')), false);
+    assert.equal(opened, 0);
+    assert.equal(press(elements.get('#viewport')), true);
+    assert.equal(opened, 1);
 });
 
 test('live directory events update only the corresponding display and preserve launch folders', async () => {
@@ -6623,6 +6656,25 @@ test('F12 opens the developer tools of the website in use, and nothing else', as
     assert.match(json(context, 'itemViews.get(id).site.noticeText.textContent'), /Safari/);
     event({ type: 'website', id: card.id, inspectable: false });
     assert.match(json(context, 'itemViews.get(id).site.noticeText.textContent'), /macOS 13\.3/);
+});
+
+test('the footer hints at F12 while a website is selected or in Focus', async () => {
+    for (const [platform, usual] of [['win32', /^Drag to explore/], ['darwin', /^Drag or two-finger scroll/], ['linux', /^Drag to explore/]]) {
+        const card = website('https://example.com/');
+        const { context, elements } = await bootWebsites([card], { platform });
+        context.id = card.id;
+        const hint = () => elements.get('#footer-hint').textContent;
+        const inspect = platform === 'linux' ? usual : /F12/;
+        assert.match(hint(), usual);
+        vm.runInContext('select(id)', context);
+        assert.match(hint(), inspect);
+        vm.runInContext('setSelection([])', context);
+        assert.match(hint(), usual);
+        vm.runInContext('setFocus(id)', context);
+        assert.match(hint(), inspect);
+        vm.runInContext('closeWebsite(findItem(id))', context);
+        assert.match(hint(), usual);
+    }
 });
 
 test('a pinned website stays live in the dock while the canvas moves, zooms, or shows Focus', async () => {

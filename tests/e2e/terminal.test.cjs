@@ -148,6 +148,22 @@ test('native Ctrl+wheel and Ctrl+0 scale terminal text, resize the real PTY, and
     await until(async () => JSON.parse(await fs.readFile(file, 'utf8').catch(() => 'null'))?.cards?.[0]?.fontSize === 18, 'The text size was not autosaved.');
 });
 
+test('Ctrl+X Ctrl+S and Ctrl+O reach the program in a terminal, on the canvas and in Focus', windows, async t => {
+    // Claude Code sends a queued message at once on the chord, and shows its transcript on Ctrl+O.
+    const h = await launch({ clean: true }); t.after(() => h.dispose());
+    const [card] = await fixtureScene(h.page, [{ title: 'Chord fixture' }]);
+    await h.page.evaluate(id => {
+        const s = sessions.get(id); s.status = 'running'; window.__inputs = [];
+        s.terminal.onData(data => window.__inputs.push(data));
+    }, card.id);
+    for (const focus of [false, true]) {
+        await h.page.evaluate(({ id, focus }) => { setFocus(focus ? id : null); window.__inputs = []; sessions.get(id).terminal.focus(); }, { id: card.id, focus });
+        for (const chord of ['Control+x', 'Control+s', 'Control+o']) await key(h.page, chord);
+        assert.deepEqual(await h.page.evaluate(() => window.__inputs), ['\x18', '\x13', '\x0f']);
+    }
+    assert.deepEqual(h.errors, []);
+});
+
 test('native terminal clipboard shortcuts paste once, preserve native fields, and interrupt real processes', windows, async t => {
     await withSavedClipboard(async () => {
         const h = await launch({ clean: true }); t.after(() => h.dispose());

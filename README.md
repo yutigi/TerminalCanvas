@@ -318,6 +318,7 @@ card shows a placeholder and keeps its place and address.
   has the keyboard; every other key except F12 goes to the page.
 - Press F12 in a website, or with its card selected, to inspect the page. On Windows its developer tools open in
   their own window. On macOS 13.3 or later the page is added to Safari's Develop menu. Terminals keep F12.
+  The footer shows this shortcut while a website is selected.
 - Pages run apart from Terminal Canvas and cannot reach its terminals or files. New windows, downloads, permission
   requests, links to other apps, and untrusted certificates are blocked, and the card says so.
 - The workspace saves the current address only. Cookies and sign-ins last until you close the app.
@@ -557,7 +558,8 @@ Before the first report, after a failed lookup, or in a PowerShell non-filesyste
 | --- | --- |
 | Ctrl + Shift + N | New terminal |
 | Ctrl + Shift + D | Duplicate selected terminal into a fresh shell |
-| Ctrl + S / Ctrl + O | Save / open workspace |
+| Ctrl + O, outside a terminal | Open workspace |
+| F12, with a website selected or in use | Inspect the page |
 | Ctrl + Shift + F | Toggle focus for the selected terminal, or a split view of 2 to 4 selected terminals |
 | Ctrl + Shift + P / Command + Shift + P | Open the terminal switcher, including while typing in a terminal |
 | Ctrl/Cmd + Shift + B | Hide / show sidebar, including inside terminals |
@@ -589,6 +591,10 @@ Single-key and board shortcuts apply only when focus is outside a terminal or te
 The keyboard is either on the canvas or typing in one terminal. A terminal you type in receives
 every key except the app's Ctrl + Shift shortcuts, Ctrl + Alt + Shift + arrow keys among them, so
 shells and full-screen programs keep Alt + arrow keys and Ctrl + Shift + arrow keys.
+
+Ctrl + S and Ctrl + O go to the terminal you type in. Ctrl + S never saves the workspace, so use the **Save workspace** button to save a file. In Claude Code,
+**Ctrl + X** then **Ctrl + S** sends your message now instead of leaving it in the queue, and
+**Ctrl + O** shows the transcript.
 
 **Find terminal:** press **Ctrl + Shift + P** (**Command + Shift + P** on macOS), or use the search
 button beside **ON THIS CANVAS**. The dialog focuses its query. Search by the displayed title,
