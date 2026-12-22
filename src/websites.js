@@ -52,6 +52,7 @@ function mountWebsite(item, el, view) {
         back: button('back', 'Back', () => websiteCommand(item, 'back')),
         forward: button('forward', 'Forward', () => websiteCommand(item, 'forward')),
         reload: button('refresh', 'Reload', () => reloadWebsite(item)),
+        offload: button('power', 'Offload website to free memory', () => { if (websitePages.get(item.id)?.offloaded) resumeWebsite(item); else offloadWebsite(item); }),
         address: document.createElement('input'),
         state: document.createElement('span'),
         pin: button('pin', 'Pin beside the canvas', () => { if (isPinned(item.id)) unpinTerminal(item.id); else pinTerminal(item.id); }),
@@ -91,9 +92,9 @@ function mountWebsite(item, el, view) {
     picture.className = 'website-picture'; picture.alt = ''; picture.draggable = false;
     message.className = 'website-message';
     content.append(picture, message);
-    bar.append(site.back, site.forward, site.reload, address, site.state, site.pin, site.focus, site.close);
+    bar.append(site.back, site.forward, site.reload, address, site.state, site.offload, site.pin, site.focus, site.close);
     // Using a control neither drags the card nor pans the canvas, but still selects the card.
-    for (const control of [site.back, site.forward, site.reload, address, site.pin, site.focus, site.close, notice]) {
+    for (const control of [site.back, site.forward, site.reload, address, site.offload, site.pin, site.focus, site.close, notice]) {
         control.addEventListener('pointerdown', event => {
             event.stopPropagation();
             if (event.button === 0 && !focused && selected !== item.id) select(item.id, { type: false });
@@ -107,7 +108,8 @@ function websiteMessage(page) {
     if (bridge?.remote) return 'Websites open in the desktop app. This card keeps its place and address.';
     if (!websitesLive()) return 'Live websites are available on Windows and macOS only. This card keeps its place and address.';
     if (page?.failed) return `${page.failed} Select Reload to try again.`;
-    if (page?.limited) return `${WEBSITE_LIMIT} websites are already open. Close one to open this page.`;
+    if (page?.offloaded) return 'Offloaded to free memory. Select Resume or Reload to open this page again.';
+    if (page?.limited) return `${WEBSITE_LIMIT} websites are already open. Close or offload one to open this page.`;
     if (page?.picture) return '';
     return page?.opened ? 'Loading…' : 'Zoom in and bring the whole card into view to open this website.';
 }
@@ -121,7 +123,11 @@ function renderWebsite(item) {
     site.focus.disabled = !websitesLive();
     site.back.disabled = !open || !page.back;
     site.forward.disabled = !open || !page.forward;
-    site.reload.disabled = !websitesLive() || (!open && !page?.failed);
+    site.reload.disabled = !websitesLive() || (!open && !page?.failed && !page?.offloaded);
+    const offloaded = !!page?.offloaded;
+    site.offload.disabled = !open && !offloaded;
+    site.offload.title = offloaded ? 'Resume website' : 'Offload website to free memory';
+    site.offload.setAttribute('aria-label', site.offload.title); site.offload.setAttribute('aria-pressed', String(offloaded));
     site.close.disabled = readOnly;
     const pinned = isPinned(item.id);
     site.pin.title = pinned ? 'Unpin from the dock' : 'Pin beside the canvas';
@@ -155,6 +161,7 @@ function navigateWebsite(item, input) {
     if (page) {
         page.notice = null;
         page.failed = null;
+        page.offloaded = false;
         websiteCommand(item, 'navigate', { url });
         enterWebsite(item);
     }
@@ -167,8 +174,23 @@ function websiteCommand(item, action, details = {}) {
 }
 function reloadWebsite(item) {
     const page = websitePages.get(item.id);
-    if (page?.failed) { page.failed = null; renderWebsite(item); watchWebsites(); }
+    if (page?.offloaded) resumeWebsite(item);
+    else if (page?.failed) { page.failed = null; renderWebsite(item); watchWebsites(); }
     else websiteCommand(item, 'reload');
+}
+// Closes the page to free its memory and keeps the card. Unlike a page closed to make room, it opens
+// again only when asked. Its picture goes too, since it may be older than what the page last showed.
+function offloadWebsite(item) {
+    const page = websitePages.get(item.id);
+    if (!page?.opened) return;
+    Object.assign(page, { offloaded: true, opened: false, live: null, back: false, forward: false, loading: false, picture: null, notice: null, focusUntil: 0, focusAfterSync: false });
+    renderWebsite(item); watchWebsites();
+}
+function resumeWebsite(item) {
+    const page = websitePages.get(item.id);
+    if (!page?.offloaded) return;
+    page.offloaded = false;
+    renderWebsite(item); watchWebsites();
 }
 function closeWebsite(item) {
     if (websiteReadOnly() || boardBusy()) return;
@@ -181,6 +203,7 @@ const WEBSITE_FOCUS_WAIT = 2000;
 function enterWebsite(item) {
     const page = websitePages.get(item.id);
     if (!page || page.failed) return;
+    resumeWebsite(item);
     page.focusUntil = performance.now() + WEBSITE_FOCUS_WAIT;
     watchWebsites();
 }
@@ -195,6 +218,7 @@ function editWebsiteAddress(item) {
 function openWebsiteDevtools(item) {
     if (!isWebsite(item) || !websitesLive()) return false;
     if (websitePages.get(item.id)?.opened) websiteCommand(item, 'devtools');
+    else if (websitePages.get(item.id)?.offloaded) toast('Resume this website first.');
     else toast('Open this website first: zoom in and bring the whole card into view.');
     return true;
 }
@@ -315,7 +339,7 @@ function updateWebsites() {
         if (!page) websitePages.set(item.id, page = { opened: false, live: null, used: 0 });
         const view = views.get(item.id) || null, key = JSON.stringify(view), before = `${page.opened}${!!page.live}${!!page.limited}`;
         if (key !== page.place) { page.place = key; page.since = now; page.live = null; }
-        if (view && !page.live && !page.failed && now - page.since >= WEBSITE_SETTLE) {
+        if (view && !page.live && !page.failed && !page.offloaded && now - page.since >= WEBSITE_SETTLE) {
             if (!page.opened) {
                 page.limited = !makeWebsiteRoom();
                 if (!page.limited) Object.assign(page, { opened: true, url: item.text, loading: true });
@@ -323,7 +347,7 @@ function updateWebsites() {
             if (page.opened) { page.live = view; page.used = now; }
         }
         if (page.focusUntil && (page.live || now > page.focusUntil)) { page.focusAfterSync = !!page.live; page.focusUntil = 0; }
-        waiting ||= !!page.focusUntil || (!!view && !page.live && !page.failed && !page.limited);
+        waiting ||= !!page.focusUntil || (!!view && !page.live && !page.failed && !page.offloaded && !page.limited);
         if (before !== `${page.opened}${!!page.live}${!!page.limited}`) renderWebsite(item);
     }
     sendWebsites();
@@ -361,6 +385,8 @@ function websiteEvent(event) {
         if (!focused && selected !== item.id && findItem(item.id)) select(item.id, { type: false });
         return;
     }
+    // Sent before the host closed the page.
+    if (page.offloaded) return;
     for (const key of ['loading', 'back', 'forward', 'title']) if (event[key] !== undefined) page[key] = event[key];
     if (event.loading) page.notice = null;
     if (event.url) setWebsiteAddress(item, event.url);

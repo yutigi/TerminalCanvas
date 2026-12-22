@@ -250,6 +250,30 @@ test('a page gives way to everything drawn above it, and the keyboard moves pred
     assert.deepEqual(h.errors, []);
 });
 
+test('Reload loads the page again, and Offload closes it until it is resumed', windows, async t => {
+    const { origin, requests } = await serve(t), { h, page, count, site } = await start(t);
+    const id = await add(page, `${origin}/`);
+    await live(page, id);
+    const web = await site(`${origin}/`);
+    await web.locator('#count').click();
+    const loads = () => requests.filter(url => url === '/').length, before = loads();
+    const press = name => page.evaluate(({ id, name }) => itemViews.get(id).site[name].click(), { id, name });
+    await press('reload');
+    await until(() => loads() === before + 1, 'Reload did not request the page.');
+    await until(() => web.evaluate(() => window.clicks === 0).catch(() => false), 'Reload kept the old page.');
+    await live(page, id);
+    await press('offload');
+    await until(async () => await count() === 0, 'Offload kept the page.');
+    await screenshot(page, 'website-offloaded');
+    await new Promise(resolve => setTimeout(resolve, 600));
+    assert.equal(await count(), 0, 'The page opened again by itself.');
+    await press('offload');
+    await live(page, id);
+    assert.equal(await count(), 1);
+    assert.equal(loads(), before + 2);
+    assert.deepEqual(h.errors, []);
+});
+
 test('F12 opens developer tools for the selected website only', windows, async t => {
     const { origin } = await serve(t), { h, page, count, devtools } = await start(t);
     const id = await add(page, `${origin}/`);

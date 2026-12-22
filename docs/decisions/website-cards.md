@@ -67,6 +67,9 @@ A pinned page only has to fit the dock: canvas position, zoom, items, and Focus 
 Eight pages can be open. Another one closes the page unused longest on a canvas that is not shown;
 if there is none, the card says so. The host enforces the same limit.
 
+Offload in the card's bar leaves the page out of the list sent to the host, which closes it, until the user
+resumes it. This lasts for the session only and is not saved.
+
 ## Security
 
 Websites get no Tauri IPC, app command, capability, or host object, and web messages are off. The

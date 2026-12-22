@@ -306,12 +306,15 @@ Choose **Add website** in the left toolbar, or right-click empty canvas, and ent
 Live pages are available on Windows and macOS (not yet tested on a Mac). On Linux, in a browser, and over SSH, the
 card shows a placeholder and keeps its place and address.
 
-- The card's bar has Back, Forward, Reload, the address, Focus, and Close. Drag the bar to move the card. Cards
+- The card's bar has Back, Forward, Reload, the address, Offload, Pin, Focus, and Close. Drag the bar to move the card. Cards
   resize, duplicate, group, and join frames and canvases like other items.
 - A page is live while its card rests fully in view at 50% zoom or more with nothing over it. Otherwise the card
   shows a picture of the page, marked **Snapshot**, and the page keeps its state.
 - **Pin** in the card's bar moves the website into the [dock](#dock), where the page stays live at full size while
   you pan, zoom, or use Focus on the canvas. Drag its bar, or a card from the canvas, to arrange the dock.
+- **Offload** closes the page to free its memory and keeps the card. The page stays closed until you select **Resume**
+  or Reload, press Enter, use Focus, or enter an address. It then loads again, so unsaved input and its Back history
+  are lost. Offloading is not saved: opening the workspace again loads the page.
 - Up to eight pages can be open. Opening another closes the one unused longest on a canvas that is not shown.
 - Press Enter to type in the selected website and Ctrl + Shift + E to return to the canvas. Ctrl + L edits the
   address. Ctrl + Shift + F, Ctrl + Shift + P, and Ctrl + Shift + Page Up or Page Down also work while a page

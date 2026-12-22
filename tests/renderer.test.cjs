@@ -6576,6 +6576,44 @@ test('blocked requests and failures are explained in the card', async () => {
     assert.equal((await settle()).pages[0].url, 'https://other.example/');
 });
 
+test('an offloaded website closes its page and opens again only when asked', async () => {
+    const card = website('https://example.com/');
+    const { context, event, settle, commands } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    const click = name => vm.runInContext(`itemViews.get(id).site.${name}.dispatch("click")`, context);
+    const shown = () => json(context, `(({ site }) => ({ label: site.offload.title, offload: !site.offload.disabled, reload: !site.reload.disabled, picture: !site.picture.hidden, message: site.message.textContent }))(itemViews.get(id))`);
+    vm.runInContext('renderWebsite(findItem(id))', context);
+    assert.equal(shown().offload, false, 'there is no page to offload yet');
+    assert.equal((await settle()).pages.length, 1);
+    event({ type: 'website', id: card.id, url: 'https://example.com/next', loading: false, back: true, snapshot: 'data:image/jpeg;base64,AAAA' });
+    const offload = async () => {
+        click('offload');
+        assert.equal((await settle(5)).pages.length, 0, 'the page stays closed while its card is in view');
+        assert.deepEqual({ ...shown(), message: '' }, { label: 'Resume website', offload: true, reload: true, picture: false, message: '' });
+        assert.match(shown().message, /^Offloaded/);
+    };
+    await offload();
+    event({ type: 'website', id: card.id, snapshot: 'data:image/jpeg;base64,BBBB', failed: 'Late.' });
+    assert.match(shown().message, /^Offloaded/, 'a late event from the closed page changes nothing');
+    assert.equal(shown().picture, false);
+    click('offload');
+    assert.equal((await settle()).pages[0].url, 'https://example.com/next');
+    assert.equal(shown().label, 'Offload website to free memory');
+    await offload();
+    click('reload');
+    assert.equal((await settle()).pages.length, 1);
+    assert.equal(commands().some(command => command.action === 'reload'), false, 'a page that opens again needs no reload');
+    click('reload');
+    await settle();
+    assert.equal(commands().at(-1).action, 'reload');
+    await offload();
+    vm.runInContext('enterWebsite(findItem(id))', context);
+    assert.equal((await settle()).pages.length, 1);
+    await offload();
+    vm.runInContext(`navigateWebsite(findItem(id), 'other.example')`, context);
+    assert.equal((await settle()).pages[0].url, 'https://other.example/');
+});
+
 test('at most eight websites are open; hidden canvases give up the one unused longest', async () => {
     const board = twoCanvases();
     board.cards = []; board.items = Array.from({ length: 10 }, (_, index) => website(`https://example.com/${index}`));
