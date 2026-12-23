@@ -178,10 +178,14 @@ mod native {
             });
         }
 
+        /// Waits for a load that began after the events were last cleared. WebKit can change the address
+        /// before the load starts, while the last event about loading is still the previous page's.
         #[track_caller]
         fn arrives(&self, url: &str) {
             until(url, &self.events, || {
-                self.events.last("url") == Some(json!(url)) && self.events.last("loading") == Some(json!(false))
+                self.events.any(|event| event["loading"] == true)
+                    && self.events.last("url") == Some(json!(url))
+                    && self.events.last("loading") == Some(json!(false))
             });
         }
     }
@@ -281,9 +285,11 @@ mod native {
             events.last("url") == Some(json!(pushed))
         });
         let next = format!("{origin}/next");
+        events.clear();
         command(json!({ "id": "one", "action": "navigate", "url": next }));
         page.arrives(&next);
         assert_eq!(events.last("back"), Some(json!(true)));
+        events.clear();
         command(json!({ "id": "one", "action": "back" }));
         page.arrives(&pushed);
 
@@ -310,9 +316,10 @@ mod native {
         page.blocked("window.open('/popup')", "popup");
         assert_eq!(events.last("target"), Some(json!(format!("{origin}/popup"))));
         assert!(!requests.lock().unwrap().iter().any(|path| path == "/popup"));
-        // Port 9 has no server here.
+        // A port that was just free has no server. WebKit refuses well-known ones, such as 9, by itself.
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         events.clear();
-        command(json!({ "id": "one", "action": "navigate", "url": "http://127.0.0.1:9/" }));
+        command(json!({ "id": "one", "action": "navigate", "url": format!("http://{closed}/") }));
         until("a page that cannot load", &events, || {
             events.any(|event| {
                 event["blocked"] == "load" && event["detail"].as_str().is_some_and(|text| !text.is_empty())
