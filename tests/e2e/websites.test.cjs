@@ -143,7 +143,8 @@ test('a site that refuses framing opens in a card, is interactive, and is saved,
     assert.equal(JSON.stringify(saved).includes('data:image'), false, 'Pictures are never saved.');
 
     // A duplicate is a separate page. Closing both frees them.
-    await page.evaluate(id => { select(id); duplicateSelection(); }, id);
+    // On a small screen its offset puts it under a toolbar, where a page does not open.
+    await page.evaluate(id => { select(id); duplicateSelection(); __showWebsite(workspace.items.find(item => item.id !== id).id); }, id);
     await until(async () => await count() === 2, 'The duplicate did not open.');
     await page.evaluate(() => { for (const item of [...workspace.items]) closeWebsite(item); });
     await until(async () => await count() === 0, 'Closed cards kept their pages.');

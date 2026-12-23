@@ -289,19 +289,23 @@ mod native {
 
         // Every other way out is refused and reported.
         page.blocked("location.href = 'tc-fixture-app:open'", "scheme");
-        // Newer WebKit drops an address with a password before it asks the app; either way the page stays.
-        events.clear();
-        page.script("location.href = 'http://user:secret@127.0.0.1:1/'; ''");
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(2) && !events.any(|event| event["blocked"] == "address") {
-            pump();
+        // WebKit can drop a local file, and an address with a password, before it asks the app.
+        // Either way the page stays.
+        for address in ["http://user:secret@127.0.0.1:1/", "file:///etc/hosts"] {
+            events.clear();
+            page.script(&format!("location.href = '{address}'; ''"));
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(2) && !events.any(|event| event["blocked"] == "address") {
+                pump();
+            }
+            assert!(
+                !events
+                    .any(|event| event["loading"] == true || event.get("url").is_some_and(|url| *url != json!(pushed))),
+                "The page left for {address}: {}",
+                events.describe()
+            );
+            assert_eq!(page.script("location.href"), pushed);
         }
-        assert!(
-            !events.any(|event| event["loading"] == true || event.get("url").is_some_and(|url| *url != json!(pushed))),
-            "The page left: {}",
-            events.describe()
-        );
-        page.blocked("location.href = 'file:///etc/hosts'", "address");
         page.blocked("location.href = '/file'", "download");
         page.blocked("window.open('/popup')", "popup");
         assert_eq!(events.last("target"), Some(json!(format!("{origin}/popup"))));
