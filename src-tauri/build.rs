@@ -38,6 +38,9 @@ const COMMANDS: &[&str] = &[
     "unused_images",
     "delete_unused_images",
     "open_link",
+    "website_sync",
+    "website_command",
+    "website_settings",
     "clipboard_read",
     "clipboard_write",
     "launch_result",
@@ -65,6 +68,7 @@ const COMMANDS: &[&str] = &[
     "e2e_dialog",
     "e2e_request_close",
     "e2e_open_ssh_window",
+    "e2e_websites",
 ];
 
 fn vendor_xterm() {

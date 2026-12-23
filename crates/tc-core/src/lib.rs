@@ -41,6 +41,7 @@ pub mod accounts;
 pub mod assets;
 pub mod atomic;
 pub mod bridge;
+pub mod browsers;
 pub mod dirs;
 pub mod js;
 pub mod launch;
@@ -55,6 +56,7 @@ pub mod skills;
 pub mod ssh_pair;
 pub mod styles;
 pub mod titles;
+pub mod websites;
 pub mod workspace;
 
 /// An error the UI shows word for word, or a file system failure.

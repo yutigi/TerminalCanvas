@@ -17,8 +17,20 @@ mod remote_tls;
 mod ssh;
 mod ssh_pair;
 pub mod updates;
+mod website_data;
+mod website_suggest;
+pub mod websites;
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
 compile_error!("The e2e feature must never be enabled in release builds.");
+#[cfg(windows)]
+mod website_profile;
+#[cfg(windows)]
+mod website_views;
+/// Public only for the native test in `tests/website_views_macos.rs`, which needs the main thread.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+#[path = "website_views_macos.rs"]
+pub mod website_views;
 #[cfg(windows)]
 mod webview2;
 
@@ -26,7 +38,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[cfg(feature = "e2e")]
-use e2e::{e2e_dialog, e2e_focus, e2e_open_ssh_window, e2e_request_close, e2e_state};
+use e2e::{e2e_dialog, e2e_focus, e2e_open_ssh_window, e2e_request_close, e2e_state, e2e_websites};
 use serde_json::Value;
 use tauri::ipc::{Channel, InvokeBody, Request};
 use tauri::utils::config::BackgroundThrottlingPolicy;
@@ -126,14 +138,37 @@ async fn initialize(
     events: Channel<Value>,
 ) -> Result<Value, String> {
     authorized(&webview)?;
+    websites::reset(webview.app_handle());
     host.connect(Arc::new(move |event| {
         let _ = events.send(event);
     }));
     host.emit(updates.event());
-    let restored = host.command("initialize", None).await?;
+    let mut restored = host.command("initialize", None).await?;
+    restored["websiteLibrary"] = website_data::start(webview.app_handle()).await?;
     // The window is up and the workspace loaded: a portable update has started successfully.
     updates.started();
     Ok(restored)
+}
+
+/// The pages website cards need now, and where the live ones are.
+#[tauri::command]
+async fn website_sync(webview: Webview, payload: Value) -> Result<(), String> {
+    authorized(&webview)?;
+    websites::sync(webview.app_handle(), &payload)
+}
+
+/// Navigation and keyboard focus for one website card.
+#[tauri::command]
+async fn website_command(webview: Webview, payload: Value) -> Result<(), String> {
+    authorized(&webview)?;
+    websites::command(webview.app_handle(), &payload)
+}
+
+/// What website cards took over from Chrome or Edge, and the sign-ins they keep.
+#[tauri::command]
+async fn website_settings(webview: Webview, payload: Value) -> Result<Value, String> {
+    authorized(&webview)?;
+    website_data::run(webview.app_handle(), &payload).await
 }
 
 /// The user asked to check for updates now. Returns at once; progress and the result follow as
@@ -414,6 +449,8 @@ fn create_window(app: &tauri::App, host: &Arc<Host>) -> tauri::Result<()> {
     let closing = Arc::clone(host);
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } if closing.close_requested() => api.prevent_close(),
+        #[cfg(windows)]
+        WindowEvent::Moved(_) => website_views::moved(),
         // Unexpected native destruction can skip the renderer handshake. macOS does not request
         // app exit automatically when its last window closes.
         WindowEvent::Destroyed if !closing.quitting() => {
@@ -492,6 +529,9 @@ pub fn run() {
             unused_images,
             delete_unused_images,
             open_link,
+            website_sync,
+            website_command,
+            website_settings,
             clipboard_read,
             clipboard_write,
             launch_result,
@@ -524,6 +564,8 @@ pub fn run() {
             e2e_request_close,
             #[cfg(feature = "e2e")]
             e2e_open_ssh_window,
+            #[cfg(feature = "e2e")]
+            e2e_websites,
         ])
         .setup(|app| {
             #[cfg(not(feature = "e2e"))]
@@ -541,7 +583,8 @@ pub fn run() {
                         .permission("allow-e2e-focus")
                         .permission("allow-e2e-dialog")
                         .permission("allow-e2e-request-close")
-                        .permission("allow-e2e-open-ssh-window"),
+                        .permission("allow-e2e-open-ssh-window")
+                        .permission("allow-e2e-websites"),
                 )?;
                 profile
             };

@@ -158,6 +158,13 @@ The protocol accepts direct macOS/Linux URLs and Wry's rewritten Windows form. W
 browser accelerators, and default context menus are disabled; file drops reach the canvas. macOS
 keeps its native Edit menu.
 
+Website cards (Windows and macOS) are the only other web content. `website_views.rs` hosts each page in its own
+WebView2 controller, outside Tauri, with no IPC, a separate data folder, and a persistent profile;
+`website_views_macos.rs` does the same with `WKWebView` and a data store of its own.
+`website_suggest.rs` asks Google for search suggestions.
+`websites.rs` validates what the renderer asks for, and `src/websites.js` decides when a page may show
+above the canvas. See [the decision](decisions/website-cards.md).
+
 ## Validation and distribution
 
 Rust tests exercise core/process/host logic; golden fixtures replay a frozen dev-only Node oracle.
@@ -172,5 +179,5 @@ folder under the folder lock; at exit, the launcher waits for the lock, switches
 closes before confirming its start (`tc_core::portable`, `src-tauri/src/portable.rs`).
 
 This is the Rust architecture after the cutover. The migration plan tracks the remaining Windows,
-manual, baseline, packaging, and compatibility gates. WebCanvas integration, other-platform
+manual, baseline, packaging, and compatibility gates. Live websites on Linux, other-platform
 packaging, zsh prompt integration, synchronization, and running-session recovery remain future work.

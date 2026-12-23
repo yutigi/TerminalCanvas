@@ -99,7 +99,12 @@ test('native right-clicks never open the WebView2 menu, and the canvas menu and 
         }));
     });
     // Zoomed out, the terminal leaves empty canvas beside it even on a small CI screen.
-    await h.page.evaluate(() => { setFocus(null); workspace.camera = { x: 24, y: 24, z: .5 }; renderCamera(); });
+    await h.page.evaluate(() => {
+        setFocus(null);
+        const area = viewport.getBoundingClientRect(), tools = document.querySelector('.create-toolbar').getBoundingClientRect();
+        workspace.camera = { x: Math.max(24, tools.right - area.left + 8), y: 24, z: .5 };
+        renderCamera();
+    });
     // Each point is found just before its click: selecting the terminal can show a toolbar over the canvas.
     const pointFor = name => h.page.evaluate(({ id, name }) => {
         const center = element => {

@@ -2,7 +2,7 @@
 
 A desktop canvas for managing multiple AI terminals, hosted by Tauri 2 and Rust with xterm.js.
 Keep independent shells, Claude Code, Codex, Gemini CLI, and custom commands in movable cards.
-WebCanvas integration remains planned.
+On Windows and macOS, live websites can sit on the same canvas.
 
 ![Terminal Canvas desktop UI](docs/images/terminal-canvas.png)
 
@@ -231,8 +231,8 @@ or exit activity. Each tab keeps its shell and scrollback. Use the active termin
 rename, close, or unpin it. Drag any tab to a dock pane edge to give it its own pane, or onto
 the canvas to unpin it. Work tracked in [#69](https://github.com/yutigi/TerminalCanvas/issues/69).
 
-Each canvas saves its dock in the workspace file, so opening the workspace brings it back. Like the split view, it
-gives a single-canvas workspace canvas metadata, older versions ignore it, and in the browser every client keeps its
+Websites can be pinned too, each in its own pane. Each canvas saves its dock in the workspace file, so opening the
+workspace brings it back. Like the split view, it gives a single-canvas workspace canvas metadata, older versions ignore it, and in the browser every client keeps its
 own dock. Pinning and arranging are not undo steps; unpinning a terminal onto a spot of the canvas moves it there as
 one.
 
@@ -299,6 +299,57 @@ The left canvas toolbar adds items around your terminals. Click to place an item
 - **Delete** or **Backspace** removes selected board items. Terminals are only removed with their close button, which stops running shells safely.
 
 Line styles and fonts other than the size choices are not configurable.
+
+### Website cards
+
+Choose **Add website** in the left toolbar, or right-click empty canvas, and enter words to search for or an
+HTTP or HTTPS address.
+Live pages are available on Windows and macOS (not yet tested on a Mac). On Linux, in a browser, and over SSH, the
+card shows a placeholder and keeps its place and address.
+
+- The card's bar has Back, Forward, Reload, the address, New tab, Offload, Pin, Focus, and Close. Drag the bar to move the card. Cards
+  resize, duplicate, group, and join frames and canvases like other items.
+- Words typed in an address bar are searched with Google, or with an imported search engine. While you type, a list offers
+  bookmarks and Google's suggestions (arrow keys and Enter choose one). Text that looks like an address opens as one: start
+  with `?` to search for it instead, or add a slash, as in `intranet/`, to open a one-word address.
+  For suggestions, the words you type are sent to Google, without cookies; what looks like an address is not. Turn this off in
+  **Settings › Google search suggestions**. With another search engine there are no suggestions.
+- **+** in the card's bar, or Ctrl + T, opens an empty tab in the same card: enter an address, or choose a suggestion. The tabs run along the top;
+  the button at the end of the list moves them down the left side and back. Each tab keeps its running page, and
+  middle-click closes one. The workspace saves up to 32 tabs per card and their side; a saved tab loads when you choose it.
+  A card has one empty tab at a time, which is not saved.
+- A page is live while its card rests fully in view at 50% zoom or more with nothing over it. Otherwise the card
+  shows a picture of the page, marked **Snapshot**, and the page keeps its state.
+- **Pin** in the card's bar moves the website into the [dock](#dock), where the page stays live at full size while
+  you pan, zoom, or use Focus on the canvas. Drag its bar, or a card from the canvas, to arrange the dock.
+- **Offload** closes the page to free its memory and keeps the card. The page stays closed until you select **Resume**
+  or Reload, press Enter, use Focus, or enter an address. It then loads again, so unsaved input and its Back history
+  are lost. Offloading is not saved: opening the workspace again loads the page.
+- Up to eight pages can be open, counting each tab. Opening another closes the one unused longest in a tab or canvas that
+  is not shown; it loads again when you return to it.
+- Press Enter to type in the selected website and Ctrl + Shift + E to return to the canvas. Ctrl + L edits the
+  address. Ctrl + T, Ctrl + W, Ctrl + Tab, and Ctrl + Shift + Tab open, close, and switch tabs; closing the only tab closes
+  the card. Ctrl + Shift + F, Ctrl + Shift + P, and Ctrl + Shift + Page Up or Page Down also work while a page
+  has the keyboard; every other key except F12 goes to the page.
+- Press F12 in a website, or with its card selected, to inspect the page. On Windows its developer tools open in
+  their own window. On macOS 13.3 or later the page is added to Safari's Develop menu. Terminals keep F12.
+  The footer shows this shortcut while a website is selected.
+- Pages run apart from Terminal Canvas and cannot reach its terminals or files. New windows, downloads, permission
+  requests, links to other apps, and untrusted certificates are blocked, and the card says so.
+- The workspace saves the current addresses only. Cookies and sign-ins stay on this device, in a browser profile only
+  website cards use, until you choose **Settings › Sign out of all websites**. On macOS 13 and earlier they end with the app.
+- **Settings › Import from Chrome or Edge** takes over a browser profile's settings:
+  - *Bookmarks* are suggested while you type an address (arrow keys and Enter choose one).
+  - *Search engine*: used instead of Google for words typed in an address bar.
+  - *1Password* (Windows): website cards use a copy of the installed extension and follow its updates when the app starts.
+    Sign in once in the window that opens after the import. The lock in a card's bar then opens 1Password; if it only
+    shows "Loading…", no account was added yet: import it again. This copy has not been tested with a signed-in
+    account or the 1Password desktop app.
+  - Cookies and passwords are not imported, because browsers encrypt them against other apps. Sign in once in a card instead.
+  - An import is a copy: later changes in the browser need another import. **Remove imported** in the same dialog undoes it.
+
+Terminal links still open in your default browser. See the [decision record](docs/decisions/website-cards.md) for
+how this works and what has not been tested.
 
 ### Snapping
 
@@ -532,7 +583,10 @@ Before the first report, after a failed lookup, or in a PowerShell non-filesyste
 | --- | --- |
 | Ctrl + Shift + N | New terminal |
 | Ctrl + Shift + D | Duplicate selected terminal into a fresh shell |
-| Ctrl + S / Ctrl + O | Save / open workspace |
+| Ctrl + O, outside a terminal | Open workspace |
+| F12, with a website selected or in use | Inspect the page |
+| Ctrl + T / Ctrl + W, with a website selected or in use | New tab / close the tab |
+| Ctrl + Tab / Ctrl + Shift + Tab, with a website selected or in use | Next / previous tab |
 | Ctrl + Shift + F | Toggle focus for the selected terminal, or a split view of 2 to 4 selected terminals |
 | Ctrl + Shift + P / Command + Shift + P | Open the terminal switcher, including while typing in a terminal |
 | Ctrl/Cmd + Shift + B | Hide / show sidebar, including inside terminals |
@@ -564,6 +618,10 @@ Single-key and board shortcuts apply only when focus is outside a terminal or te
 The keyboard is either on the canvas or typing in one terminal. A terminal you type in receives
 every key except the app's Ctrl + Shift shortcuts, Ctrl + Alt + Shift + arrow keys among them, so
 shells and full-screen programs keep Alt + arrow keys and Ctrl + Shift + arrow keys.
+
+Ctrl + S and Ctrl + O go to the terminal you type in. Ctrl + S never saves the workspace, so use the **Save workspace** button to save a file. In Claude Code,
+**Ctrl + X** then **Ctrl + S** sends your message now instead of leaving it in the queue, and
+**Ctrl + O** shows the transcript.
 
 **Find terminal:** press **Ctrl + Shift + P** (**Command + Shift + P** on macOS), or use the search
 button beside **ON THIS CANVAS**. The dialog focuses its query. Search by the displayed title,
@@ -629,7 +687,7 @@ Images are copied into `%APPDATA%/terminal-canvas/assets/` under a SHA-256 conte
 
 Images stay in the assets folder after you remove them from the board. Choose **Clean up images** in the sidebar to delete the ones that the current workspace, its undo history, and copied items no longer use; it shows how many and how much space first, and asks before deleting. Workspace files you saved earlier that are not portable copies show deleted images as *Image unavailable*, so export portable copies of layouts you want to keep before cleaning up.
 
-Workspace format version 3 stores nested groups, item colors, and text sizes. Files in format 1 (version 0.1) and format 2 open unchanged and are saved as format 3. Earlier versions of Terminal Canvas cannot open format 3 files.
+Workspace format version 3 stores nested groups, item colors, and text sizes. Files in format 1 (version 0.1) and format 2 open unchanged and are saved as format 3. Earlier versions of Terminal Canvas cannot open format 3 files. Website cards are stored as sticky notes with a `website` mark, so format 3 versions without website cards show the address as a note, and drop the mark if they save the workspace.
 
 Restored cards are stopped until explicitly started, both on reopening the app and when importing a workspace. Cards with a captured AI session ID offer **Resume session**, which starts a new shell in the session folder and runs `codex resume <UUID>` or `claude --resume <UUID>`. **Start fresh shell** opens a plain shell without running the saved command, retaining the last captured AI ID for a later retry. For a new AI conversation, launch the tool in that shell. Without an ID, **Start terminal** runs the configured launch command. The header also offers a fresh-shell button after a process exits; stop a running shell before using it.
 

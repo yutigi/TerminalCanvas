@@ -213,6 +213,11 @@ impl ItemKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub hook: Option<crate::pointers::Pointer>,
+    /// A note whose text is a web address, shown as a live website card (see [`crate::websites`]).
+    /// Versions without website cards drop this field and show the note.
+    pub website: bool,
+    /// The tabs of a website card. Versions without them drop them and keep the address in front.
+    pub website_tabs: Option<crate::websites::Tabs>,
     pub id: String,
     pub kind: ItemKind,
     pub color: Option<Color>,
@@ -238,6 +243,10 @@ pub struct Canvas {
     pub split: Option<Split>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dock: Option<Dock>,
+    /// The whole dock when websites are pinned too. `dock` then holds its terminals only, because
+    /// versions without this field reject a dock with anything else in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub website_dock: Option<Dock>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bundles: Vec<Bundle>,
 }
@@ -519,6 +528,16 @@ impl Serialize for Item {
         }
         if let Some(hook) = &self.hook {
             map.serialize_entry("hook", hook)?;
+        }
+        if self.website {
+            map.serialize_entry("website", &true)?;
+        }
+        if let Some(tabs) = &self.website_tabs {
+            map.serialize_entry("tabs", &tabs.tabs)?;
+            map.serialize_entry("tab", &tabs.active)?;
+            if tabs.vertical {
+                map.serialize_entry("tabSide", "left")?;
+            }
         }
         if let Some(color) = self.color {
             map.serialize_entry("color", &color)?;
@@ -851,8 +870,17 @@ pub fn validate_item(raw: &Value, version: u32) -> Result<Item> {
         .filter(|value| !value.is_null())
         .map(crate::pointers::validate)
         .transpose()?;
+    // Best effort, like session metadata: without a usable address the card stays a plain note.
+    let website = field(fields, "website") == Some(&Value::Bool(true))
+        && matches!(&kind, ItemKind::Note { text, .. } if crate::websites::is_web_url(text));
+    let website_tabs = match &kind {
+        ItemKind::Note { text, .. } if website => crate::websites::Tabs::read(raw, text),
+        _ => None,
+    };
     Ok(Item {
         hook,
+        website,
+        website_tabs,
         id,
         kind,
         color,
@@ -1064,6 +1092,31 @@ fn canvas_dock(raw: &Value, card_ids: &[String]) -> Result<Dock> {
     ) {
         (Some(width), Some(layout)) => Ok(Dock { width, layout }),
         _ => invalid("Invalid canvas dock."),
+    }
+}
+
+/// The dock with its websites, or `None` when it does not fit the canvas or the terminals in `dock`.
+/// It only adds to `dock`, so one that is out of date never makes a workspace unreadable.
+fn canvas_website_dock(
+    raw: Option<&Value>,
+    card_ids: &[String],
+    website_ids: &[String],
+    dock: Option<&Dock>,
+) -> Option<Dock> {
+    let whole = canvas_dock(raw?, &[card_ids, website_ids].concat()).ok()?;
+    let (websites, terminals): (HashSet<&str>, HashSet<&str>) = dock_terminals(&whole.layout)
+        .into_iter()
+        .partition(|id| website_ids.iter().any(|website| website == id));
+    let pinned = dock.map(|dock| dock_terminals(&dock.layout)).unwrap_or_default();
+    let fits = !websites.is_empty() && terminals == pinned && !tabs_include(&whole.layout, &websites);
+    fits.then_some(whole)
+}
+
+/// Whether a pane with tabs holds any of `ids`. Only terminals share a pane.
+fn tabs_include(node: &DockNode, ids: &HashSet<&str>) -> bool {
+    match node {
+        PaneNode::Leaf(DockTerminal { tabs, .. }) => tabs.iter().flatten().any(|id| ids.contains(id.as_str())),
+        PaneNode::Split { children, .. } => children.iter().any(|child| tabs_include(child, ids)),
     }
 }
 
@@ -1317,6 +1370,12 @@ fn validate_canvases(raw: &Value, cards: &[Card], items: &[Item]) -> Result<(Vec
             None | Some(Value::Null) => None,
             Some(value) => Some(canvas_dock(value, &card_ids)?),
         };
+        let website_ids: Vec<String> = items
+            .iter()
+            .filter(|item| item.website && item_ids.contains(&item.id))
+            .map(|item| item.id.clone())
+            .collect();
+        let website_dock = canvas_website_dock(canvas.get("websiteDock"), &card_ids, &website_ids, dock.as_ref());
         let bundles = canvas_bundles(canvas.get("bundles"), &card_ids, dock.as_ref())?;
         canvases.push(Canvas {
             id,
@@ -1328,6 +1387,7 @@ fn validate_canvases(raw: &Value, cards: &[Card], items: &[Item]) -> Result<(Vec
             focused,
             split,
             dock,
+            website_dock,
             bundles,
         });
     }
@@ -1593,6 +1653,121 @@ mod tests {
             assert_eq!(validated.cards[0].claude_account.as_deref(), Some("Work"));
             let saved: Value = serde_json::from_str(&validated.to_file_string(None)).unwrap();
             assert_eq!(validate_workspace(&saved).unwrap(), validated);
+        }
+    }
+
+    #[test]
+    fn a_pinned_website_is_saved_apart_from_the_dock_older_versions_read() {
+        let mut board = create_workspace().to_value();
+        let card = json!(create_card(&json!({})).unwrap());
+        let id = card["id"].clone();
+        board["cards"] = json!([card]);
+        let note = |id: &str, website: bool| json!({ "id": id, "type": "note", "x": 0, "y": 0, "w": 400, "h": 300, "text": "https://example.com/", "website": website });
+        board["items"] = json!([note("site", true), note("note", false)]);
+        board["activeCanvas"] = json!("one");
+        let open = |dock: Value, website_dock: Value| {
+            let mut board = board.clone();
+            board["canvases"] = json!([{ "id": "one", "name": "One", "camera": { "x": 0, "y": 0, "z": 1 },
+                "cardIds": [id], "itemIds": ["site", "note"], "dock": dock, "websiteDock": website_dock }]);
+            validate_workspace(&board).map(|board| json!(board)["canvases"][0].clone())
+        };
+        let dock = |layout: Value| json!({ "width": 0.4, "layout": layout });
+        let both = |other: &str| {
+            dock(
+                json!({ "orientation": "row", "children": [{ "cardId": id }, { "cardId": other }], "sizes": [0.5, 0.5] }),
+            )
+        };
+        let terminal = dock(json!({ "cardId": id }));
+        let canvas = open(terminal.clone(), both("site")).unwrap();
+        assert_eq!((&canvas["dock"], &canvas["websiteDock"]), (&terminal, &both("site")));
+        let alone = dock(json!({ "cardId": "site" }));
+        let canvas = open(Value::Null, alone.clone()).unwrap();
+        assert_eq!((canvas.get("dock"), &canvas["websiteDock"]), (None, &alone));
+        // One that does not fit is dropped, and the terminals stay pinned.
+        for (dock, website_dock) in [
+            (terminal.clone(), both("note")),
+            (terminal.clone(), both("gone")),
+            (terminal.clone(), alone),
+            (Value::Null, both("site")),
+            (terminal.clone(), terminal.clone()),
+            (terminal.clone(), dock(json!({ "cardId": id, "tabs": [id, "site"] }))),
+            (terminal.clone(), json!("wrong")),
+        ] {
+            let canvas = open(dock.clone(), website_dock.clone()).unwrap();
+            assert_eq!(canvas.get("websiteDock"), None, "{website_dock}");
+            assert_eq!(canvas.get("dock").unwrap_or(&Value::Null), &dock);
+        }
+        // The plain dock still holds terminals only.
+        assert!(open(both("site"), Value::Null).is_err());
+    }
+
+    #[test]
+    fn website_cards_are_notes_that_older_versions_can_open() {
+        let item = |kind: &str, text: &str, website: Value| {
+            let raw = json!({ "id": "site", "type": kind, "x": 1, "y": 2, "w": 720, "h": 520,
+                "text": text, "shape": "rect", "website": website });
+            validate_item(&raw, VERSION).unwrap()
+        };
+        let site = item("note", "https://example.com/docs?q=1#top", json!(true));
+        assert!(site.website);
+        assert_eq!(
+            json!(site),
+            json!({ "id": "site", "type": "note", "x": 1, "y": 2, "w": 720, "h": 520,
+                "text": "https://example.com/docs?q=1#top", "website": true })
+        );
+        assert_eq!(validate_item(&json!(site), VERSION).unwrap(), site);
+        // Anything else is an ordinary item, never a reason to reject the workspace.
+        for (kind, text, website) in [
+            ("note", "https://example.com/", json!(false)),
+            ("note", "https://example.com/", json!("true")),
+            ("note", "file:///C:/Windows", json!(true)),
+            ("note", "javascript:alert(1)", json!(true)),
+            ("note", "https://user:secret@example.com/", json!(true)),
+            ("note", "shopping list", json!(true)),
+            ("text", "https://example.com/", json!(true)),
+            ("shape", "https://example.com/", json!(true)),
+        ] {
+            let other = item(kind, text, website);
+            assert!(!other.website, "{kind} {text}");
+            assert!(json!(other).get("website").is_none());
+            assert_eq!(json!(other)["text"], text);
+        }
+    }
+
+    #[test]
+    fn website_tabs_are_saved_only_when_they_fit_their_card() {
+        let url = "https://example.com/";
+        let item = |tabs: Value, tab: Value, side: Value| {
+            let raw = json!({ "id": "site", "type": "note", "x": 1, "y": 2, "w": 720, "h": 520,
+                "text": url, "website": true, "tabs": tabs, "tab": tab, "tabSide": side });
+            (json!(validate_item(&raw, VERSION).unwrap()), raw)
+        };
+        let two = json!([{ "id": 0, "url": "https://other.example/" }, { "id": 3, "url": url }]);
+        let (saved, raw) = item(two.clone(), json!(3), json!("left"));
+        assert_eq!(saved, raw);
+        let (saved, _) = item(two.clone(), json!(3), json!("elsewhere"));
+        assert_eq!((&saved["tabs"], saved.get("tabSide")), (&two, None));
+        // Anything else leaves a card with its one address.
+        let many: Vec<Value> = (0..=crate::websites::TAB_LIMIT)
+            .map(|id| json!({ "id": id, "url": url }))
+            .collect();
+        for (tabs, tab) in [
+            (two.clone(), json!(0)),
+            (two.clone(), json!(9)),
+            (two.clone(), json!("3")),
+            (json!([]), json!(0)),
+            (json!("tabs"), json!(0)),
+            (json!([{ "id": 0, "url": url }, { "id": 0, "url": url }]), json!(0)),
+            (
+                json!([{ "id": 0, "url": url }, { "id": 1, "url": "file:///C:/" }]),
+                json!(0),
+            ),
+            (json!([{ "id": -1, "url": url }]), json!(-1)),
+            (json!(many), json!(0)),
+        ] {
+            let (saved, _) = item(tabs.clone(), tab, Value::Null);
+            assert_eq!(saved["website"], true);
+            assert_eq!((saved.get("tabs"), saved.get("tab")), (None, None), "{tabs}");
         }
     }
 

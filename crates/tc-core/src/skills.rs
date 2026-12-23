@@ -3,8 +3,9 @@
 //! Agents that read the Agent Skills format load user-wide skills from a folder in the home folder:
 //! Claude Code from `skills` in its configuration folder (`~/.claude`, or `CLAUDE_CONFIG_DIR`, and
 //! each Terminal Canvas account folder), and Codex, Gemini CLI, opencode, and others from
-//! `~/.agents/skills`. Installing writes `<skills>/terminal-canvas/SKILL.md` and touches nothing
-//! else in those folders.
+//! `~/.agents/skills`. Installing writes [`FILES`] into `<skills>/terminal-canvas` and touches
+//! nothing else in those folders. The plugin manifest among them makes Claude Code list the nested
+//! skill as `terminal-canvas:watch-background-shells`; other agents find it by its own name.
 
 use std::fs;
 use std::io;
@@ -18,10 +19,23 @@ use crate::atomic::{self, Access};
 pub const NAME: &str = "terminal-canvas";
 /// The skill as this build ships it.
 pub const SKILL: &str = include_str!("../../../skills/terminal-canvas/SKILL.md");
+/// Every file of the skill folder, relative to it with `/` separators. [`SKILL`] comes last, so an
+/// interrupted first install does not look complete.
+pub const FILES: [(&str, &str); 3] = [
+    (
+        ".claude-plugin/plugin.json",
+        include_str!("../../../skills/terminal-canvas/.claude-plugin/plugin.json"),
+    ),
+    (
+        "skills/watch-background-shells/SKILL.md",
+        include_str!("../../../skills/terminal-canvas/skills/watch-background-shells/SKILL.md"),
+    ),
+    ("SKILL.md", SKILL),
+];
 /// A target the setup can install to, as the UI names it.
 pub const TARGETS: [&str; 2] = ["claude", "agents"];
 
-/// How a target's copies compare with [`SKILL`].
+/// How a target's copies compare with [`FILES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
@@ -45,18 +59,27 @@ pub struct Target {
     pub status: Status,
 }
 
-/// The skill file inside a `skills` folder.
-pub fn file(skills: &Path) -> PathBuf {
-    skills.join(NAME).join("SKILL.md")
+/// One of [`FILES`] inside a `skills` folder.
+fn file(skills: &Path, name: &str) -> PathBuf {
+    name.split('/').fold(skills.join(NAME), |path, part| path.join(part))
 }
 
-fn installed(skills: &Path) -> Option<bool> {
-    let file = file(skills);
-    // A copy far larger than the skill cannot match it; it is not worth reading.
-    if fs::metadata(&file).ok()?.len() > 4 * SKILL.len() as u64 {
+/// Whether one file matches `text`, or `None` when it is missing.
+fn matches(file: &Path, text: &str) -> Option<bool> {
+    // A copy of another size cannot match; it is not worth reading.
+    if fs::metadata(file).ok()?.len() != text.len() as u64 {
         return Some(false);
     }
-    Some(fs::read(file).ok()? == SKILL.as_bytes())
+    Some(fs::read(file).ok()? == text.as_bytes())
+}
+
+/// Whether a `skills` folder holds this build's files, or `None` when it holds none of them.
+fn installed(skills: &Path) -> Option<bool> {
+    let files = FILES.map(|(name, text)| matches(&file(skills, name), text));
+    files
+        .iter()
+        .any(Option::is_some)
+        .then(|| files.iter().all(|file| *file == Some(true)))
 }
 
 fn status(folders: &[PathBuf]) -> Status {
@@ -113,13 +136,15 @@ pub fn targets(home: &Path, claude_config: Option<&Path>, accounts: &[PathBuf]) 
 /// the first folder that fails and names it.
 pub fn install(target: &Target) -> Result<(), String> {
     for skills in &target.folders {
-        let file = file(skills);
-        let written = file
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| atomic::write(&file, SKILL.as_bytes(), Access::Default));
-        if let Err(error) = written {
-            return Err(failure(&file, &error));
+        for (name, text) in FILES {
+            let file = file(skills, name);
+            let written = file
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| atomic::write(&file, text.as_bytes(), Access::Default));
+            if let Err(error) = written {
+                return Err(failure(&file, &error));
+            }
         }
     }
     Ok(())
@@ -184,10 +209,24 @@ mod tests {
         install(claude).unwrap();
         assert_eq!(list()[0].status, Status::Current);
         assert_eq!(list()[1].status, Status::Missing);
-        assert_eq!(fs::read_to_string(file(&account.join("skills"))).unwrap(), SKILL);
+        assert_eq!(
+            fs::read_to_string(file(&account.join("skills"), "SKILL.md")).unwrap(),
+            SKILL
+        );
+        for (name, text) in FILES {
+            assert_eq!(fs::read_to_string(file(&account.join("skills"), name)).unwrap(), text);
+        }
         assert_eq!(fs::read_to_string(&other).unwrap(), "mine");
 
-        fs::write(file(&account.join("skills")), "an older skill").unwrap();
+        fs::write(file(&account.join("skills"), "SKILL.md"), "an older skill").unwrap();
+        assert_eq!(list()[0].status, Status::Outdated);
+        install(&list()[0]).unwrap();
+        assert_eq!(list()[0].status, Status::Current);
+
+        // A copy from before the nested skill shipped is outdated even if the main file matches.
+        for (name, _) in &FILES[..2] {
+            fs::remove_file(file(&account.join("skills"), name)).unwrap();
+        }
         assert_eq!(list()[0].status, Status::Outdated);
         install(&list()[0]).unwrap();
         assert_eq!(list()[0].status, Status::Current);
@@ -196,7 +235,7 @@ mod tests {
         fs::write(&blocked, "a file where the folder belongs").unwrap();
         let error = install(&list()[1]).unwrap_err();
         assert!(error.starts_with("Could not install the skill in "), "{error}");
-        assert!(error.contains("SKILL.md"), "{error}");
+        assert!(error.contains(NAME), "{error}");
         fs::remove_dir_all(&home).unwrap();
     }
 }

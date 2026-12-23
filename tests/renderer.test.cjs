@@ -533,11 +533,12 @@ async function boot(workspace, { initialized = true, respond, terminals = false,
     const localStorage = { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) };
     const window = Object.assign(new Element(), { terminalCanvas: bridge, localStorage }, terminals ? { Terminal: KeyboardTerminal, FitAddon: { FitAddon: class {} } } : {}, windowOverrides);
     const frames = [];
-    const context = vm.createContext({ document, window, ResizeObserver: class { observe() {} disconnect() {} }, crypto: { randomUUID }, setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame: callback => frames.push(callback) });
+    const mutations = [];
+    const context = vm.createContext({ document, window, performance: { now: () => 0 }, ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { constructor(callback) { mutations.push(callback); } observe() {} }, crypto: { randomUUID }, setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame: callback => frames.push(callback) });
     // Load renderer scripts in the same order as index.html.
     for (const [, script] of html.matchAll(/<script src="\.\/([^"]+)" defer>/g)) vm.runInContext(fs.readFileSync(path.join(__dirname, '../src', script), 'utf8'), context);
     await new Promise(resolve => setImmediate(resolve));
-    return { elements, calls, context, onEvent, document, window, bridge, documentListeners, frames, event: payload => bridge.event(payload) };
+    return { elements, calls, context, onEvent, document, window, bridge, documentListeners, frames, mutations, event: payload => bridge.event(payload) };
 }
 
 const canvasTarget = selector => ({ closest: query => query.split(',').map(part => part.trim()).includes(selector) ? {} : null });
@@ -2395,8 +2396,8 @@ test('terminal Command+C/V aliases work without taking over Alt/AltGr, IME, or w
         assert.equal(shortcut(terminal, key, { isComposing: true }).allowTerminal, true);
         assert.equal(shortcut(terminal, key, { ctrlKey: false }).allowTerminal, true);
     }
-    for (const [key, shiftKey] of [['s', false], ['o', false], ['n', true], ['f', true]]) {
-        const result = shortcut(terminal, key, { shiftKey });
+    for (const [key, values] of [['o', { ctrlKey: false, metaKey: true }], ['n', { shiftKey: true }], ['f', { shiftKey: true }]]) {
+        const result = shortcut(terminal, key, values);
         assert.equal(result.allowTerminal, false, 'workspace shortcuts still bubble out of xterm');
         assert.equal(result.event.stopped, false);
     }
@@ -3202,6 +3203,39 @@ test('clipboard shortcuts outside terminals leave native text editing and canvas
     }
     await flush();
     assert.equal(calls.some(c => c.action.startsWith('clipboard-')), false);
+});
+
+test('Ctrl+S belongs to the terminal and never saves the workspace', async () => {
+    const workspace = createWorkspace(); workspace.cards.push(createCard());
+    const { context, calls, document, elements } = await boot(workspace, { terminals: true });
+    const terminal = vm.runInContext('sessions.get(workspace.cards[0].id).terminal', context);
+    // Claude Code sends a queued message at once on Ctrl+X Ctrl+S, so both keys must reach it.
+    for (const key of ['x', 's']) {
+        const { allowTerminal, event } = shortcut(terminal, key);
+        assert.equal(allowTerminal, true);
+        assert.equal(event.prevented, false);
+    }
+    document.dispatch('keydown', { target: elements.get('#viewport'), key: 's', ctrlKey: true, preventDefault() {} });
+    await flush();
+    assert.equal(calls.some(c => c.action === 'save'), false);
+});
+
+test('Ctrl+O reaches the program in a terminal and opens a workspace elsewhere', async () => {
+    const workspace = createWorkspace(); workspace.cards.push(createCard());
+    const { context, document, elements } = await boot(workspace, { terminals: true });
+    const terminal = vm.runInContext('sessions.get(workspace.cards[0].id).terminal', context);
+    let opened = 0;
+    elements.get('#open-workspace').click = () => opened++;
+    const press = target => {
+        let prevented = false;
+        document.dispatch('keydown', { target, key: 'o', ctrlKey: true, preventDefault() { prevented = true; } });
+        return prevented;
+    };
+    assert.equal(shortcut(terminal, 'o').allowTerminal, true);
+    assert.equal(press(canvasTarget('.xterm')), false);
+    assert.equal(opened, 0);
+    assert.equal(press(elements.get('#viewport')), true);
+    assert.equal(opened, 1);
 });
 
 test('live directory events update only the corresponding display and preserve launch folders', async () => {
@@ -4524,11 +4558,11 @@ test('toolbar preferences ignore invalid storage and survive blocked storage', a
     assert.equal(app.elements.get('#create-toolbar').hidden, true);
     assert.doesNotThrow(() => grip.dispatch('keydown', { key: 'ArrowRight' }));
 });
-test('the toolbar tab follows the eight creation tools and the View menu restores the toolbar', () => {
+test('the toolbar tab follows the nine creation tools and the View menu restores the toolbar', () => {
     const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
     const toolbar = html.match(/<div id="create-toolbar"[\s\S]*?<div class="toolbar-tab">([\s\S]*?)<\/div><\/div>/);
     assert.ok(toolbar, 'the tab is the last child of the toolbar, so the tools keep their order');
-    assert.equal([...toolbar[0].split('<div class="toolbar-tab">')[0].matchAll(/<button/g)].length, 8);
+    assert.equal([...toolbar[0].split('<div class="toolbar-tab">')[0].matchAll(/<button/g)].length, 9);
     assert.match(toolbar[1], /id="create-toolbar-grip"[^>]*aria-label="Move toolbar"[\s\S]*?id="create-toolbar-hide"[^>]*aria-label="Hide toolbar"/);
     assert.match(html, /id="view-menu"[\s\S]*?id="create-toolbar-menu"[^>]*role="menuitemcheckbox"[^>]*aria-controls="create-toolbar"/);
 });
@@ -6380,4 +6414,622 @@ test('a browser layout edit keeps the desktop location slots', async () => {
     const sent = JSON.parse(JSON.stringify(calls.find(call => call.action === 'remote-layout-save').payload.workspace));
     assert.deepEqual(sent.locations, board.locations);
     assert.deepEqual(json(context, 'workspaceSnapshot().locations'), board.locations);
+});
+
+/* ---------- Website cards ---------- */
+const website = (text, extra = {}) => ({ id: randomUUID(), type: 'note', x: 100, y: 100, w: 720, h: 520, text, website: true, ...extra });
+// Boots a board with real rectangles for each card, and steps the frame loop by hand.
+async function bootWebsites(items, options = {}) {
+    const board = options.board || createWorkspace();
+    if (!options.board) board.items = items;
+    let time = 0;
+    const booted = await boot(board, options);
+    const { context, elements, document } = booted;
+    const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+    const viewport = elements.get('#viewport');
+    viewport.getBoundingClientRect = () => box(0, 0, 1100, 720);
+    context.performance = { now: () => time };
+    vm.runInContext('window.devicePixelRatio = ' + (options.ratio || 1), context);
+    context.__box = box;
+    // Each card is drawn where its geometry and the camera put it; the page fills it below a 42-pixel bar.
+    const place = () => vm.runInContext(`
+        world.children = world.children.filter(child => child.isConnected);
+        for (const item of canvasStates.flatMap(canvas => canvas.board.items)) {
+            const view = itemViews.get(item.id);
+            if (!view || item.type === 'line') continue;
+            const rect = bar => { const { x, y, z } = workspace.camera; return __box(x + item.x * z, y + (item.y + bar) * z, item.w * z, (item.h - bar) * z); };
+            view.element.getBoundingClientRect = () => rect(0);
+            if (view.site) view.site.content.getBoundingClientRect = () => rect(42);
+        }`, context);
+    document.elementFromPoint = (x, y) => vm.runInContext(`workspace.items.map(item => itemViews.get(item.id)?.site?.content).find(content => { const r = content?.getBoundingClientRect(); return r && ${x} >= r.left && ${x} <= r.right && ${y} >= r.top && ${y} <= r.bottom; }) || null`, context);
+    vm.runInContext('workspace.camera = { x: 0, y: 0, z: 1 }', context);
+    const settle = async (steps = 3) => {
+        for (let step = 0; step < steps; step++) {
+            place(); time += 100;
+            if (!step) for (const mutated of booted.mutations) mutated();
+            for (const frame of booted.frames.splice(0)) frame(time);
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        return booted.calls.filter(call => call.action === 'website-sync').at(-1)?.payload;
+    };
+    return { ...booted, settle, commands: () => booted.calls.filter(call => call.action === 'website-command').map(call => call.payload) };
+}
+
+test('website addresses are completed and limited to plain HTTP and HTTPS', async () => {
+    const { context } = await boot(createWorkspace(), { URL });
+    context.URL = URL;
+    const open = value => vm.runInContext(`websiteUrl(${JSON.stringify(value)})`, context);
+    assert.equal(open(' example.com/docs '), 'https://example.com/docs');
+    assert.equal(open('localhost:3000/app'), 'http://localhost:3000/app');
+    assert.equal(open('127.0.0.1:8080'), 'http://127.0.0.1:8080/');
+    assert.equal(open('example.com:8443'), 'https://example.com:8443/');
+    assert.equal(open('http://example.com'), 'http://example.com/');
+    for (const [value, message] of [['', /Enter a website/], ['file:///C:/x', /Only HTTP/], ['javascript:alert(1)', /Only HTTP/], ['about:blank', /Only HTTP/],
+        ['https://user:pw@example.com', /user name and password/], ['two words', /valid website/], [`https://example.com/${'a'.repeat(5000)}`, /too long/]]) {
+        assert.throws(() => open(value), error => message.test(error.message), value);
+    }
+});
+
+test('imported settings from a browser give website cards bookmarks, searches, and 1Password', async () => {
+    const card = website('https://example.com/');
+    const profiles = [{ id: 'Chrome:Default', browser: 'Chrome', name: 'Home', bookmarks: 0, search: 'Google', onePassword: null },
+        { id: 'Edge:Profile 1', browser: 'Edge', name: 'Work', bookmarks: 2, search: 'Bing', onePassword: '8.1' }];
+    const imported = { bookmarks: [{ title: 'Docs', url: 'https://docs.example/' }, { title: '', url: 'https://b.example/' }],
+        search: { name: 'Bing', url: 'https://www.bing.com/search?q=%s' }, onePassword: '8.1' };
+    let failure = null;
+    const { context, elements, calls } = await bootWebsites([card], { URL, respond: (action, payload) => {
+        if (action !== 'website-settings') return undefined;
+        if (payload.action === 'profiles') return { profiles };
+        if (payload.action === 'library') return { bookmarks: [], search: null, onePassword: null };
+        if (payload.action === 'import') return failure || imported;
+        return undefined;
+    } });
+    context.URL = URL; context.id = card.id;
+    const settings = () => JSON.parse(JSON.stringify(calls.filter(call => call.action === 'website-settings').at(-1).payload));
+    const target = value => vm.runInContext(`websiteTarget(${JSON.stringify(value)})`, context);
+    assert.equal(elements.get('#browser-setup').hidden, false);
+    assert.equal(target('two words'), 'https://www.google.com/search?q=two%20words', 'Google is used until an engine is imported');
+    assert.equal(vm.runInContext('itemViews.get(id).site.password.hidden', context), true);
+
+    // The profile with 1Password is chosen first, and each part can be left out.
+    await vm.runInContext('openBrowserImport()', context);
+    assert.equal(elements.get('#browser-dialog').open, true);
+    assert.equal(elements.get('#browser-profile').value, 'Edge:Profile 1');
+    assert.equal(elements.get('#browser-one-password').checked, true);
+    elements.get('#browser-profile').value = 'Chrome:Default';
+    vm.runInContext('renderBrowserProfile()', context);
+    assert.deepEqual(['bookmarks', 'search', 'one-password'].map(name => elements.get(`#browser-${name}`).checked), [false, true, false]);
+    elements.get('#browser-profile').value = 'Edge:Profile 1';
+    vm.runInContext('renderBrowserProfile()', context);
+    failure = { error: '1Password could not be added.' };
+    await vm.runInContext('importFromBrowser()', context);
+    assert.equal(elements.get('#browser-dialog').open, true);
+    assert.match(elements.get('#browser-error').textContent, /could not be added/);
+    failure = null;
+    await vm.runInContext('importFromBrowser()', context);
+    assert.deepEqual(settings(), { action: 'import', profile: 'Edge:Profile 1', bookmarks: true, search: true, onePassword: true });
+    assert.equal(elements.get('#browser-dialog').open, false);
+    const matches = value => vm.runInContext(`matchingBookmarks(${JSON.stringify(value)}).map(bookmark => bookmark.url)`, context).join(' ');
+    assert.equal(matches('DOC'), 'https://docs.example/');
+    assert.equal(matches('b'), 'https://b.example/', 'the scheme and other sites do not match');
+    assert.equal(matches('example'), 'https://docs.example/ https://b.example/');
+    assert.equal(matches('docs missing'), ''); assert.equal(matches(' '), '');
+    assert.equal(vm.runInContext('itemViews.get(id).site.password.hidden', context), false);
+
+    for (const [value, url] of [['two words', 'two%20words'], ['rust', 'rust'], ['what is a/b?', 'what%20is%20a%2Fb%3F'], ['$& cost', '%24%26%20cost']]) {
+        assert.equal(target(value), `https://www.bing.com/search?q=${url}`, value);
+    }
+    for (const [value, url] of [['example.com/a b', 'https://example.com/a%20b'], ['localhost', 'http://localhost/'], ['localhost:3000', 'http://localhost:3000/'], ['intranet/', 'https://intranet/'], ['http://intranet', 'http://intranet/']]) {
+        assert.equal(target(value), url, value);
+    }
+    assert.throws(() => target(''), /Enter a website/);
+    assert.throws(() => target('file:///C:/x'), /Only HTTP/);
+});
+
+test('words in an address bar are searched with Google, and addresses are opened', async () => {
+    const { context } = await bootWebsites([website('https://example.com/')], { URL });
+    context.URL = URL;
+    const target = value => vm.runInContext(`websiteTarget(${JSON.stringify(value)})`, context);
+    for (const words of ['weather', 'node.js tutorial', 'TCP/IP basics', 'site:github.com', '3.14', 'a@b.com', '50.5%', 'อากาศวันนี้', 'c++: templates']) {
+        assert.equal(target(words), `https://www.google.com/search?q=${encodeURIComponent(words)}`, words);
+    }
+    assert.equal(target('? example.com'), 'https://www.google.com/search?q=example.com');
+    for (const [value, url] of [['example.com', 'https://example.com/'], ['node.js', 'https://node.js/'], ['localhost:3000', 'http://localhost:3000/'], ['127.0.0.1', 'http://127.0.0.1/'], ['intranet/', 'https://intranet/']]) assert.equal(target(value), url);
+    assert.throws(() => target('javascript:alert(1)'), /Only HTTP/);
+    assert.throws(() => target('https://user:pw@example.com'), /user name and password/);
+});
+
+test('an address bar suggests searches from Google, only for words and only while the setting is on', async () => {
+    const card = website('https://example.com/');
+    let answer = async () => ({ suggestions: [] });
+    const { context, elements, calls } = await bootWebsites([card], { URL, respond: (action, payload) => (action === 'website-settings' && payload.action === 'suggest' ? answer(payload.text) : undefined) });
+    context.URL = URL; context.id = card.id;
+    let timers = [];
+    context.setTimeout = callback => timers.push(callback); context.clearTimeout = () => { timers = []; };
+    const address = vm.runInContext('itemViews.get(id).site.address', context);
+    const list = vm.runInContext('itemViews.get(id).site.address.getAttribute("aria-controls")', context);
+    const bar = vm.runInContext('itemViews.get(id).element', context).children[0], rows = () => bar.children.find(child => child.id === list).children;
+    const titles = () => rows().map(row => row.children[1].textContent);
+    const chosen = () => rows().findIndex(row => row.getAttribute('aria-selected') === 'true');
+    const type = async text => { address.value = text; address.dispatch('input'); for (const timer of timers.splice(0)) await timer(); };
+    const key = name => address.dispatch('keydown', { key: name, stopImmediatePropagation() { this.stopPropagation(); } });
+    const asked = () => calls.filter(call => call.payload?.action === 'suggest').map(call => call.payload.text);
+
+    answer = async () => ({ suggestions: ['rust', 'rust lang', 'rust game'] });
+    await type('rust');
+    assert.deepEqual(asked(), ['rust']);
+    assert.deepEqual(titles(), ['rust', 'rust lang', 'rust game'], 'the typed words come first, once');
+    assert.equal(rows()[0].children[2].textContent, 'Search with Google');
+    assert.equal(chosen(), 0);
+    key('ArrowDown');
+    assert.equal(address.value, 'rust lang'); assert.equal(chosen(), 1);
+    key('ArrowUp');
+    assert.equal(address.value, 'rust');
+    key('ArrowUp'); key('Escape');
+    assert.equal(address.value, 'rust', 'Escape brings the typed words back'); assert.equal(rows().length, 0);
+
+    // An answer that arrives after the list closed, or without a connection, changes nothing.
+    let finish; answer = () => new Promise(resolve => { finish = resolve; });
+    address.value = 'late'; address.dispatch('input');
+    const waiting = timers.splice(0)[0]();
+    key('Escape'); finish({ suggestions: ['late show'] }); await waiting;
+    assert.equal(rows().length, 0);
+    answer = () => Promise.reject(new Error('offline'));
+    await type('offline');
+    assert.deepEqual(titles(), ['offline']);
+
+    // Addresses are not sent, but can be searched for on purpose.
+    const before = asked().length;
+    for (const text of ['node.js', 'https://example.com/secret?token=1', 'localhost:3000', '']) await type(text);
+    assert.equal(asked().length, before);
+    await type('node.js');
+    assert.deepEqual(rows().map(row => row.children[2].textContent), ['Open website', 'Search with Google']);
+
+    elements.get('#search-suggestions').onclick();
+    assert.equal(elements.get('#search-suggestions').getAttribute('aria-checked'), 'false');
+    await type('private');
+    elements.get('#search-suggestions').onclick();
+    vm.runInContext("showWebsiteLibrary({ bookmarks: [], search: { name: 'Bing', url: 'https://www.bing.com/search?q=%s' }, onePassword: null })", context);
+    await type('private');
+    assert.equal(asked().length, before, 'off, or with another engine, nothing is sent to Google');
+    assert.equal(rows()[0].children[2].textContent, 'Search with Bing');
+});
+
+for (const platform of ['win32', 'darwin']) test(`a website is live only while it rests fully in view with nothing above it (${platform})`, async () => {
+    const card = website('https://example.com/');
+    const { context, elements, settle, document, frames } = await bootWebsites([card], { ratio: 1.5, platform });
+    context.URL = URL; context.id = card.id;
+    assert.equal((await settle(1)), undefined, 'a page waits until its card holds still');
+    let sync = await settle();
+    // Physical pixels, rounded inwards so the page never covers the card's edge.
+    assert.deepEqual(JSON.parse(JSON.stringify(sync.pages)), [{ id: card.id, url: 'https://example.com/', view: { x: 150, y: 213, w: 1080, h: 717, zoom: 1 } }]);
+    const hidden = async (name, change, restore) => {
+        vm.runInContext(change, context);
+        sync = await settle();
+        assert.equal(sync.pages.length, 1, `${name} keeps the page open`);
+        assert.equal(sync.pages[0].view, null, name);
+        vm.runInContext(restore, context);
+        assert.ok((await settle()).pages[0].view, `${name} ended`);
+    };
+    await hidden('partly out of view', 'workspace.camera.x = -200', 'workspace.camera.x = 0');
+    await hidden('below half zoom', 'workspace.camera.z = .49', 'workspace.camera.z = 1');
+    await hidden('a drag', 'activeDrags++', 'activeDrags--');
+    await hidden('a drawing tool', "setTool('rect')", "setTool('select')");
+    await hidden('a note above', "addItem({ ...makeItem('note', { x: 300, y: 300, w: 90, h: 90 }), id: 'above' })", "removeItems(['above'])");
+    await hidden('a line across', "addItem({ id: 'line', type: 'line', start: { x: 0, y: 300 }, end: { x: 1000, y: 320 }, arrow: false })", "removeItems(['line'])");
+    elements.get('#info-dialog').showModal();
+    assert.equal((await settle()).pages[0].view, null, 'a dialog');
+    elements.get('#info-dialog').close();
+    // A note below the card, and a line that passes beside it, do not matter.
+    vm.runInContext("addItem({ ...makeItem('note', { x: 300, y: 300, w: 90, h: 90 }), id: 'below' }); select(id); addItem({ id: 'beside', type: 'line', start: { x: 0, y: 700 }, end: { x: 1000, y: 700 }, arrow: false })", context);
+    assert.ok((await settle()).pages[0].view);
+    // Once everything rests, the checks stop until something changes.
+    await settle(6);
+    assert.equal(frames.length, 0);
+    // Something this code does not know about still takes the pointer there.
+    document.elementFromPoint = () => new Element();
+    assert.equal((await settle()).pages[0].view, null);
+});
+
+test('website cards save their current address, survive undo, and close their page with the card', async () => {
+    const card = website('https://example.com/');
+    const { context, event, settle, calls } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    await settle();
+    vm.runInContext('recordChange(() => { findItem(id).x = 120; })', context);
+    event({ type: 'website', id: card.id, url: 'https://example.com/next', title: 'Next', back: true, forward: false });
+    event({ type: 'website', id: card.id, snapshot: 'data:image/jpeg;base64,AAAA' });
+    vm.runInContext('undo()', context);
+    assert.equal(json(context, 'findItem(id).x'), 100);
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(saved.items, [{ ...card, text: 'https://example.com/next' }], 'undo keeps the open page, and pictures are not saved');
+    vm.runInContext('select(id); duplicateSelection()', context);
+    assert.deepEqual(json(context, 'workspace.items.map(item => [item.text, item.website])'), [['https://example.com/next', true], ['https://example.com/next', true]]);
+    vm.runInContext('undo(); closeWebsite(findItem(id))', context);
+    assert.deepEqual([...(await settle()).pages], []);
+    vm.runInContext('undo()', context);
+    assert.equal((await settle()).pages[0].url, 'https://example.com/next');
+    context.saved = saved;
+    vm.runInContext('loadWorkspace(saved)', context);
+    await settle(1);
+    assert.deepEqual([...calls.filter(call => call.action === 'website-sync').at(-1).payload.pages], [], 'opening a workspace closes the previous pages');
+});
+
+test('website cards have no style options or text editing, and Enter types in the page', async () => {
+    const card = website('https://example.com/');
+    const { context, elements, settle, commands, document } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    vm.runInContext('select(id); startEditing(id); setItemColor("red")', context);
+    assert.equal(elements.get('#style-toolbar').hidden, true);
+    assert.equal(json(context, 'editing'), null);
+    assert.equal(json(context, '"color" in findItem(id)'), false);
+    assert.deepEqual(json(context, 'ITEM_DEFAULTS[itemKind(findItem(id))].min'), [320, 200]);
+    await settle();
+    document.dispatch('keydown', { key: 'Enter', target: canvasTarget('#viewport') });
+    await settle();
+    assert.deepEqual(commands().map(({ id, action }) => ({ id, action })), [{ id: card.id, action: 'focus' }]);
+    assert.equal(elements.get('#focus-toggle').disabled, false);
+    vm.runInContext('toggleFocus()', context);
+    assert.equal(json(context, 'focused'), card.id);
+    assert.equal(json(context, 'itemViews.get(id).element.classList.contains("focused")'), true);
+    assert.equal(json(context, '"focused" in (workspaceSnapshot().canvases?.[0] || {})'), false, 'older versions only expect a terminal here');
+    // Closing the focused card leaves Focus.
+    vm.runInContext('closeWebsite(findItem(id))', context);
+    assert.equal(json(context, 'focused'), null);
+});
+
+test('blocked requests and failures are explained in the card', async () => {
+    const card = website('https://example.com/');
+    const { context, event, settle, commands } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    await settle();
+    const shown = () => json(context, `({ notice: itemViews.get(id).site.notice.hidden ? null : itemViews.get(id).site.noticeText.textContent, open: !itemViews.get(id).site.noticeOpen.hidden, message: itemViews.get(id).site.message.textContent })`);
+    event({ type: 'website', id: card.id, blocked: 'popup', target: 'https://other.example/' });
+    assert.deepEqual([shown().notice, shown().open], ['Blocked a new window.', true]);
+    vm.runInContext('itemViews.get(id).site.noticeOpen.dispatch("click")', context);
+    await settle();
+    assert.deepEqual({ ...commands().find(command => command.action === 'navigate') }, { id: card.id, action: 'navigate', url: 'https://other.example/' });
+    assert.equal(json(context, 'findItem(id).text'), 'https://other.example/');
+    for (const [blocked, detail, text] of [['permission', 'the camera', /access to the camera/], ['download', null, /download/], ['scheme', null, /another app/], ['address', null, /not HTTP/], ['certificate', null, /certificate/], ['load', 'No route to host.', /could not be opened: No route to host\./]]) {
+        event({ type: 'website', id: card.id, blocked, detail });
+        assert.match(shown().notice, text); assert.equal(shown().open, false);
+    }
+    event({ type: 'website', id: card.id, failed: 'The page stopped working.' });
+    assert.equal(shown().message, 'The page stopped working. Select Reload to try again.');
+    assert.equal((await settle()).pages.length, 0, 'a failed page is not reopened by itself');
+    vm.runInContext('reloadWebsite(findItem(id))', context);
+    assert.equal((await settle()).pages[0].url, 'https://other.example/');
+});
+
+test('an offloaded website closes its page and opens again only when asked', async () => {
+    const card = website('https://example.com/');
+    const { context, event, settle, commands } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    const click = name => vm.runInContext(`itemViews.get(id).site.${name}.dispatch("click")`, context);
+    const shown = () => json(context, `(({ site }) => ({ label: site.offload.title, offload: !site.offload.disabled, reload: !site.reload.disabled, picture: !site.picture.hidden, message: site.message.textContent }))(itemViews.get(id))`);
+    vm.runInContext('renderWebsite(findItem(id))', context);
+    assert.equal(shown().offload, false, 'there is no page to offload yet');
+    assert.equal((await settle()).pages.length, 1);
+    event({ type: 'website', id: card.id, url: 'https://example.com/next', loading: false, back: true, snapshot: 'data:image/jpeg;base64,AAAA' });
+    const offload = async () => {
+        click('offload');
+        assert.equal((await settle(5)).pages.length, 0, 'the page stays closed while its card is in view');
+        assert.deepEqual({ ...shown(), message: '' }, { label: 'Resume website', offload: true, reload: true, picture: false, message: '' });
+        assert.match(shown().message, /^Offloaded/);
+    };
+    await offload();
+    event({ type: 'website', id: card.id, snapshot: 'data:image/jpeg;base64,BBBB', failed: 'Late.' });
+    assert.match(shown().message, /^Offloaded/, 'a late event from the closed page changes nothing');
+    assert.equal(shown().picture, false);
+    click('offload');
+    assert.equal((await settle()).pages[0].url, 'https://example.com/next');
+    assert.equal(shown().label, 'Offload website to free memory');
+    await offload();
+    click('reload');
+    assert.equal((await settle()).pages.length, 1);
+    assert.equal(commands().some(command => command.action === 'reload'), false, 'a page that opens again needs no reload');
+    click('reload');
+    await settle();
+    assert.equal(commands().at(-1).action, 'reload');
+    await offload();
+    vm.runInContext('enterWebsite(findItem(id))', context);
+    assert.equal((await settle()).pages.length, 1);
+    await offload();
+    vm.runInContext(`navigateWebsite(findItem(id), 'other.example')`, context);
+    assert.equal((await settle()).pages[0].url, 'https://other.example/');
+});
+
+test('tabs in a card are pages of their own, listed along the top or down the left side', async () => {
+    const card = website('https://a.example/');
+    const { context, event, settle, elements } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    const run = script => vm.runInContext(script, context);
+    const tabs = () => json(context, '[findItem(id).text, (findItem(id).tabs || []).map(tab => tab.url), websiteTabs(findItem(id)).findIndex(tab => tab.id === websiteTabId(findItem(id)))]');
+    const pages = async () => JSON.parse(JSON.stringify((await settle()).pages)).map(({ id, url, view }) => [id, url, !!view]);
+    await settle();
+    assert.equal(json(context, 'itemViews.get(id).site.strip.hidden'), true, 'one tab needs no list');
+
+    // A new tab is listed and shown at once, empty, and the page behind it is no longer live.
+    const press = key => { context.key = key; run("itemViews.get(id).site.address.dispatch('keydown', { key })"); };
+    run('startWebsiteTab(findItem(id))');
+    const listed = () => json(context, "itemViews.get(id).site.tabList.children.map(tab => tab.children[0].textContent + (tab.classList.contains('active') ? '*' : ''))");
+    const address = () => json(context, 'itemViews.get(id).site.address.value');
+    assert.equal(json(context, 'itemViews.get(id).site.strip.hidden'), false);
+    assert.deepEqual(listed(), ['a.example', 'New tab*']);
+    assert.equal(address(), '');
+    assert.match(json(context, 'itemViews.get(id).site.message.textContent'), /^Search Google or enter an address/);
+    assert.deepEqual(await pages(), [[card.id, 'https://a.example/', false]]);
+    run('startWebsiteTab(findItem(id))');
+    assert.equal(listed().length, 2, 'a card has one empty tab');
+    // It keeps what was typed while another tab is shown, and is not saved.
+    run("itemViews.get(id).site.address.value = 'half'; itemViews.get(id).site.address.dispatch('input', {}); websiteTabShortcut(findItem(id), 'NextTab'); itemViews.get(id).site.address.dispatch('blur', {})");
+    assert.deepEqual(listed(), ['a.example*', 'New tab']);
+    assert.equal(address(), 'https://a.example/');
+    assert.deepEqual(await pages(), [[card.id, 'https://a.example/', true]]);
+    assert.equal(json(context, 'workspaceSnapshot().items[0].tabs ?? null'), null);
+    run('closeWebsiteTab(findItem(id))');
+    assert.match(elements.get('#toast').textContent, /Enter an address in the new tab first/);
+    assert.equal(listed().length, 2);
+    run("websiteTabShortcut(findItem(id), 'PreviousTab')");
+    assert.equal(address(), 'half');
+    run("websiteTabShortcut(findItem(id), 'w')");
+    assert.deepEqual(listed(), ['a.example*']);
+    assert.equal(json(context, 'itemViews.get(id).site.strip.hidden'), true);
+    run("startWebsiteTab(findItem(id)); itemViews.get(id).site.address.value = 'file:///C:/'"); press('Enter');
+    assert.match(elements.get('#toast').textContent, /Only HTTP/);
+    run("itemViews.get(id).site.address.value = 'b.example'"); press('Enter');
+    assert.deepEqual(tabs(), ['https://b.example/', ['https://a.example/', 'https://b.example/'], 1]);
+    const second = `${card.id}-${json(context, 'findItem(id).tab')}`;
+    assert.deepEqual(await pages(), [[card.id, 'https://a.example/', false], [second, 'https://b.example/', true]]);
+    assert.equal(json(context, 'itemViews.get(id).site.strip.hidden'), false);
+
+    // A page behind keeps its own address and title; the card shows the page in front.
+    event({ type: 'website', id: card.id, url: 'https://a.example/next', title: 'Page A' });
+    assert.deepEqual(tabs(), ['https://b.example/', ['https://a.example/next', 'https://b.example/'], 1]);
+    assert.deepEqual(json(context, 'itemViews.get(id).site.tabList.children.map(tab => [tab.children[0].textContent, tab.children[0].attributes.get("aria-selected")])'), [['Page A', 'false'], ['b.example', 'true']]);
+
+    // Shortcuts pressed in a page switch, open, and close tabs.
+    event({ type: 'website', id: second, shortcut: 'NextTab' });
+    assert.equal(tabs()[0], 'https://a.example/next');
+    assert.deepEqual((await pages()).map(page => page[2]), [true, false], 'the tab behind keeps its page');
+    event({ type: 'website', id: card.id, shortcut: 'PreviousTab' });
+    assert.equal(tabs()[0], 'https://b.example/');
+    event({ type: 'website', id: second, blocked: 'popup', target: 'https://c.example/' });
+    run("itemViews.get(id).site.noticeTab.dispatch('click')");
+    assert.deepEqual(tabs(), ['https://c.example/', ['https://a.example/next', 'https://b.example/', 'https://c.example/'], 2]);
+
+    // The side is saved, undo keeps the open tabs, and a copy has pages of its own.
+    run('toggleWebsiteTabSide(findItem(id))');
+    assert.equal(json(context, 'itemViews.get(id).site.main.classList.contains("vertical")'), true);
+    run('recordChange(() => { findItem(id).x = 120; }); closeWebsiteTab(findItem(id), findItem(id).tabs[1].id); undo()');
+    assert.deepEqual(tabs(), ['https://c.example/', ['https://a.example/next', 'https://c.example/'], 1]);
+    const saved = json(context, 'workspaceSnapshot()').items[0];
+    assert.equal(saved.tabSide, 'left');
+    assert.deepEqual(Object.keys(saved.tabs[0]), ['id', 'url']);
+    run('select(id); duplicateSelection(); setWebsiteAddress(workspace.items[1], "https://copy.example/")');
+    assert.equal(tabs()[0], 'https://c.example/');
+    run('removeItems([workspace.items[1].id])');
+
+    // Closing the tab in front shows its neighbor, and closing the only one closes the card.
+    event({ type: 'website', id: json(context, 'websiteKey(findItem(id))'), shortcut: 'w' });
+    assert.deepEqual(tabs(), ['https://a.example/next', ['https://a.example/next'], 0]);
+    assert.deepEqual(await pages(), [[card.id, 'https://a.example/', true]]);
+    // A closed tab's page ID is not used again.
+    const used = json(context, 'websiteTabSerial');
+    run("openWebsiteTab(findItem(id), 'd.example')");
+    assert.ok(json(context, 'findItem(id).tab') > used);
+    run('closeWebsiteTab(findItem(id)); closeWebsiteTab(findItem(id))');
+    assert.deepEqual(await pages(), []);
+    run('undo()');
+    assert.equal(tabs()[0], 'https://a.example/next');
+});
+
+test('tabs behind give up their page before a visible one is refused, and Offload closes them all', async () => {
+    const urls = Array.from({ length: 9 }, (_, index) => `https://example.com/${index}`);
+    const card = website(urls[8], { tabs: urls.map((url, id) => ({ id, url })), tab: 8 });
+    const { context, settle } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    assert.equal((await settle()).pages.length, 1, 'a restored tab opens only when it is chosen');
+    for (let id = 0; id < 8; id++) { vm.runInContext(`showWebsiteTab(findItem(id), ${id})`, context); await settle(4); }
+    const { pages } = await settle();
+    assert.equal(pages.length, 8);
+    assert.equal(pages.some(page => page.id === `${card.id}-8`), false, 'the tab unused longest closed');
+    vm.runInContext('offloadWebsite(findItem(id))', context);
+    assert.equal((await settle()).pages.length, 0);
+});
+
+test('Ctrl+T, Ctrl+W, and Ctrl+Tab act on the selected website, and never on a terminal', async () => {
+    const card = website('https://a.example/', { tabs: [{ id: 0, url: 'https://a.example/' }, { id: 1, url: 'https://b.example/' }], tab: 0 });
+    const { context, document } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    const press = (key, values = {}, target = canvasTarget('#viewport')) => {
+        let prevented = false;
+        document.dispatch('keydown', { key, ctrlKey: true, target, preventDefault() { prevented = true; }, ...values });
+        return prevented;
+    };
+    assert.equal(press('Tab'), false, 'no website is selected');
+    vm.runInContext('select(id)', context);
+    assert.equal(press('w', {}, canvasTarget('.xterm')), false);
+    assert.equal(press('Tab'), true);
+    assert.equal(json(context, 'findItem(id).text'), 'https://b.example/');
+    assert.equal(press('Tab', { shiftKey: true }), true);
+    assert.equal(json(context, 'findItem(id).text'), 'https://a.example/');
+    assert.equal(press('t'), true);
+    assert.equal(json(context, 'emptyTabShown(findItem(id))'), true);
+    assert.equal(press('w', { repeat: true }), true);
+    assert.equal(json(context, 'emptyTabShown(findItem(id))'), true, 'a held key closes nothing');
+    assert.equal(press('w'), true);
+    assert.equal(json(context, 'emptyTabs.size'), 0);
+    assert.equal(json(context, 'findItem(id).tabs.length'), 2);
+    assert.equal(press('w'), true);
+    assert.deepEqual(json(context, 'findItem(id).tabs'), [{ id: 1, url: 'https://b.example/' }]);
+});
+
+test('at most eight websites are open; hidden canvases give up the one unused longest', async () => {
+    const board = twoCanvases();
+    board.cards = []; board.items = Array.from({ length: 10 }, (_, index) => website(`https://example.com/${index}`));
+    board.canvases.forEach((canvas, index) => { canvas.cardIds = []; delete canvas.selected; canvas.itemIds = board.items.slice(index * 9, index * 9 + 9).map(item => item.id); canvas.camera = { x: 0, y: 0, z: 1 }; });
+    board.items.forEach((item, index) => { item.x = index * 2000; });
+    const { context, settle } = await bootWebsites(null, { board });
+    context.URL = URL;
+    let sync;
+    for (let index = 0; index < 9; index++) { vm.runInContext(`workspace.camera.x = 100 - ${index * 2000}`, context); sync = await settle(4); }
+    assert.equal(sync.pages.length, 8);
+    assert.match(json(context, 'itemViews.get(workspace.items[8].id).site.message.textContent'), /8 websites are already open/);
+    vm.runInContext(`switchCanvas('canvas-1'); workspace.camera = { x: 100 - 18000, y: 0, z: 1 }`, context);
+    sync = await settle(4);
+    assert.equal(sync.pages.length, 8);
+    assert.deepEqual([...sync.pages].map(page => page.url).filter(url => /\/[09]$/.test(url)), ['https://example.com/9']);
+});
+
+test('browsers, SSH, and other platforms show a placeholder and open no page', async () => {
+    for (const [options, text] of [[{ remote: true }, /open in the desktop app/], [{ platform: 'linux' }, /on Windows and macOS only/]]) {
+        const card = website('https://example.com/');
+        const { context, settle, elements } = await bootWebsites([card], options);
+        context.URL = URL; context.id = card.id;
+        vm.runInContext('renderWebsite(findItem(id)); select(id); toggleFocus()', context);
+        assert.equal(await settle(), undefined);
+        assert.match(json(context, 'itemViews.get(id).site.message.textContent'), text);
+        assert.equal(json(context, 'focused'), null);
+        assert.equal(elements.get('#focus-toggle').disabled, true);
+        assert.deepEqual(json(context, 'workspaceSnapshot().items'), [card], 'the card is kept as it was');
+    }
+});
+
+test('app shortcuts pressed in a page reach the canvas', async () => {
+    const card = website('https://example.com/');
+    const { context, event, settle, elements } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    await settle();
+    const sent = [];
+    context.KeyboardEvent = class { constructor(type, values) { Object.assign(this, { type }, values); } };
+    elements.get('#viewport').dispatchEvent = event => sent.push([event.key, event.ctrlKey, event.shiftKey]);
+    event({ type: 'website', id: card.id, focused: true });
+    assert.equal(json(context, 'selected'), card.id, 'a click in a page selects its card');
+    event({ type: 'website', id: card.id, shortcut: 'l' });
+    assert.equal(json(context, 'itemViews.get(id).site.address.focusCount'), 1);
+    event({ type: 'website', id: card.id, shortcut: 'e' });
+    assert.ok(elements.get('#viewport').focusCount);
+    event({ type: 'website', id: card.id, shortcut: 'f' });
+    event({ type: 'website', id: card.id, shortcut: 'PageDown' });
+    assert.deepEqual(sent, [['f', true, true], ['PageDown', true, true]]);
+});
+
+test('F12 opens the developer tools of the website in use, and nothing else', async () => {
+    const card = website('https://example.com/');
+    const { context, event, elements, settle, commands, document } = await bootWebsites([card]);
+    context.URL = URL; context.id = card.id;
+    const press = (target = canvasTarget('#viewport'), values = {}) => {
+        let prevented = false;
+        document.dispatch('keydown', { key: 'F12', target, preventDefault() { prevented = true; }, ...values });
+        return prevented;
+    };
+    assert.equal(press(), false, 'no website is selected');
+    vm.runInContext('select(id)', context);
+    assert.equal(press(), true);
+    assert.match(elements.get('#toast').textContent, /Open this website first/);
+    assert.deepEqual(commands(), []);
+    await settle();
+    assert.equal(press(canvasTarget('.xterm')), false, 'a terminal keeps the key');
+    assert.equal(press(undefined, { shiftKey: true }), false);
+    assert.equal(press(undefined, { repeat: true }), true);
+    assert.deepEqual(commands(), []);
+    assert.equal(press(), true);
+    const focusCount = elements.get('#viewport').focusCount;
+    event({ type: 'website', id: card.id, shortcut: 'F12' });
+    await settle();
+    assert.deepEqual(commands().map(({ id, action }) => ({ id, action })), Array(2).fill({ id: card.id, action: 'devtools' }));
+    assert.equal(elements.get('#viewport').focusCount, focusCount, 'the page keeps the keyboard');
+    // macOS cannot open its inspector, so the card says where to find the page.
+    event({ type: 'website', id: card.id, inspectable: true });
+    assert.match(json(context, 'itemViews.get(id).site.noticeText.textContent'), /Safari/);
+    event({ type: 'website', id: card.id, inspectable: false });
+    assert.match(json(context, 'itemViews.get(id).site.noticeText.textContent'), /macOS 13\.3/);
+});
+
+test('the footer hints at F12 while a website is selected or in Focus', async () => {
+    for (const [platform, usual] of [['win32', /^Drag to explore/], ['darwin', /^Drag or two-finger scroll/], ['linux', /^Drag to explore/]]) {
+        const card = website('https://example.com/');
+        const { context, elements } = await bootWebsites([card], { platform });
+        context.id = card.id;
+        const hint = () => elements.get('#footer-hint').textContent;
+        const inspect = platform === 'linux' ? usual : /F12/;
+        assert.match(hint(), usual);
+        vm.runInContext('select(id)', context);
+        assert.match(hint(), inspect);
+        vm.runInContext('setSelection([])', context);
+        assert.match(hint(), usual);
+        vm.runInContext('setFocus(id)', context);
+        assert.match(hint(), inspect);
+        vm.runInContext('closeWebsite(findItem(id))', context);
+        assert.match(hint(), usual);
+    }
+});
+
+test('a pinned website stays live in the dock while the canvas moves, zooms, or shows Focus', async () => {
+    const board = splitBoard(0, 700), [a, b] = board.cards.map(card => card.id), card = website('https://example.com/', { x: 1500 });
+    board.items.push(card);
+    const { context, elements, settle, document } = await bootWebsites(null, { board });
+    dockRects(elements);
+    context.URL = URL; context.ids = [a, b]; context.id = card.id;
+    const site = expression => vm.runInContext(`itemViews.get(id).${expression}`, context);
+    assert.equal(await settle(), undefined, 'out of view on the canvas');
+    site('site.pin.dispatch("click")');
+    assert.deepEqual(json(context, 'dock'), { width: .35, layout: { cardId: card.id } });
+    assert.equal(site('element.parentElement'), elements.get('#dock'));
+    assert.equal(site('site.pin').attributes.get('aria-pressed'), 'true');
+    const ghost = elements.get('#world').children.find(child => child.className === 'pinned-ghost');
+    assert.deepEqual([ghost.textContent, ghost.style.left], ['example.com · pinned', '1500px']);
+    // The page fills its pane of the dock below the bar.
+    const pane = { left: 8, top: 50, width: 369, height: 662, right: 377, bottom: 712 };
+    context.__pane = pane;
+    vm.runInContext('__box = (left, top, width, height) => __pane', context);
+    document.elementFromPoint = () => site('site.content');
+    const view = async () => (await settle(4)).pages.find(page => page.id === card.id).view;
+    const expected = { x: 8, y: 50, w: 369, h: 662, zoom: 1 };
+    const same = async message => assert.deepEqual(JSON.parse(JSON.stringify(await view())), expected, message);
+    await same('live in the dock');
+    vm.runInContext('workspace.camera = { x: -4000, y: 900, z: .4 }', context);
+    await same('the camera does not matter');
+    vm.runInContext('setFocus(ids[0], { type: false })', context);
+    await same('Focus shows beside the dock');
+    vm.runInContext('setFocus(null); select(id)', context);
+    vm.runInContext('toggleFocus()', context);
+    assert.equal(json(context, 'focused'), null, 'a pinned website has no Focus of its own');
+    vm.runInContext('unpinTerminal(id)', context);
+    assert.equal(json(context, 'dock'), null);
+    assert.equal(site('element.parentElement'), elements.get('#world'));
+    assert.equal(site('element.classList.contains("pinned")'), false);
+});
+
+test('pinned websites are saved beside the dock older versions read, restored, and leave it when closed', async () => {
+    const board = splitBoard(0, 700), [a] = board.cards.map(card => card.id), card = website('https://example.com/');
+    board.items.push(card);
+    const { context, elements } = await bootWebsites(null, { board, respond: (action, payload) => action === 'remote-layout-save' ? { workspace: payload.workspace } : null });
+    context.URL = URL; context.ids = [a]; context.id = card.id;
+    vm.runInContext('pinTerminal(id); pinTerminal(ids[0], id, "right")', context);
+    const layout = { orientation: 'row', children: [{ cardId: card.id }, { cardId: a }], sizes: [.5, .5] };
+    const saved = json(context, 'workspaceSnapshot()');
+    assert.deepEqual(saved.canvases[0].dock, { width: .35, layout: { cardId: a } });
+    assert.deepEqual(saved.canvases[0].websiteDock, { width: .35, layout });
+    // A browser's layout edit keeps this desktop's pins.
+    vm.runInContext('layoutDigest = async () => "digest"', context);
+    context.command = { action: 'layout', base: 'digest', workspace: structuredClone(saved) };
+    delete context.command.workspace.canvases[0].websiteDock;
+    await vm.runInContext('applyBrowserLayout(command, titleEpoch)', context);
+    assert.deepEqual(json(context, 'workspaceSnapshot().canvases[0].websiteDock.layout'), layout);
+    // Reopening pins both again, and a file that an older version saved keeps the terminal pinned.
+    context.saved = saved;
+    vm.runInContext('loadWorkspace(saved)', context);
+    assert.deepEqual(json(context, 'dock.layout'), layout);
+    assert.equal(vm.runInContext('itemViews.get(id).element.parentElement', context), elements.get('#dock'));
+    context.older = structuredClone(saved); delete context.older.canvases[0].websiteDock;
+    vm.runInContext('loadWorkspace(older)', context);
+    assert.deepEqual(json(context, 'dock.layout'), { cardId: a });
+    // Closing leaves the room to the terminal; undo returns the card to the canvas.
+    vm.runInContext('loadWorkspace(saved); closeWebsite(findItem(id))', context);
+    assert.deepEqual(json(context, 'dock.layout'), { cardId: a });
+    assert.equal(json(context, 'workspaceSnapshot().canvases[0].websiteDock ?? null'), null);
+    vm.runInContext('undo()', context);
+    assert.deepEqual([json(context, 'isPinned(id)'), vm.runInContext('itemViews.get(id).element.parentElement', context) === elements.get('#world')], [false, true]);
 });

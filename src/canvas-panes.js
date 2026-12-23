@@ -216,8 +216,11 @@ function renderCanvasPreview(preview, canvas, box) {
     for (const item of items) {
         const itemView = itemViews.get(item.id);
         if (!itemView) continue;
-        const home = item.type === 'line' ? lines : scene;
+        const pane = isWebsite(item) && dockLayout.panes.get(item.id);
+        const home = item.type === 'line' ? lines : pane ? panel : scene;
         if (itemView.element.parentElement !== home) home.append(itemView.element);
+        itemView.element.classList.toggle('pinned', !!pane);
+        if (pane) placeDockCard(itemView.element, pane, false);
         itemView.element.style.display = '';
         itemView.element.classList.toggle('selected', canvas.selection.has(item.id));
     }
@@ -227,7 +230,7 @@ function renderCanvasPreview(preview, canvas, box) {
 function renderPreviewDockLabels({ ghosts, tabs, scene, panel }, canvas, pinned, panes) {
     for (const [id, ghost] of ghosts) if (!pinned.has(id)) { ghost.remove(); ghosts.delete(id); }
     for (const [id, strip] of tabs) if (!panes.has(id)) { strip.remove(); tabs.delete(id); }
-    for (const card of canvas.board.cards) {
+    for (const card of dockable(canvas.board)) {
         if (!pinned.has(card.id)) continue;
         if (!ghosts.has(card.id)) {
             const ghost = document.createElement('div');
@@ -235,7 +238,7 @@ function renderPreviewDockLabels({ ghosts, tabs, scene, panel }, canvas, pinned,
             scene.append(ghost); ghosts.set(card.id, ghost);
         }
         const ghost = ghosts.get(card.id);
-        ghost.textContent = `${card.title} · pinned`;
+        ghost.textContent = `${dockTitle(card)} · pinned`;
         Object.assign(ghost.style, boxStyle(card));
         const rect = panes.get(card.id), pane = rect && Geometry.dockPane(canvas.dock.layout, card.id);
         if (!pane?.tabs) {

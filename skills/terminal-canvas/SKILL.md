@@ -285,6 +285,9 @@ a command keeping an eye on that terminal's background work (a log, a build, a t
 It never types into the watched terminal, so that terminal and its jobs keep running and stay usable.
 It does not replace the interactive cards of section 4.
 
+To show the background shells your own session already started, use the `watch-background-shells`
+skill (`/terminal-canvas:watch-background-shells` in Claude Code) instead; it picks the commands.
+
 1. **Target.** With no card ID, the target is the card you run in (`TC_CARD_ID`), reached with
    `PARENT` as in section 1. With a card ID, pass `--parent <card id>` instead. If the
    user names the target any other way, or you are not in a card (`TERMINAL_CANVAS` empty) and no

@@ -120,6 +120,10 @@ function restoreBoard(snapshot) {
         const item = current.get(saved.id);
         // History changes layout, never restores deleted automation or changes its arming.
         if (item?.hook) saved.hook = cloneData(item.hook); else delete saved.hook;
+        // Open pages and tabs stay as they are; only a page's own Back button returns to an earlier address.
+        if (isWebsite(item) && isWebsite(saved)) for (const key of ['text', 'tabs', 'tab', 'tabSide']) {
+            if (item[key] === undefined) delete saved[key]; else saved[key] = item[key];
+        }
         if (!item) return saved;
         for (const key of Object.keys(item)) delete item[key];
         return Object.assign(item, saved);
@@ -140,6 +144,7 @@ function restoreBoard(snapshot) {
         const node = elementNode(id);
         if (node && findElement(id)?.type !== 'frame') node.style.zIndex = String(z);
     }
+    pruneDock();
     // A step's bundles lose terminals closed or pinned since; a bundle left with one terminal ends.
     setBundles(boardBundles(cloneData(snapshot.bundles || []).map(bundle => {
         let layout = bundle.layout;
