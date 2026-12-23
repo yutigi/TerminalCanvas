@@ -144,8 +144,17 @@ test('a site that refuses framing opens in a card, is interactive, and is saved,
 
     // A duplicate is a separate page. Closing both frees them.
     // On a small screen its offset puts it under a toolbar, where a page does not open.
-    await page.evaluate(id => { select(id); duplicateSelection(); __showWebsite(workspace.items.find(item => item.id !== id).id); }, id);
-    await until(async () => await count() === 2, 'The duplicate did not open.');
+    const copy = await page.evaluate(id => {
+        select(id); duplicateSelection();
+        const copy = workspace.items.find(item => item.id !== id).id;
+        __showWebsite(copy);
+        return copy;
+    }, id);
+    await until(async () => {
+        // The page that just navigated can still report the keyboard, which brings its card back over the duplicate.
+        await page.evaluate(copy => { if (selected !== copy) select(copy); }, copy);
+        return await count() === 2;
+    }, 'The duplicate did not open.');
     await page.evaluate(() => { for (const item of [...workspace.items]) closeWebsite(item); });
     await until(async () => await count() === 0, 'Closed cards kept their pages.');
     await page.evaluate(saved => loadWorkspace(saved), saved);
