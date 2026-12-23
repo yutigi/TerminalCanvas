@@ -6488,7 +6488,7 @@ test('imported settings from a browser give website cards bookmarks, searches, a
     const settings = () => JSON.parse(JSON.stringify(calls.filter(call => call.action === 'website-settings').at(-1).payload));
     const target = value => vm.runInContext(`websiteTarget(${JSON.stringify(value)})`, context);
     assert.equal(elements.get('#browser-setup').hidden, false);
-    assert.throws(() => target('two words'), /valid website/, 'nothing is searched before an engine is imported');
+    assert.equal(target('two words'), 'https://www.google.com/search?q=two%20words', 'Google is used until an engine is imported');
     assert.equal(vm.runInContext('itemViews.get(id).site.password.hidden', context), true);
 
     // The profile with 1Password is chosen first, and each part can be left out.
@@ -6524,6 +6524,75 @@ test('imported settings from a browser give website cards bookmarks, searches, a
     }
     assert.throws(() => target(''), /Enter a website/);
     assert.throws(() => target('file:///C:/x'), /Only HTTP/);
+});
+
+test('words in an address bar are searched with Google, and addresses are opened', async () => {
+    const { context } = await bootWebsites([website('https://example.com/')], { URL });
+    context.URL = URL;
+    const target = value => vm.runInContext(`websiteTarget(${JSON.stringify(value)})`, context);
+    for (const words of ['weather', 'node.js tutorial', 'TCP/IP basics', 'site:github.com', '3.14', 'a@b.com', '50.5%', 'อากาศวันนี้', 'c++: templates']) {
+        assert.equal(target(words), `https://www.google.com/search?q=${encodeURIComponent(words)}`, words);
+    }
+    assert.equal(target('? example.com'), 'https://www.google.com/search?q=example.com');
+    for (const [value, url] of [['example.com', 'https://example.com/'], ['node.js', 'https://node.js/'], ['localhost:3000', 'http://localhost:3000/'], ['127.0.0.1', 'http://127.0.0.1/'], ['intranet/', 'https://intranet/']]) assert.equal(target(value), url);
+    assert.throws(() => target('javascript:alert(1)'), /Only HTTP/);
+    assert.throws(() => target('https://user:pw@example.com'), /user name and password/);
+});
+
+test('an address bar suggests searches from Google, only for words and only while the setting is on', async () => {
+    const card = website('https://example.com/');
+    let answer = async () => ({ suggestions: [] });
+    const { context, elements, calls } = await bootWebsites([card], { URL, respond: (action, payload) => (action === 'website-settings' && payload.action === 'suggest' ? answer(payload.text) : undefined) });
+    context.URL = URL; context.id = card.id;
+    let timers = [];
+    context.setTimeout = callback => timers.push(callback); context.clearTimeout = () => { timers = []; };
+    const address = vm.runInContext('itemViews.get(id).site.address', context);
+    const list = vm.runInContext('itemViews.get(id).site.address.getAttribute("aria-controls")', context);
+    const bar = vm.runInContext('itemViews.get(id).element', context).children[0], rows = () => bar.children.find(child => child.id === list).children;
+    const titles = () => rows().map(row => row.children[1].textContent);
+    const chosen = () => rows().findIndex(row => row.getAttribute('aria-selected') === 'true');
+    const type = async text => { address.value = text; address.dispatch('input'); for (const timer of timers.splice(0)) await timer(); };
+    const key = name => address.dispatch('keydown', { key: name, stopImmediatePropagation() { this.stopPropagation(); } });
+    const asked = () => calls.filter(call => call.payload?.action === 'suggest').map(call => call.payload.text);
+
+    answer = async () => ({ suggestions: ['rust', 'rust lang', 'rust game'] });
+    await type('rust');
+    assert.deepEqual(asked(), ['rust']);
+    assert.deepEqual(titles(), ['rust', 'rust lang', 'rust game'], 'the typed words come first, once');
+    assert.equal(rows()[0].children[2].textContent, 'Search with Google');
+    assert.equal(chosen(), 0);
+    key('ArrowDown');
+    assert.equal(address.value, 'rust lang'); assert.equal(chosen(), 1);
+    key('ArrowUp');
+    assert.equal(address.value, 'rust');
+    key('ArrowUp'); key('Escape');
+    assert.equal(address.value, 'rust', 'Escape brings the typed words back'); assert.equal(rows().length, 0);
+
+    // An answer that arrives after the list closed, or without a connection, changes nothing.
+    let finish; answer = () => new Promise(resolve => { finish = resolve; });
+    address.value = 'late'; address.dispatch('input');
+    const waiting = timers.splice(0)[0]();
+    key('Escape'); finish({ suggestions: ['late show'] }); await waiting;
+    assert.equal(rows().length, 0);
+    answer = () => Promise.reject(new Error('offline'));
+    await type('offline');
+    assert.deepEqual(titles(), ['offline']);
+
+    // Addresses are not sent, but can be searched for on purpose.
+    const before = asked().length;
+    for (const text of ['node.js', 'https://example.com/secret?token=1', 'localhost:3000', '']) await type(text);
+    assert.equal(asked().length, before);
+    await type('node.js');
+    assert.deepEqual(rows().map(row => row.children[2].textContent), ['Open website', 'Search with Google']);
+
+    elements.get('#search-suggestions').onclick();
+    assert.equal(elements.get('#search-suggestions').getAttribute('aria-checked'), 'false');
+    await type('private');
+    elements.get('#search-suggestions').onclick();
+    vm.runInContext("showWebsiteLibrary({ bookmarks: [], search: { name: 'Bing', url: 'https://www.bing.com/search?q=%s' }, onePassword: null })", context);
+    await type('private');
+    assert.equal(asked().length, before, 'off, or with another engine, nothing is sent to Google');
+    assert.equal(rows()[0].children[2].textContent, 'Search with Bing');
 });
 
 for (const platform of ['win32', 'darwin']) test(`a website is live only while it rests fully in view with nothing above it (${platform})`, async () => {
@@ -6688,7 +6757,7 @@ test('tabs in a card are pages of their own, listed along the top or down the le
     assert.equal(json(context, 'itemViews.get(id).site.strip.hidden'), false);
     assert.deepEqual(listed(), ['a.example', 'New tab*']);
     assert.equal(address(), '');
-    assert.match(json(context, 'itemViews.get(id).site.message.textContent'), /^Enter an address/);
+    assert.match(json(context, 'itemViews.get(id).site.message.textContent'), /^Search Google or enter an address/);
     assert.deepEqual(await pages(), [[card.id, 'https://a.example/', false]]);
     run('startWebsiteTab(findItem(id))');
     assert.equal(listed().length, 2, 'a card has one empty tab');

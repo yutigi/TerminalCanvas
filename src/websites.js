@@ -55,11 +55,26 @@ function websiteUrl(input) {
     if (url.href.length > WEBSITE_URL_MAX) throw new Error('This address is too long.');
     return url.href;
 }
-// The address for what was typed in an address bar: a website, or a search with the imported engine.
+// The engine words are searched with: Google, unless another was imported.
+const GOOGLE_SEARCH = { name: 'Google', url: 'https://www.google.com/search?q=%s' };
+const searchEngine = () => websiteLibrary.search || GOOGLE_SEARCH;
+const searchAddress = words => websiteUrl(searchEngine().url.replaceAll('%s', encodeURIComponent(words)));
+// The words to search for in what was typed in an address bar, or '' when it is an address.
+function websiteWords(input) {
+    const value = String(input ?? '').trim(), host = value.split(/[/?#]/)[0];
+    // As in Chrome, a leading question mark always searches.
+    if (value.startsWith('?')) return value.slice(1).trim();
+    if (/^(?:site|define|related|filetype|intitle|inurl|intext):/i.test(value)) return value;
+    if (/\s/.test(host) || (!/[.:]/.test(host) && !/^localhost$/i.test(host) && (host === value || /\s/.test(value)))) return value;
+    // Decimal numbers and email addresses are not websites.
+    if (/^\d*\.\d+$/.test(value) || /^[^\s/:@]+@[^\s/:@]+$/.test(value)) return value;
+    if (/^[a-z][a-z\d+.-]*:/i.test(value)) return '';
+    try { new URL(`https://${value}`); return ''; } catch { return value; }
+}
+// The address for what was typed in an address bar: a website, or a search.
 function websiteTarget(input) {
-    const value = String(input ?? '').trim(), host = value.split(/[/?#]/)[0], { search } = websiteLibrary;
-    const words = /\s/.test(host) || (host === value && !/[.:]/.test(host) && !/^localhost$/i.test(host));
-    return websiteUrl(value && search && words ? search.url.replaceAll('%s', encodeURIComponent(value)) : value);
+    const words = websiteWords(input);
+    return words ? searchAddress(words) : websiteUrl(input);
 }
 function websiteLabel(url) {
     try { return new URL(url).host; } catch { return 'Website'; }
@@ -80,39 +95,110 @@ function matchingBookmarks(input) {
     const found = websiteLibrary.bookmarks.filter(({ title, url }) => { const all = `${title} ${url}`.toLowerCase(); return words.every(word => all.includes(word)); });
     return [...found.filter(starts), ...found.filter(bookmark => !starts(bookmark))].slice(0, WEBSITE_SUGGESTIONS);
 }
-// Suggests bookmarks below an address field while typing. Over a card, the list covers the page, which
+// Google's suggestions are asked for only while words are typed, never for an address. This is a
+// preference of this webview profile, and starts on.
+const SUGGEST_PREFERENCE_KEY = 'terminal-canvas.search-suggestions.v1';
+const SUGGEST_DELAY = 120;
+const WEBSITE_CHOICES = 8;
+let searchSuggestions = true;
+try { searchSuggestions = JSON.parse(window.localStorage.getItem(SUGGEST_PREFERENCE_KEY)) !== false; }
+catch { /* Malformed or unavailable storage keeps the default. */ }
+const suggestsSearches = () => searchSuggestions && websitesLive() && /^https:\/\/(?:www\.)?google\.[a-z.]+\/search\?/.test(searchEngine().url);
+function renderSearchSuggestions() {
+    $('#search-suggestions').setAttribute('aria-checked', String(searchSuggestions));
+    $('#search-suggestions-state').textContent = searchSuggestions ? 'On' : 'Off';
+}
+function toggleSearchSuggestions() {
+    searchSuggestions = !searchSuggestions;
+    try { window.localStorage.setItem(SUGGEST_PREFERENCE_KEY, JSON.stringify(searchSuggestions)); }
+    catch { /* A blocked or full store must not prevent changing the setting. */ }
+    renderSearchSuggestions();
+    toast(searchSuggestions ? 'Words typed in a website address bar are sent to Google for suggestions.' : 'Nothing is sent to Google until you search.');
+}
+// What the list under an address field offers: first what Enter opens, then bookmarks and suggested
+// searches, and for an address a search for the same text.
+function websiteChoices(input, suggested = []) {
+    const text = String(input ?? '').trim(), words = websiteWords(text), choices = [];
+    if (!text) return choices;
+    const add = (title, detail, address, details = {}) => { try { choices.push({ title, detail, url: address(), ...details }); } catch { /* Not an address that can be opened. */ } };
+    const search = (title, detail, details) => add(title, detail, () => searchAddress(title), { search: true, ...details });
+    const engine = `Search with ${searchEngine().name}`;
+    if (words) search(words, engine, { typed: true }); else add(text, 'Open website', () => websiteUrl(text), { typed: true });
+    const others = suggested.filter(title => title.toLowerCase() !== words.toLowerCase());
+    for (const { title, url } of matchingBookmarks(text).slice(0, others.length ? 3 : WEBSITE_SUGGESTIONS)) add(title || websiteLabel(url), url, () => url);
+    for (const title of others.slice(0, WEBSITE_CHOICES - choices.length)) search(title, '');
+    if (!words && !/^[a-z][a-z\d+.-]*:\/\//i.test(text) && choices[0]?.typed) search(text, engine);
+    return choices;
+}
+// Shows those choices below an address field while typing. Over a card, the list covers the page, which
 // shows its picture until the list closes. Call this before adding other key handlers to the field.
-let websiteListSerial = 0;
-function suggestBookmarks(input, open) {
+let websiteListSerial = 0, pointerPressed = false;
+window.addEventListener('pointerdown', () => { pointerPressed = true; }, true);
+for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { pointerPressed = false; }, true);
+function suggestAddresses(input, open) {
     const list = document.createElement('ul'); list.className = 'website-suggestions'; list.hidden = true;
-    list.id = `website-suggestions-${++websiteListSerial}`; list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Bookmarks');
+    list.id = `website-suggestions-${++websiteListSerial}`; list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Suggestions');
     for (const [name, value] of [['role', 'combobox'], ['aria-autocomplete', 'list'], ['aria-controls', list.id], ['aria-expanded', 'false']]) input.setAttribute(name, value);
-    let shown = [], active = -1;
+    let shown = [], active = -1, typed = '', suggested = [], asked = 0, timer = 0;
     const mark = index => {
         active = index;
         [...list.children].forEach((row, at) => row.setAttribute('aria-selected', String(at === index)));
         if (index < 0) input.removeAttribute('aria-activedescendant'); else input.setAttribute('aria-activedescendant', `${list.id}-${index}`);
     };
-    const show = bookmarks => {
-        shown = bookmarks; list.hidden = !shown.length; input.setAttribute('aria-expanded', String(!list.hidden));
-        list.replaceChildren(...shown.map(({ title, url }, index) => {
-            const row = document.createElement('li'), name = document.createElement('span'), address = document.createElement('span');
-            row.id = `${list.id}-${index}`; row.setAttribute('role', 'option'); row.title = url;
-            name.textContent = title || websiteLabel(url); address.textContent = url; row.append(name, address);
+    const show = choices => {
+        shown = choices; list.hidden = !shown.length; input.setAttribute('aria-expanded', String(!list.hidden));
+        list.replaceChildren(...shown.map(({ title, detail, url, search }, index) => {
+            const row = document.createElement('li'), sign = document.createElement('i'), name = document.createElement('span'), about = document.createElement('span');
+            row.id = `${list.id}-${index}`; row.setAttribute('role', 'option'); row.title = search ? title : url;
+            sign.innerHTML = icon(search ? 'search' : 'globe'); name.textContent = title; about.textContent = detail; row.append(sign, name, about);
             // Before the field loses the keyboard, which closes the list.
-            row.addEventListener('pointerdown', event => { event.preventDefault(); event.stopPropagation(); if (event.button === 0) { input.value = url; show([]); open(); } });
+            row.addEventListener('pointerdown', event => { event.preventDefault(); event.stopPropagation(); if (event.button === 0) { input.value = url; close(); open(); } });
             return row;
         }));
-        mark(-1);
+        mark(shown[0]?.typed ? 0 : -1);
     };
-    input.addEventListener('input', () => show(matchingBookmarks(input.value)));
-    input.addEventListener('blur', () => show([]));
+    // Also drops an answer that is still on its way.
+    const close = () => { clearTimeout(timer); asked++; suggested = []; show([]); };
+    const ask = words => {
+        clearTimeout(timer);
+        const serial = ++asked;
+        if (!words || !suggestsSearches()) return;
+        timer = setTimeout(async () => {
+            let found;
+            // Without a connection, typing works as before.
+            try { found = (await invoke('website-settings', { action: 'suggest', text: words })).suggestions; } catch { return; }
+            // A choice being made with the arrow keys must not move.
+            if (serial !== asked || active > 0 || !Array.isArray(found)) return;
+            suggested = found; show(websiteChoices(typed, suggested));
+        }, SUGGEST_DELAY);
+    };
+    input.addEventListener('input', () => {
+        typed = input.value;
+        const words = websiteWords(typed);
+        // Those that still fit stay until the next answer, so the list does not flicker.
+        suggested = words && suggestsSearches() ? suggested.filter(title => title.toLowerCase().startsWith(words.toLowerCase())) : [];
+        show(websiteChoices(typed, suggested)); ask(words);
+    });
+    // In the dialog the list pushes the buttons down. It stays until a press on one of them has become a click.
+    input.addEventListener('blur', () => {
+        if (!pointerPressed) { close(); return; }
+        const released = () => {
+            for (const type of ['pointerup', 'pointercancel']) window.removeEventListener(type, released, true);
+            setTimeout(() => { if (document.activeElement !== input) close(); });
+        };
+        for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, released, true);
+    });
     input.addEventListener('keydown', event => {
-        if (!shown.length || event.isComposing) return;
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') mark(event.key === 'ArrowDown' ? (active + 1) % shown.length : (active < 1 ? shown.length : active) - 1);
+        if (event.isComposing) return;
+        if (!shown.length) { if (event.key === 'Enter') close(); return; }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            mark(event.key === 'ArrowDown' ? (active + 1) % shown.length : (active < 1 ? shown.length : active) - 1);
+            const choice = shown[active];
+            input.value = choice.typed ? typed : choice.search ? choice.title : choice.url;
+        }
         // The field's own Enter then opens the address.
-        else if (event.key === 'Enter') { if (active >= 0) input.value = shown[active].url; show([]); return; }
-        else if (event.key === 'Escape') show([]);
+        else if (event.key === 'Enter') { const choice = shown[active]; if (choice && !choice.typed) input.value = choice.url; close(); return; }
+        else if (event.key === 'Escape') { input.value = typed; close(); }
         else return;
         event.preventDefault(); event.stopImmediatePropagation();
     });
@@ -220,7 +306,7 @@ function mountWebsite(item, el, view) {
     address.maxLength = WEBSITE_URL_MAX; address.setAttribute('aria-label', 'Website address');
     address.setAttribute('autocomplete', 'off');
     const openAddress = () => { if (emptyTabShown(item)) openWebsiteTab(item, address.value); else navigateWebsite(item, address.value); };
-    const suggestions = suggestBookmarks(address, openAddress);
+    const suggestions = suggestAddresses(address, openAddress);
     address.addEventListener('keydown', event => {
         if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); openAddress(); }
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); address.value = websiteTyped(item); viewport.focus({ preventScroll: true }); }
@@ -344,7 +430,7 @@ function renderWebsite(item) {
     const empty = emptyTabShown(item), page = empty ? null : websitePage(item), open = !!page?.opened, readOnly = websiteReadOnly();
     renderWebsiteTabs(item, site);
     if (document.activeElement !== site.address) site.address.value = websiteTyped(item);
-    site.address.placeholder = empty ? 'Address for the new tab' : ''; site.address.setAttribute('aria-label', empty ? 'Address for the new tab' : 'Website address');
+    site.address.placeholder = `Search ${searchEngine().name} or enter an address`; site.address.setAttribute('aria-label', empty ? 'Address for the new tab' : 'Website address');
     site.address.title = empty ? '' : page?.title || item.text;
     site.address.readOnly = !!bridge?.remote;
     site.password.hidden = !websiteLibrary.onePassword;
@@ -369,7 +455,7 @@ function renderWebsite(item) {
     site.noticeOpen.hidden = site.noticeTab.hidden = !page?.notice?.target;
     site.picture.hidden = !page?.picture;
     if (page?.picture && site.picture.src !== page.picture) site.picture.src = page.picture;
-    site.message.textContent = empty ? `Enter an address above${websiteLibrary.search ? ', or words to search for' : ''}.` : websiteMessage(page);
+    site.message.textContent = empty ? `Search ${searchEngine().name} or enter an address above.` : websiteMessage(page);
     site.message.hidden = !site.message.textContent;
 }
 

@@ -161,6 +161,7 @@ keeps its native Edit menu.
 Website cards (Windows and macOS) are the only other web content. `website_views.rs` hosts each page in its own
 WebView2 controller, outside Tauri, with no IPC, a separate data folder, and a persistent profile;
 `website_views_macos.rs` does the same with `WKWebView` and a data store of its own.
+`website_suggest.rs` asks Google for search suggestions.
 `websites.rs` validates what the renderer asks for, and `src/websites.js` decides when a page may show
 above the canvas. See [the decision](decisions/website-cards.md).
 

@@ -31,6 +31,10 @@ enum Request {
     /// Removes everything imported, 1Password included.
     Forget,
     SignOut,
+    /// Google's suggestions for words typed in an address bar.
+    Suggest {
+        text: String,
+    },
     /// Opens 1Password's own window.
     OnePassword,
 }
@@ -161,6 +165,7 @@ pub async fn run(app: &AppHandle, payload: &Value) -> Result<Value, String> {
             sign_out(app).await?;
             Ok(Value::Null)
         }
+        Request::Suggest { text } => Ok(json!({ "suggestions": crate::website_suggest::suggest(&text).await? })),
         Request::OnePassword => {
             #[cfg(windows)]
             {
@@ -323,6 +328,7 @@ mod tests {
         for bad in [
             json!(null),
             json!({ "action": "cookies" }),
+            json!({ "action": "suggest" }),
             json!({ "action": "import", "profile": "Edge:Default" }),
         ] {
             assert!(Request::deserialize(&bad).is_err(), "{bad}");

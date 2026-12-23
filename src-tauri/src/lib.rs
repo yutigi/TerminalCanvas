@@ -18,6 +18,7 @@ mod ssh;
 mod ssh_pair;
 pub mod updates;
 mod website_data;
+mod website_suggest;
 pub mod websites;
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
 compile_error!("The e2e feature must never be enabled in release builds.");

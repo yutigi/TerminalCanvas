@@ -95,6 +95,14 @@ profile by ID and never sees or sends a path.
 Checked with the real extension 8.12 in WebView2 159: it installs and shows its setup. A stand-in
 extension covers the rest in the end-to-end tests. **Not verified:** signing in to an account, the menu in login fields, filling a login, passkeys, and unlocking through the 1Password desktop app. `WKWebView` runs no Chrome extensions.
 
+## Search and suggestions
+
+Words in an address bar are searched with Google unless another engine was imported. As in Chrome, Google's suggestions show while
+typing. `website_suggest.rs` asks for them, since the renderer's CSP allows no other server. The request holds the typed words only: no
+cookies, and no sign-in from the cards. The renderer asks only when Google is the engine, the setting is on (it is by default), and the text is a search and
+not an address. End-to-end builds ask only a server that the test names. The endpoint is undocumented; without an answer, the list
+shows bookmarks and the search itself.
+
 ## Security
 
 

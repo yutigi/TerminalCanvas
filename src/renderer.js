@@ -2338,8 +2338,10 @@ $('#canvas-menu-find').onclick = findTerminalFromCanvas;
 $('#canvas-menu-website').onclick = () => openWebsiteDialog(canvasMenuPoint);
 $('#website-tool').onclick = () => openWebsiteDialog();
 $('#website-form').onsubmit = event => { event.preventDefault(); submitWebsite(); };
-$('#website-suggestions').append(suggestBookmarks($('#website-url'), submitWebsite));
+$('#website-suggestions').append(suggestAddresses($('#website-url'), submitWebsite));
 $('#browser-setup').onclick = () => { setSettingsMenu(false); run(openBrowserImport); };
+renderSearchSuggestions();
+$('#search-suggestions').onclick = () => { setSettingsMenu(false); toggleSearchSuggestions(); };
 $('#website-sign-out').onclick = () => { setSettingsMenu(false); run(signOutWebsites); };
 $('#browser-form').onsubmit = event => { event.preventDefault(); run(importFromBrowser); };
 $('#browser-forget').onclick = () => run(() => changeWebsiteLibrary({ action: 'forget' }, 'Removed what was imported. Website sign-ins are kept.'));
@@ -3930,7 +3932,7 @@ if (bridge) {
         const initial = await invoke('initialize'); profiles = initial.profiles;
         pointerPlatform = hostPlatform = initial.platform;
         $('#hover-scroll-setting').hidden = hostPlatform !== 'darwin';
-        $('#browser-setup').hidden = $('#website-sign-out').hidden = !websitesLive();
+        $('#browser-setup').hidden = $('#search-suggestions').hidden = $('#website-sign-out').hidden = !websitesLive();
         if (initial.websiteLibrary) showWebsiteLibrary(initial.websiteLibrary);
         if (hostPlatform === 'darwin') {
             const label = viewport.getAttribute('aria-label');

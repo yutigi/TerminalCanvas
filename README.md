@@ -302,12 +302,18 @@ Line styles and fonts other than the size choices are not configurable.
 
 ### Website cards
 
-Choose **Add website** in the left toolbar, or right-click empty canvas, and enter an HTTP or HTTPS address.
+Choose **Add website** in the left toolbar, or right-click empty canvas, and enter words to search for or an
+HTTP or HTTPS address.
 Live pages are available on Windows and macOS (not yet tested on a Mac). On Linux, in a browser, and over SSH, the
 card shows a placeholder and keeps its place and address.
 
 - The card's bar has Back, Forward, Reload, the address, New tab, Offload, Pin, Focus, and Close. Drag the bar to move the card. Cards
   resize, duplicate, group, and join frames and canvases like other items.
+- Words typed in an address bar are searched with Google, or with an imported search engine. While you type, a list offers
+  bookmarks and Google's suggestions (arrow keys and Enter choose one). Text that looks like an address opens as one: start
+  with `?` to search for it instead, or add a slash, as in `intranet/`, to open a one-word address.
+  For suggestions, the words you type are sent to Google, without cookies; what looks like an address is not. Turn this off in
+  **Settings › Google search suggestions**. With another search engine there are no suggestions.
 - **+** in the card's bar, or Ctrl + T, opens an empty tab in the same card: enter an address, or choose a suggestion. The tabs run along the top;
   the button at the end of the list moves them down the left side and back. Each tab keeps its running page, and
   middle-click closes one. The workspace saves up to 32 tabs per card and their side; a saved tab loads when you choose it.
@@ -334,7 +340,7 @@ card shows a placeholder and keeps its place and address.
   website cards use, until you choose **Settings › Sign out of all websites**. On macOS 13 and earlier they end with the app.
 - **Settings › Import from Chrome or Edge** takes over a browser profile's settings:
   - *Bookmarks* are suggested while you type an address (arrow keys and Enter choose one).
-  - *Search engine*: words typed in an address bar are searched with it. Add a slash, as in `intranet/`, to open a one-word address.
+  - *Search engine*: used instead of Google for words typed in an address bar.
   - *1Password* (Windows): website cards use a copy of the installed extension and follow its updates when the app starts.
     Sign in once in the window that opens after the import. The lock in a card's bar then opens 1Password; if it only
     shows "Loading…", no account was added yet: import it again. This copy has not been tested with a signed-in

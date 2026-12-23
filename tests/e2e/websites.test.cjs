@@ -30,7 +30,7 @@ async function serve(t) {
 }
 async function start(t, options = {}) {
     const port = await freePort();
-    const h = await launch({ clean: true, ...options, env: { TC_E2E_WEBSITE_CDP_PORT: String(port) } });
+    const h = await launch({ clean: true, ...options, env: { TC_E2E_WEBSITE_CDP_PORT: String(port), ...options.env } });
     let browser, stopped = false;
     const stop = async () => { if (stopped) return; stopped = true; await browser?.close().catch(() => {}); await h.dispose(); };
     t.after(stop);
@@ -291,7 +291,7 @@ test('tabs keep their own running pages, along the top and down the left side', 
     // The empty tab shows at once, in place of the page, and typing goes to its address.
     assert.deepEqual(await page.locator('.website-tab-label').allTextContents(), ['Fixture home', 'New tab']);
     await until(() => page.evaluate(id => !websitePages.get(id).live, id), 'The page still covers the empty tab.');
-    assert.match(await page.locator('.website-message').textContent(), /^Enter an address/);
+    assert.match(await page.locator('.website-message').textContent(), /^Search Google or enter an address/);
     await screenshot(page, 'website-empty-tab');
     await page.keyboard.type(`${origin}/second`);
     await page.keyboard.press('Enter');
@@ -393,6 +393,47 @@ test('a pinned website keeps its page in the dock, whatever the canvas does, and
     await page.evaluate(id => closeWebsite(findItem(id)), id);
     await until(async () => await count() === 0, 'The closed website kept its page.');
     assert.equal(await page.evaluate(() => $('#dock').hidden), true);
+    assert.deepEqual(h.errors, []);
+});
+
+test('words typed in an address bar are completed by a suggestion server, which never sees an address', windows, async t => {
+    const asked = [];
+    const server = http.createServer((request, response) => {
+        const query = new URL(request.url, 'http://x').searchParams.get('q');
+        asked.push({ query, headers: Object.keys(request.headers) });
+        response.writeHead(200, { 'content-type': 'text/javascript; charset=UTF-8' });
+        response.end(JSON.stringify([query, [query, `${query} อากาศ`, `${query} two`], [], {}]));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+    const { origin } = await serve(t);
+    const { h, page } = await start(t, { env: { TC_E2E_SUGGEST_URL: `http://127.0.0.1:${server.address().port}/complete` } });
+    const id = await add(page, `${origin}/`);
+    await live(page, id);
+    const address = page.locator('.website-address'), rows = page.locator('.website-suggestions:visible li');
+    await address.fill('');
+    await address.pressSequentially('rust');
+    await until(async () => await rows.count() === 3, 'The suggestions did not show.');
+    await snapshot(page, id);
+    await screenshot(page, 'website-search-suggestions');
+    assert.equal(await rows.first().textContent(), 'rustSearch with Google');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await address.inputValue(), 'rust อากาศ');
+    await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+    await live(page, id);
+    assert.equal(asked.at(-1).query, 'rust');
+    assert.ok(asked.every(({ headers }) => !headers.includes('cookie') && !headers.includes('referer')));
+
+    // An address is not sent, and Enter opens a search. The engine is a local one, so nothing leaves the computer.
+    const before = asked.length;
+    await address.fill(`${origin}/private`);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.equal(asked.length, before);
+    await page.evaluate(url => { websiteLibrary.search = { name: 'Local', url }; }, `${origin}/find?q=%s`);
+    await address.fill('two words');
+    await page.keyboard.press('Enter');
+    await until(() => page.evaluate(({ id, url }) => findItem(id).text === url, { id, url: `${origin}/find?q=two%20words` }), 'The search did not open.');
+    await live(page, id);
     assert.deepEqual(h.errors, []);
 });
 

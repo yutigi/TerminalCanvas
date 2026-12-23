@@ -113,7 +113,8 @@ dialog{border:1px solid #3e4751;border-radius:13px;background:#1c2128;color:var(
 .website-suggestions[hidden]{display:none}
 .website-suggestions li{display:flex;gap:9px;padding:6px 8px;border-radius:4px;white-space:nowrap;cursor:pointer}
 .website-suggestions li:hover,.website-suggestions li[aria-selected="true"]{background:#303844}
-.website-suggestions span{overflow:hidden;text-overflow:ellipsis}.website-suggestions span:first-child{flex:0 1 auto;color:var(--text)}.website-suggestions span:last-child{flex:1;min-width:0;color:#9ca3b1}
+.website-suggestions i{display:grid;place-items:center;flex:none;color:#9ca3b1}.website-suggestions i svg{width:14px;height:14px}
+.website-suggestions span{overflow:hidden;text-overflow:ellipsis}.website-suggestions span:first-of-type{flex:0 1 auto;color:var(--text)}.website-suggestions span:last-child{flex:1;min-width:0;color:#9ca3b1}
 .website-bar .website-suggestions{position:absolute;z-index:3;top:38px;left:7px;right:7px;box-shadow:0 14px 45px #0007}
 .browser-parts{margin-top:14px}.browser-parts .agent-target:has(input:disabled){opacity:.6;cursor:default}
 .website-notice{display:flex;align-items:center;gap:8px;flex:none;margin-bottom:7px;padding:5px 6px 5px 10px;border:1px solid #6b5a2e;border-radius:6px;background:#33301f;color:#efe2b4;font-size:12px;cursor:default}
@@ -473,7 +474,7 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 :where(.app-themed) .website-tab-close:hover{background:var(--app-border)}
 :where(.app-themed) .website-suggestions{background:var(--app-raised);border-color:var(--app-border)}
 :where(.app-themed) .website-suggestions li:hover,:where(.app-themed) .website-suggestions li[aria-selected="true"]{background:var(--app-active)}
-:where(.app-themed) .website-suggestions span:last-child{color:var(--muted)}
+:where(.app-themed) .website-suggestions span:last-child,:where(.app-themed) .website-suggestions i{color:var(--muted)}
 :where(.app-themed) .website-notice{background:var(--app-active);border-color:var(--app-active-line);color:var(--text)}
 :where(.app-themed) .item-frame{background:color-mix(in srgb,var(--app-fg) 2%,transparent)}
 :where(.app-themed) .frame-fit,:where(.app-themed) .item-image,:where(.app-themed) .line-handle,:where(.app-themed) .item-resize{background:var(--app-bg);fill:var(--app-bg)}
