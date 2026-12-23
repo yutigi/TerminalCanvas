@@ -21,9 +21,12 @@ public static class TerminalCanvasPopups {
             if (pids.Contains(pid) && IsWindowVisible(window)) {
                 var name = new StringBuilder(256);
                 GetClassName(window, name, name.Capacity);
+                var windowClass = name.ToString();
+                // Windows can create input language indicators in the WebView2 process.
+                if (windowClass == "UAC_InputIndicatorOverlayWnd" || windowClass == "UAC Input Indicator") return true;
                 Rect rect;
                 GetWindowRect(window, out rect);
-                found.Add(name + " " + (rect.Right - rect.Left) + "x" + (rect.Bottom - rect.Top));
+                found.Add(windowClass + " " + (rect.Right - rect.Left) + "x" + (rect.Bottom - rect.Top));
             }
             return true;
         }, IntPtr.Zero);

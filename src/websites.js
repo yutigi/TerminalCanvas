@@ -732,7 +732,15 @@ function updateWebsites() {
     for (const id of [...emptyTabs.keys()]) if (!items.some(item => item.id === id)) emptyTabs.delete(id);
     const shown = ready && !boardGesture() ? workspace.items.filter(isWebsite) : [];
     const area = shown.length ? viewport.getBoundingClientRect() : null;
-    const overlays = shown.length ? [...document.querySelectorAll(WEBSITE_OVERLAYS)].map(visibleRect).filter(Boolean) : [];
+    const overlays = shown.length ? [...document.querySelectorAll(WEBSITE_OVERLAYS)].map(element => {
+        const rect = visibleRect(element), canvas = element.closest('.viewport');
+        if (!rect || !canvas) return rect;
+        // Toolbars can extend past a narrow canvas, but the viewport clips them at its edge.
+        const clip = canvas.getBoundingClientRect();
+        const left = Math.max(rect.left, clip.left), right = Math.min(rect.right, clip.right);
+        const top = Math.max(rect.top, clip.top), bottom = Math.min(rect.bottom, clip.bottom);
+        return left < right && top < bottom ? { left, right, top, bottom } : null;
+    }).filter(Boolean) : [];
     const views = new Map(shown.map(item => [item.id, websiteView(item, area, overlays, window.devicePixelRatio || 1)]));
     for (const { item, tab, pageKey } of tabs) {
         let page = websitePages.get(pageKey);

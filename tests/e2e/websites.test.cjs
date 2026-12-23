@@ -39,11 +39,11 @@ async function start(t, options = {}) {
     // a card whole at a zoom that leaves room for the toolbars on either side of it.
     await h.page.evaluate(() => {
         minimapVisible = false; renderMinimap();
-        window.__showWebsite = id => {
+        window.__showWebsite = (id, maxZoom = 1) => {
             const area = viewport.getBoundingClientRect(), item = findItem(id);
             const below = area.bottom - $('.canvas-toolbar').getBoundingClientRect().top + 8;
             const beside = $('.create-toolbar').getBoundingClientRect().right - area.left + 8;
-            const z = Math.min(1, (area.height - 2 * below) / item.h, (area.width - 2 * beside) / item.w);
+            const z = Math.min(maxZoom, (area.height - 2 * below) / item.h, (area.width - 2 * beside) / item.w);
             workspace.camera = { x: viewport.clientWidth / 2 - (item.x + item.w / 2) * z, y: viewport.clientHeight / 2 - (item.y + item.h / 2) * z, z };
             renderCamera();
         };
@@ -73,6 +73,21 @@ const live = (page, id) => until(() => page.evaluate(id => !!websitePages.get(id
 const snapshot = (page, id) => until(() => page.evaluate(id => websitePages.get(id)?.opened && !websitePages.get(id).live && !!websitePages.get(id).picture, id), 'The card did not show a snapshot.');
 const notice = (page, id, pattern) => until(() => page.evaluate(({ id, source }) => new RegExp(source).test(websitePages.get(id)?.notice?.text || ''), { id, source: pattern.source }), `No notice matches ${pattern}.`);
 
+// WebView2 page zoom changes the site's CSS pixel size. Compare both views in physical pixels.
+function fillsCard(page, id, web) {
+    return until(async () => {
+        const card = await page.evaluate(id => {
+            const { width, height } = itemViews.get(id).site.content.getBoundingClientRect();
+            return { width: width * devicePixelRatio, height: height * devicePixelRatio, ratio: devicePixelRatio,
+                zoom: websitePage(findItem(id))?.live?.zoom };
+        }, id);
+        const site = await web.evaluate(() => ({ width: innerWidth * devicePixelRatio, height: innerHeight * devicePixelRatio, ratio: devicePixelRatio }));
+        if (Math.abs(card.width - site.width) <= 2 + site.ratio && Math.abs(card.height - site.height) <= 2 + site.ratio
+            && Math.abs(site.ratio / card.ratio - card.zoom) < .01) return card;
+        return false;
+    }, 'The page does not fill its card at the card zoom.');
+}
+
 test('a site that refuses framing opens in a card, is interactive, and is saved, hidden, restored, and closed', windows, async t => {
     const { origin } = await serve(t), { h, page, count, site } = await start(t);
     await page.locator('#website-tool').click();
@@ -88,9 +103,7 @@ test('a site that refuses framing opens in a card, is interactive, and is saved,
     assert.equal(await web.evaluate(() => window.clicks), 1);
     assert.equal(await count(), 1);
     // The page fills the card's content area, at the display's scale.
-    const size = await page.evaluate(id => { const { width, height } = itemViews.get(id).site.content.getBoundingClientRect(); return { width, height }; }, id);
-    const inner = await web.evaluate(() => ({ width: innerWidth, height: innerHeight }));
-    assert.ok(Math.abs(size.width - inner.width) <= 2 && Math.abs(size.height - inner.height) <= 2, JSON.stringify({ size, inner }));
+    await fillsCard(page, id, web);
 
     // Moving away and back keeps the running page; its card shows a picture meanwhile.
     await page.evaluate(() => { workspace.camera.x -= 5000; renderCamera(); });
@@ -100,9 +113,9 @@ test('a site that refuses framing opens in a card, is interactive, and is saved,
     assert.equal(await web.evaluate(() => window.clicks), 1);
 
     // Zoom scales the page with its card, and the lowest zoom shows only pictures.
-    await page.evaluate(() => { fitCanvas(); workspace.camera.z = .6; renderCamera(); });
+    await page.evaluate(id => __showWebsite(id, .6), id);
     await live(page, id);
-    await until(async () => Math.abs(await web.evaluate(() => innerWidth) - size.width) <= 4, 'The page did not follow the zoom.');
+    assert.equal((await fillsCard(page, id, web)).zoom, .6);
     await page.evaluate(() => { workspace.camera.z = .45; renderCamera(); });
     await snapshot(page, id);
     await screenshot(page, 'website-snapshot');
@@ -232,7 +245,8 @@ test('a page gives way to everything drawn above it, and the keyboard moves pred
     // Focus uses the whole canvas area.
     await page.evaluate(id => { select(id); toggleFocus(); }, id);
     await live(page, id);
-    await until(async () => await web.evaluate(() => innerWidth) > await page.evaluate(() => viewport.clientWidth - 80), 'Focus did not enlarge the page.');
+    const focusedCard = await fillsCard(page, id, web);
+    assert.ok(focusedCard.width / focusedCard.ratio > await page.evaluate(() => viewport.clientWidth - 80), 'Focus did not enlarge the page.');
     await screenshot(page, 'website-focus');
     await page.evaluate(() => toggleFocus());
     await live(page, id);
@@ -299,10 +313,7 @@ test('tabs keep their own running pages, along the top and down the left side', 
     assert.equal(await count(), 2);
     const second = await site(`${origin}/second`);
     // The page fills what the list of tabs leaves, on either side.
-    const fits = async () => until(async () => {
-        const width = await page.evaluate(id => itemViews.get(id).site.content.getBoundingClientRect().width, id);
-        return Math.abs(await second.evaluate(() => innerWidth) - width) <= 2;
-    }, 'The page does not fill its card.');
+    const fits = () => fillsCard(page, id, second);
     await fits();
     await until(() => page.evaluate(id => [...itemViews.get(id).site.tabList.children].map(tab => tab.textContent).join() === 'Fixture home,/second', id), 'The tabs did not show their titles.');
     await screenshot(page, 'website-tabs-top');
@@ -359,7 +370,7 @@ test('a pinned website keeps its page in the dock, whatever the canvas does, and
             return { content: box(itemViews.get(id).site.content), dock: box($('#dock')) };
         }, id);
         assert.ok(content.left >= dock.left && content.right <= dock.right && content.top >= dock.top && content.bottom <= dock.bottom, JSON.stringify({ content, dock }));
-        await until(async () => Math.abs(await web.evaluate(() => innerWidth) - content.width) <= 2, 'The page does not fill its pane.');
+        await fillsCard(page, id, web);
         return content;
     };
     await docked();
