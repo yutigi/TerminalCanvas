@@ -28,7 +28,8 @@ allowing its fractional line boxes to become whole pixel boxes. Deliberate chang
 since that UI are listed under `intended` in `reference.json`, each with its reason:
 controls added in a scene, and the exact bounds change of a control they move or
 resize. The `common` entry applies to all scenes. Moved controls carry their icons
-by the same offset; icon sizes and relative positions remain checked. Canvas actions
+by the same offset; icon sizes and relative positions remain checked. An icon that a
+text change moves within its control is listed under `icons`, by index and exact offset. Canvas actions
 use stable IDs so they cannot renumber the historical card/dialog icons. The
 automatic-title hint has a separate selector so adding it cannot change the original
 command hint's identity. Only the comparison with the previous UI applies these

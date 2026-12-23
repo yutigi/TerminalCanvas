@@ -6,7 +6,7 @@
     "engineTolerance": 0.5,
     "intended": {
         "common": {
-            "reason": "The 76px canvas manager follows Your canvas and moves the remaining sidebar controls down. The labeled sidebar button is 75px wider at the tested widths and moves the workspace name and breadcrumb by 75px. Canvas actions and the workspace theme selector are new controls, measured identically in current Chromium and WebKit. Find terminal adds an independent sidebar action without moving existing controls. The snapping toggle adds a 1px divider with 5px margins, a 31px button, and its 64px grid size menu, each after a 4px gap, to the centered canvas toolbar: it widens by 118px, and it and its other buttons move 59px left. Snapping starts on, so the menu shows. The 35px Hide top bar button leads the right-aligned top actions, after a 10px gap (7px plus its 3px margin below 1200px), so the group widens 45px to the left and Save and New terminal stay in place. Add website adds a 30px button after a 4px gap to the vertically centered creation toolbar: it grows by 34px, and it and its other buttons move 17px up.",
+            "reason": "The 76px canvas manager follows Your canvas and moves the remaining sidebar controls down. The labeled sidebar button is 75px wider at the tested widths and moves the workspace name and breadcrumb by 75px. Canvas actions and the workspace theme selector are new controls, measured identically in current Chromium and WebKit. Find terminal adds an independent sidebar action without moving existing controls. The snapping toggle adds a 1px divider with 5px margins, a 31px button, and its 64px grid size menu, each after a 4px gap, to the centered canvas toolbar: it widens by 118px, and it and its other buttons move 59px left. Snapping starts on, so the menu shows. The 35px Hide top bar button leads the right-aligned top actions, after a 10px gap (7px plus its 3px margin below 1200px), so the group widens 45px to the left and Save and New terminal stay in place. Add website adds a 30px button after a 4px gap to the vertically centered creation toolbar: it grows by 34px, and it and its other buttons move 17px up. The sidebar card now names website cards, and its longer second line moves the arrow after it 4.75px right.",
             "added": [".canvas-manager[0]", "#canvas-list[0]", "#canvas-add[0]", "#canvas-rename[0]", "#canvas-earlier[0]", "#canvas-later[0]", "#canvas-delete[0]", "#workspace-theme[0]", "#find-terminal[0]", ".canvas-toolbar button[8]", "#canvas-tabs[0]", "#canvas-tab-add[0]", "#canvas-tile[0]", "#website-tool[0]"],
             "resized": {
                 ".board-heading[0]": [0, 0, 75, 0],
@@ -51,7 +51,8 @@
                 ".canvas-toolbar button[5]": [-59, 0, 0, 0],
                 ".canvas-toolbar button[6]": [-59, 0, 0, 0],
                 ".canvas-toolbar button[7]": [-59, 0, 0, 0]
-            }
+            },
+            "icons": { ".plugin-card[0]": { "1": [4.75, 0] } }
         },
         "card": {
             "reason": "Find terminal adds an independent sidebar action. The Claude account icon takes 26px and a 3px gap. The accessible rename button adds 2px to the title height and stays vertically centered. The Pin button, measured on its own, takes another 26px and a 3px gap before Focus, so the title narrows by 29px more and the duplicate, start, and fresh-shell buttons move 29px left. The Color & Theme button, measured on its own, takes 26px and a 3px gap before Duplicate, so the title narrows by another 29px and the buttons after it stay in place.",

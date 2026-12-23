@@ -116,6 +116,21 @@ test('the wider sidebar toggle still checks the board icon geometry', () => {
     assert.throws(() => compare(current, scene, config.engineTolerance), /board-icon.*icons/);
 });
 
+test('an icon that a longer text moves is accepted only by the listed offset', () => {
+    const selector = '.plugin-card[0]';
+    const legacy = report({ [selector]: { ...control([17, 680, 215, 55]), icons: [[28, 699, 17, 17], [190.5, 699, 17, 17]] } });
+    const current = report({ [selector]: { ...control([17, 756, 215, 55]), icons: [[28, 775, 17, 17], [195.3, 775, 17, 17]] } });
+    const { resized, icons } = config.intended.common;
+    const changes = { common: { resized: { [selector]: resized[selector] }, icons: { [selector]: icons[selector] } } };
+    assert.deepEqual(compare(legacy, current, config.legacyTolerance, { intended: changes }), []);
+    assert.match(compare(legacy, current, config.legacyTolerance, { intended: { common: { resized: changes.common.resized } } }).join('\n'), /icon 1/);
+    for (const [icon, axis] of [[0, 0], [1, 0], [1, 1], [1, 2]]) {
+        const drift = structuredClone(current);
+        drift.scenes['1000x680-card'].elements[selector].icons[icon][axis] += 2;
+        assert.match(compare(legacy, drift, config.legacyTolerance, { intended: changes }).join('\n'), new RegExp(`icon ${icon}`));
+    }
+});
+
 test('every scene requires Find terminal and still checks existing controls and engine parity', () => {
     for (const scene of config.scenes) {
         const key = `1000x680-${scene}`;
