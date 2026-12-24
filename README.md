@@ -30,6 +30,8 @@ integration can capture sessions. `build.rs` copies the pinned xterm files from 
 into ignored `src/vendor/`; if dependencies are missing, it asks you to run `npm ci`.
 No Tauri CLI or browser preview server is needed for the development loop. AI tools must already
 be installed on PATH and authenticated; Terminal Canvas does not install or sign in to them.
+On Windows, a tool installed while the app is open is found by terminals started afterwards; stop
+and start a terminal that was already running.
 
 The browser-only layout preview has been retired. A normal launch uses the same `terminal-canvas`
 configuration folder as the Electron build, preserving its autosave and content-addressed images.

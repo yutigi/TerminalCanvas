@@ -590,6 +590,12 @@ pub fn run() {
             };
             // Test runs install the skill only inside their profile and never offer the setup.
             let config = Config::from_environment();
+            // Test runs keep the PATH they were given, without this machine's own tools added.
+            #[cfg(feature = "e2e")]
+            let config = Config {
+                current_path: None,
+                ..config
+            };
             // The setup installs where shells' agents look: the shells' home and CLAUDE_CONFIG_DIR.
             #[cfg(not(feature = "e2e"))]
             let agents = (!config.home.is_empty()).then(|| AgentHome {
