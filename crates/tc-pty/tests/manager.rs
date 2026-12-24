@@ -139,6 +139,7 @@ fn config(platform: Platform, env: &[(&str, &str)]) -> Config {
         hostname: "TC-Host".into(),
         process_cwd: cwd(),
         claude_accounts: None,
+        current_path: None,
     }
 }
 
@@ -1477,6 +1478,57 @@ fn a_terminal_does_not_inherit_the_cargo_run_that_started_the_app() {
     assert_eq!(env["cargo_pkg_name"], "kept");
     assert_eq!(env["PATH"], "/SRC/canvas/target:/usr/bin");
     h.manager.stop_all();
+}
+
+// An installer changes the PATH in the registry, not in an app that is already running.
+#[test]
+fn windows_terminals_get_folders_added_to_the_path_while_the_app_runs() {
+    static CURRENT: Mutex<Option<&str>> = Mutex::new(None);
+    let read: fn() -> Option<String> = || CURRENT.lock().unwrap().map(str::to_owned);
+    let env: Vec<_> = WINDOWS_ENV
+        .iter()
+        .copied()
+        .chain([("Path", r"C:\app-only;C:\Windows\system32")])
+        .collect();
+    let card = card(json!({}));
+    let start = |h: &mut Harness, index: usize| {
+        h.start(&card).unwrap();
+        h.manager.stop_all();
+        h.launch(index).env
+    };
+
+    let mut h = harness_with(
+        Config {
+            current_path: Some(read),
+            ..config(Platform::Windows, &env)
+        },
+        None,
+    );
+    assert_eq!(
+        start(&mut h, 0)["Path"],
+        r"C:\app-only;C:\Windows\system32",
+        "a failed read keeps the inherited path"
+    );
+    *CURRENT.lock().unwrap() = Some(r"C:\WINDOWS\system32;C:\Users\me\claude");
+    let launched = start(&mut h, 1);
+    assert_eq!(launched["Path"], r"C:\app-only;C:\Windows\system32;C:\Users\me\claude");
+    assert_eq!(launched.get("PATH"), None, "the inherited spelling is kept");
+    *CURRENT.lock().unwrap() = Some(r"C:\Windows\system32");
+    assert_eq!(
+        start(&mut h, 2)["Path"],
+        r"C:\app-only;C:\Windows\system32",
+        "each start reads it again"
+    );
+
+    // Elsewhere the inherited path is used as it is.
+    let mut h = harness_with(
+        Config {
+            current_path: Some(read),
+            ..config(Platform::Linux, &[("SHELL", "/bin/bash"), ("PATH", "/usr/bin")])
+        },
+        None,
+    );
+    assert_eq!(start(&mut h, 0)["PATH"], "/usr/bin");
 }
 
 // Codex's alternate screen keeps no scrollback, so a trackpad has nothing to scroll on macOS.

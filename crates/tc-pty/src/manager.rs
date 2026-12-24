@@ -364,6 +364,9 @@ pub struct Config {
     /// The folder of Claude Code accounts (see [`tc_core::accounts`]). Without it, a card's
     /// account is ignored and every shell keeps the inherited `CLAUDE_CONFIG_DIR`.
     pub claude_accounts: Option<std::path::PathBuf>,
+    /// Reads the PATH as it is now, on Windows. Folders added since the app started then reach
+    /// terminals started later. Without it, every shell gets the PATH in `env`.
+    pub current_path: Option<fn() -> Option<String>>,
 }
 
 impl Config {
@@ -383,6 +386,10 @@ impl Config {
                 .map(|cwd| cwd.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             claude_accounts: None,
+            #[cfg(windows)]
+            current_path: Some(crate::path::current),
+            #[cfg(not(windows))]
+            current_path: None,
         }
     }
 }
@@ -877,6 +884,12 @@ impl TerminalManager {
             None => vec!["-l".to_owned()],
         };
         let mut env = self.config.env.clone();
+        if windows && let Some(current) = self.config.current_path.and_then(|read| read()) {
+            let name = env.keys().find(|key| key.eq_ignore_ascii_case("PATH"));
+            let name = name.map_or("Path", String::as_str).to_owned();
+            let path = env.entry(name).or_default();
+            *path = crate::path::merge(path, &current);
+        }
         env.extend(
             integration
                 .iter()

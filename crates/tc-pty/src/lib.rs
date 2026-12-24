@@ -8,6 +8,7 @@ pub mod integration;
 #[cfg(windows)]
 mod job;
 pub mod manager;
+mod path;
 pub mod pty;
 pub mod shell;
 pub mod titles;
