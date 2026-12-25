@@ -3637,6 +3637,16 @@ test('a custom endpoint lists its models to choose from, and a name can still be
     el('url').value = 'http://else'; el('url').oninput();
     finish({ models: ['late'] }); await flush();
     assert.equal(el('model-choice').hidden, true);
+
+    // The browser reports a close only with its next frame, which can follow the next opening.
+    elements.get('#account-dialog').close(); elements.get('#account-endpoint').open = false;
+    answer = new Promise(resolve => { finish = resolve; });
+    await open();
+    assert.equal(elements.get('#account-dialog').open, true);
+    elements.get('#account-dialog').dispatch('close');
+    finish({ models: ['big'] }); await flush();
+    assert.equal(el('model-choice').hidden, false, 'a late close event does not drop the list');
+    assert.equal(vm.runInContext('accountCard === workspace.cards[0]', context), true, 'the dialog keeps its card');
 });
 
 test('duplicated, reviewed, and requested terminals carry a Claude account; new ones use the default', async () => {

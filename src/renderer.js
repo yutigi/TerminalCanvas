@@ -3016,7 +3016,11 @@ async function openCommandTerminal({ beside = null, title, command, claudeAccoun
         await start(card);
     } finally { canvasMutation = false; }
 }
-$('#account-dialog').addEventListener('close', () => { accountCard = null; modelRequest++; $('#endpoint-key').value = ''; });
+$('#account-dialog').addEventListener('close', () => {
+    // The event comes with the next frame, when the dialog may already be open again.
+    if ($('#account-dialog').open) return;
+    accountCard = null; modelRequest++; $('#endpoint-key').value = '';
+});
 // The agent setup installs the Terminal Canvas skill where AI agents load skills for every session.
 // The first launch offers it once; Set up agents in the sidebar offers it again at any time.
 const AGENT_STATUS = { current: 'INSTALLED', outdated: 'UPDATE', missing: 'NOT INSTALLED' };
