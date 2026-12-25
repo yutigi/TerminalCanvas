@@ -1176,6 +1176,23 @@ impl Host {
                 .await
                 .map_err(message)?
             }
+            // Asks a custom endpoint, saved or as typed so far, which models it offers. The saved key
+            // is used only for its own address, as when saving.
+            "endpoint-models" => {
+                let account = tc_core::accounts::validate_name(field(payload, "account")).map_err(message)?;
+                let typed = json!({ "url": field(payload, "url"), "key": field(payload, "key") });
+                let endpoint = tc_core::accounts::validate_endpoint(&typed).map_err(message)?;
+                if endpoint.url.is_empty() {
+                    return Err("Enter the endpoint address first.".into());
+                }
+                let (root, url) = (self.paths.claude_accounts(), endpoint.url.clone());
+                let key =
+                    tokio::task::spawn_blocking(move || tc_core::accounts::request_key(&root, &account, &endpoint))
+                        .await
+                        .map_err(message)?;
+                let models = crate::endpoint_models::list(&url, key.as_deref()).await?;
+                Ok(json!({ "models": models }))
+            }
             // Lists where the Terminal Canvas skill goes; with `install`, first installs it to those
             // targets; with `dismiss`, records that the first-launch offer was declined.
             "agent-setup" => {

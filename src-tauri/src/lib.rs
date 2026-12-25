@@ -5,7 +5,9 @@
 
 #[cfg(feature = "e2e")]
 mod e2e;
+mod endpoint_models;
 pub mod host;
+mod http;
 pub mod launches;
 pub mod platform;
 pub mod pointers;
@@ -99,6 +101,7 @@ actions! {
     create_card => "create-card",
     rename_title => "rename-title",
     claude_accounts => "claude-accounts",
+    endpoint_models => "endpoint-models",
     agent_setup => "agent-setup",
     tmux_setup => "tmux-setup",
     keep_running => "keep-running",
@@ -507,6 +510,7 @@ pub fn run() {
             create_card,
             rename_title,
             claude_accounts,
+            endpoint_models,
             agent_setup,
             tmux_setup,
             keep_running,

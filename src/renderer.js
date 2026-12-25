@@ -2801,7 +2801,61 @@ function fillEndpoint() {
     $('#endpoint-url').value = saved.url; $('#endpoint-key').value = '';
     $('#endpoint-model').value = saved.model; $('#endpoint-fast-model').value = saved.fastModel;
     $('#endpoint-context').value = saved.contextTokens;
-    $('#account-error').hidden = true; renderAccountStatus();
+    $('#account-error').hidden = true; renderAccountStatus(); listEndpointModels();
+}
+// The host asks the endpoint for its models, because the renderer's CSP allows no other server.
+// While a list is shown, each model field is a menu; its text input, which holds the value that is
+// saved, shows only for a name that is not listed.
+const MODEL_FIELDS = [['#endpoint-model', 'Let Claude Code choose'], ['#endpoint-fast-model', 'Same as the model']];
+const TYPED_MODEL = 'typed';
+let endpointModels = [], modelRequest = 0;
+function renderModelChoices() {
+    for (const [field, none] of MODEL_FIELDS) {
+        const input = $(field), choice = $(`${field}-choice`);
+        choice.hidden = !endpointModels.length;
+        // Values are indexes, so no model name can be mistaken for one of the other options.
+        choice.replaceChildren(accountOption(none, ''), ...endpointModels.map((name, index) => accountOption(name, String(index))), accountOption('Type a name…', TYPED_MODEL));
+        const index = endpointModels.indexOf(input.value.trim());
+        // A list that arrives while a name is typed leaves the input in place.
+        const typing = document.activeElement === input || (input.value.trim() && index < 0);
+        choice.value = typing ? TYPED_MODEL : index < 0 ? '' : String(index);
+        input.hidden = !choice.hidden && !typing;
+    }
+}
+function showEndpointModels(models, status) {
+    endpointModels = models;
+    $('#endpoint-models-status').textContent = status;
+    renderModelChoices();
+}
+function listEndpointModels() {
+    const request = ++modelRequest, account = $('#account-select').value, { url, key } = endpointFields();
+    $('#endpoint-models-refresh').disabled = !account || !url;
+    if (!account || !url) { showEndpointModels([], 'Enter an address to list the models it offers.'); return; }
+    showEndpointModels([], 'Looking for models…');
+    run(async () => {
+        let models = [], status;
+        try {
+            const result = await invoke('endpoint-models', { account, url, ...(key ? { key } : {}) });
+            models = Array.isArray(result?.models) ? result.models.filter(name => typeof name === 'string') : [];
+            status = !models.length ? 'The endpoint lists no models. Type the name it uses.'
+                : models.length === 1 ? 'The endpoint offers 1 model.' : `The endpoint offers ${models.length} models.`;
+        } catch (error) { status = `${error.message} You can still type a model name.`; }
+        // The dialog closed, or its account, address, or key changed meanwhile.
+        if (request !== modelRequest) return;
+        const input = $('#endpoint-model'), chosen = input.value.trim();
+        // A new address with a single model leaves nothing to choose.
+        if (models.length === 1 && !chosen && url !== savedEndpoint().url && document.activeElement !== input) input.value = models[0];
+        else if (models.length && chosen && !models.includes(chosen)) status += ` “${chosen}” is not one of them.`;
+        showEndpointModels(models, status);
+    });
+}
+for (const [field] of MODEL_FIELDS) {
+    $(`${field}-choice`).onchange = event => {
+        const input = $(field), value = event.target.value;
+        input.hidden = value !== TYPED_MODEL;
+        if (value === TYPED_MODEL) input.focus();
+        else input.value = value === '' ? '' : endpointModels[Number(value)];
+    };
 }
 function renderAccountStatus() {
     const name = $('#account-select').value, email = name && typeof claudeSignedIn[name] === 'string' ? claudeSignedIn[name] : '';
@@ -2865,7 +2919,13 @@ function addAccount() {
 $('#account-add').onclick = addAccount;
 $('#account-name').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); addAccount(); } });
 $('#account-select').onchange = fillEndpoint;
-$('#endpoint-url').oninput = renderAccountStatus;
+$('#endpoint-url').oninput = () => {
+    renderAccountStatus();
+    // The list belongs to the address it came from. Leaving the field asks the new one.
+    modelRequest++; $('#endpoint-models-refresh').disabled = !endpointFields().url;
+    showEndpointModels([], '');
+};
+$('#endpoint-url').onchange = $('#endpoint-key').onchange = $('#endpoint-models-refresh').onclick = listEndpointModels;
 // Saves the dialog's choice on its card, and offers to restart a running terminal, whose shell keeps
 // the account it started with. Returns the card, or null when it was closed meanwhile.
 function applyAccountChoice({ offerRestart = true } = {}) {
@@ -2956,7 +3016,7 @@ async function openCommandTerminal({ beside = null, title, command, claudeAccoun
         await start(card);
     } finally { canvasMutation = false; }
 }
-$('#account-dialog').addEventListener('close', () => { accountCard = null; $('#endpoint-key').value = ''; });
+$('#account-dialog').addEventListener('close', () => { accountCard = null; modelRequest++; $('#endpoint-key').value = ''; });
 // The agent setup installs the Terminal Canvas skill where AI agents load skills for every session.
 // The first launch offers it once; Set up agents in the sidebar offers it again at any time.
 const AGENT_STATUS = { current: 'INSTALLED', outdated: 'UPDATE', missing: 'NOT INSTALLED' };

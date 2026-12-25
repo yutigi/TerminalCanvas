@@ -500,8 +500,10 @@ account at a local model server, another provider, or a router instead of Claude
 2. Enter the address, such as `http://localhost:11434` (Ollama), `http://localhost:1234` (LM Studio),
    `http://localhost:4000` (LiteLLM), or `https://openrouter.ai/api` (OpenRouter). Leave out `/v1`,
    which Claude Code adds itself.
-3. Enter an API key if the endpoint needs one, and the model name it uses. **Fast model** handles
-   background work and defaults to the same model.
+3. Enter an API key if the endpoint needs one, then choose a **Model**. The app lists what the
+   endpoint offers at `/v1/models` when you open the account or change its address or key; **List
+   models** asks again. If it offers no list, or not the model you want, type the name. **Fast
+   model** handles background work and defaults to the same model.
 4. For a local model, set **Context limit** to the context size the server loads it with.
 5. Save, then start the terminal. If it is already running, choose **Restart now** when asked.
 
