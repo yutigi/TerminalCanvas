@@ -810,6 +810,83 @@ async fn claude_accounts_are_listed_added_and_kept_by_the_cards_that_use_them() 
     );
 }
 
+/// Answers each connection with the next response, and returns the requests it received.
+async fn answer(responses: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let served = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for response in responses {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(response.as_bytes()).await.unwrap();
+            requests.push(String::from_utf8(request).unwrap().to_ascii_lowercase());
+        }
+        requests
+    });
+    (url, served)
+}
+
+#[tokio::test]
+async fn an_endpoint_lists_its_models_and_gets_only_its_own_key() {
+    let h = Harness::new();
+    h.host.command("initialize", None).await.unwrap();
+    let reply = |status: &str, body: &str| {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let models = reply(
+        "200 OK",
+        r#"{"object":"list","data":[{"id":"big.gguf"},{"id":"small"}]}"#,
+    );
+    let redirect = "HTTP/1.1 302 Found\r\nlocation: /elsewhere\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    let (url, served) = answer(vec![
+        models.clone(),
+        models,
+        reply("401 Unauthorized", ""),
+        redirect.into(),
+        reply("200 OK", "<html>"),
+    ])
+    .await;
+    let ask = |payload: Value| {
+        let host = h.host.clone();
+        async move { host.command("endpoint-models", Some(&payload)).await }
+    };
+    let saved = json!({ "endpoint": { "account": "Local", "url": url, "key": "sk-saved" } });
+    h.host.command("claude-accounts", Some(&saved)).await.unwrap();
+    assert_eq!(
+        ask(json!({ "account": "Local", "url": format!("{url}/v1/") }))
+            .await
+            .unwrap(),
+        json!({ "models": ["big.gguf", "small"] })
+    );
+    ask(json!({ "account": "Other", "url": url })).await.unwrap();
+    let typed = json!({ "account": "Local", "url": url, "key": "sk-typed" });
+    assert!(ask(typed.clone()).await.unwrap_err().contains("valid API key"));
+    assert!(ask(typed.clone()).await.unwrap_err().contains("302"));
+    assert!(ask(typed).await.unwrap_err().contains("model list"));
+    let requests = served.await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.starts_with("get /v1/models http/1.1"))
+    );
+    assert!(requests[0].contains("authorization: bearer sk-saved"));
+    assert!(!requests[1].contains("authorization"));
+    assert!(requests[2].contains("authorization: bearer sk-typed"));
+    // The server is gone, and an address is needed.
+    let error = ask(json!({ "account": "Local", "url": url })).await.unwrap_err();
+    assert!(error.contains("Could not reach the endpoint"), "{error}");
+    assert!(ask(json!({ "account": "Local" })).await.is_err());
+    assert!(ask(json!({ "account": "Local", "url": "file:///etc" })).await.is_err());
+}
+
 #[tokio::test]
 async fn more_than_24_terminals_start_save_and_restore_stopped() {
     let h = Harness::new();

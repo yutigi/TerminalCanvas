@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "create_card",
     "rename_title",
     "claude_accounts",
+    "endpoint_models",
     "agent_setup",
     "tmux_setup",
     "keep_running",

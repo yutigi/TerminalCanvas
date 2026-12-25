@@ -4,10 +4,9 @@
 //! what looks like an address. A request carries the words alone: no cookies, and nothing about the
 //! app or the workspace. Test builds ask only a server that the test names.
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
-use reqwest::{Client, Url, redirect::Policy};
+use reqwest::Url;
 use serde_json::Value;
 
 const ENDPOINT: &str = "https://www.google.com/complete/search";
@@ -24,22 +23,6 @@ fn endpoint() -> Option<String> {
     }
 }
 
-fn client() -> Result<&'static Client, String> {
-    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            // Fails only when a provider is already set, which then serves as well.
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            Client::builder()
-                .timeout(TIMEOUT)
-                .redirect(Policy::none())
-                .build()
-                .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(Clone::clone)
-}
-
 /// Searches that start with or relate to `text`. Long text is not worth completing.
 pub async fn suggest(text: &str) -> Result<Vec<String>, String> {
     let text = text.trim();
@@ -49,17 +32,15 @@ pub async fn suggest(text: &str) -> Result<Vec<String>, String> {
     let query = [("client", "firefox"), ("ie", "utf-8"), ("oe", "utf-8"), ("q", text)];
     let url = Url::parse_with_params(&endpoint, query).map_err(|error| error.to_string())?;
     let failed = |error: reqwest::Error| error.without_url().to_string();
-    let mut response = client()?.get(url).send().await.map_err(failed)?;
+    let request = crate::http::client()?.get(url).timeout(TIMEOUT);
+    let response = request.send().await.map_err(failed)?;
     if !response.status().is_success() {
         return Err(format!("Search suggestions are not available ({}).", response.status()));
     }
-    let mut answer = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(failed)? {
-        if answer.len() + chunk.len() > ANSWER_LIMIT {
-            return Err("The search suggestions are too long.".into());
-        }
-        answer.extend_from_slice(&chunk);
-    }
+    let answer = crate::http::body(response, ANSWER_LIMIT)
+        .await
+        .map_err(failed)?
+        .ok_or("The search suggestions are too long.")?;
     Ok(parse(&answer))
 }
 

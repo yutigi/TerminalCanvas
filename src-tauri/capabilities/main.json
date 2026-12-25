@@ -11,6 +11,7 @@
     "allow-create-card",
     "allow-rename-title",
     "allow-claude-accounts",
+    "allow-endpoint-models",
     "allow-agent-setup",
     "allow-tmux-setup",
     "allow-keep-running",

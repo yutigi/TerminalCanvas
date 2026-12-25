@@ -3580,6 +3580,75 @@ test('an account saves a custom endpoint and keeps its key on the host', async (
     assert.deepEqual(saves().at(-1), { account: 'Local', url: '', model: '', fastModel: '', contextTokens: '' });
 });
 
+test('a custom endpoint lists its models to choose from, and a name can still be typed', async () => {
+    const board = createWorkspace(); board.cards.push(createCard({ profile: 'claude' }));
+    let endpoints = {}, answer = { models: ['only.gguf'] };
+    const respond = (action, payload) => {
+        if (action === 'endpoint-models') return answer;
+        if (action !== 'claude-accounts') return null;
+        if (payload.endpoint) endpoints = { Local: { url: payload.endpoint.url, model: payload.endpoint.model, fastModel: payload.endpoint.fastModel, contextTokens: '', hasKey: true } };
+        return { accounts: ['Local'], signedIn: {}, endpoints };
+    };
+    const { context, calls, elements, document } = await boot(board, { respond, terminals: true });
+    const el = name => elements.get(`#endpoint-${name}`);
+    const asked = () => structuredClone(calls.filter(c => c.action === 'endpoint-models').map(c => c.payload));
+    const open = async () => { await vm.runInContext('openAccountDialog(workspace.cards[0])', context); await flush(); };
+    const choose = (name, value) => { el(name).value = value; el(name).onchange({ target: el(name) }); };
+    const visit = async url => { el('url').value = url; el('url').oninput(); el('url').onchange(); await flush(); };
+    await open();
+    elements.get('#account-select').value = 'Local'; elements.get('#account-select').onchange(); await flush();
+    assert.deepEqual(asked(), [], 'no address, no request');
+    assert.equal(el('model-choice').hidden, true);
+
+    // The only model of a new address is chosen.
+    el('key').value = 'secret'; await visit('http://one');
+    assert.deepEqual(asked(), [{ account: 'Local', url: 'http://one', key: 'secret' }]);
+    assert.equal(el('model').value, 'only.gguf');
+    assert.deepEqual([el('model-choice').hidden, el('model-choice').value, el('model').hidden], [false, '0', true]);
+
+    // A chosen name that another address does not offer stays, and is pointed out.
+    answer = { models: ['big', 'small', 'typed'] }; await visit('http://many');
+    assert.deepEqual([el('model').value, el('model').hidden, el('model-choice').value], ['only.gguf', false, 'typed']);
+    assert.match(el('models-status').textContent, /3 models.*only\.gguf/);
+    assert.deepEqual(el('model-choice').children.map(option => option.textContent), ['Let Claude Code choose', 'big', 'small', 'typed', 'Type a name…']);
+    choose('model-choice', '2'); choose('fast-model-choice', '1');
+    assert.deepEqual([el('model').value, el('model').hidden, el('fast-model').value], ['typed', true, 'small']);
+    choose('fast-model-choice', '');
+    assert.equal(el('fast-model').value, '');
+    choose('model-choice', 'typed');
+    assert.equal(el('model').hidden, false);
+    assert.equal(document.activeElement, el('model'));
+    choose('model-choice', '0');
+    elements.get('#account-form').onsubmit({ preventDefault() {} }); await flush();
+    assert.equal(endpoints.Local.model, 'big');
+
+    // Opening asks the saved endpoint again, without a key: the host adds the saved one.
+    document.activeElement = null; await open();
+    assert.deepEqual(asked().at(-1), { account: 'Local', url: 'http://many' });
+    assert.equal(el('model-choice').value, '0');
+    // Without a list the name can be typed.
+    answer = { error: 'Could not reach the endpoint.' }; el('models-refresh').onclick(); await flush();
+    assert.deepEqual([el('model-choice').hidden, el('model').hidden, el('model').value], [true, false, 'big']);
+    assert.match(el('models-status').textContent, /Could not reach.*type a model name/);
+
+    // An answer for an address that changed meanwhile is dropped.
+    let finish; answer = new Promise(resolve => { finish = resolve; });
+    el('models-refresh').onclick();
+    el('url').value = 'http://else'; el('url').oninput();
+    finish({ models: ['late'] }); await flush();
+    assert.equal(el('model-choice').hidden, true);
+
+    // The browser reports a close only with its next frame, which can follow the next opening.
+    elements.get('#account-dialog').close(); elements.get('#account-endpoint').open = false;
+    answer = new Promise(resolve => { finish = resolve; });
+    await open();
+    assert.equal(elements.get('#account-dialog').open, true);
+    elements.get('#account-dialog').dispatch('close');
+    finish({ models: ['big'] }); await flush();
+    assert.equal(el('model-choice').hidden, false, 'a late close event does not drop the list');
+    assert.equal(vm.runInContext('accountCard === workspace.cards[0]', context), true, 'the dialog keeps its card');
+});
+
 test('duplicated, reviewed, and requested terminals carry a Claude account; new ones use the default', async () => {
     const board = createWorkspace(); board.cards.push(createCard({ claudeAccount: 'Work' }));
     let warning = null;

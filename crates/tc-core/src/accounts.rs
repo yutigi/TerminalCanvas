@@ -182,7 +182,7 @@ pub fn validate_endpoint(value: &Value) -> Result<Endpoint> {
             "An API key is at most {KEY_MAX} letters, digits, and symbols, without spaces."
         ));
     };
-    let model = |name| text(name).filter(|model| utf16_len(model) <= MODEL_MAX && !crate::js::has_c0_control(model));
+    let model = |name| text(name).filter(|model| is_model_name(model));
     let (Some(model), Some(fast_model)) = (model("model"), model("fastModel")) else {
         return invalid(format!("A model name is at most {MODEL_MAX} characters on one line."));
     };
@@ -204,6 +204,11 @@ pub fn validate_endpoint(value: &Value) -> Result<Endpoint> {
         fast_model,
         context,
     })
+}
+
+/// Whether an account can save this model name as it is. An empty name is no choice.
+pub fn is_model_name(value: &str) -> bool {
+    utf16_len(value) <= MODEL_MAX && !crate::js::has_c0_control(value) && value.trim() == value
 }
 
 /// A context limit as typed, where commas may group digits. Outer `None` when it is not usable.
@@ -298,6 +303,17 @@ pub fn endpoint(root: &Path, name: &str) -> Option<Value> {
         "contextTokens": env_text(&settings, CONTEXT),
         "hasKey": !key.is_empty() && key != NO_KEY,
     }))
+}
+
+/// The key a request to `endpoint` carries: a newly typed one, or the saved one while the address
+/// is still its own.
+pub fn request_key(root: &Path, name: &str, endpoint: &Endpoint) -> Option<String> {
+    if endpoint.key.is_some() {
+        return endpoint.key.clone();
+    }
+    let settings = settings(root, name).ok()?;
+    let key = env_text(&settings, TOKEN);
+    (env_text(&settings, URL) == endpoint.url && !key.is_empty() && key != NO_KEY).then(|| key.to_owned())
 }
 
 /// Saves the account's endpoint, or removes it when its address is empty, and keeps every other
@@ -567,12 +583,28 @@ mod tests {
         set(json!({ "url": "https://a.example", "model": "bigger", "fastModel": "small" })).unwrap();
         assert_eq!(read()["env"][TOKEN], "secret");
         assert_eq!(read()["env"][FAST_MODEL], "small");
+        let key = |value: Value| request_key(&root, "Local", &validate_endpoint(&value).unwrap());
+        assert_eq!(
+            key(json!({ "url": "https://a.example/v1/" })).as_deref(),
+            Some("secret")
+        );
+        assert_eq!(
+            key(json!({ "url": "https://a.example", "key": "new" })).as_deref(),
+            Some("new")
+        );
+        assert_eq!(
+            key(json!({ "url": "https://b.example" })),
+            None,
+            "a saved key stays with its address"
+        );
         assert_eq!(
             endpoint(&root, "Local").unwrap(),
             json!({ "url": "https://a.example", "model": "bigger", "fastModel": "small", "contextTokens": "", "hasKey": true })
         );
         set(json!({ "url": "https://b.example", "model": "bigger" })).unwrap();
         assert_eq!(read()["env"][TOKEN], NO_KEY);
+        let same = validate_endpoint(&json!({ "url": "https://b.example" })).unwrap();
+        assert_eq!(request_key(&root, "Local", &same), None, "the placeholder is not a key");
 
         set(json!({})).unwrap();
         assert_eq!(read(), original);
