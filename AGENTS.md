@@ -33,7 +33,8 @@ Locally, run it out of sight with `npm run test:e2e:headless`; `scripts/headless
 `cargo xtask package [--target <triple>] [--updater]` builds this platform's packages into `release/`;
 `--updater` signs them with `TAURI_SIGNING_PRIVATE_KEY`. `cargo xtask release` verifies every signed
 package against the committed key and writes `latest.json`. A `vX.Y.Z` tag runs both in
-`.github/workflows/publish.yml`, which creates a draft release.
+`.github/workflows/publish.yml`, which publishes the release
+without manual approval, so finish the required checks before pushing the tag.
 
 ## Constraints
 

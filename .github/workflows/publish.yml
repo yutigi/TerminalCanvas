@@ -1,7 +1,7 @@
-# Builds signed packages for every platform and creates a draft GitHub release with the updater
+# Builds signed packages for every platform and publishes a GitHub release with the updater
 # manifest (latest.json) the app reads. Push a tag vX.Y.Z whose version matches Cargo.toml on a
-# commit that already passed CI. Installed apps see the update only after the draft is published
-# as the latest release. See README.md, "Releases and automatic updates".
+# commit that already passed CI. There is no manual approval: once every package is verified and
+# uploaded, installed apps see the update. See README.md, "Releases and automatic updates".
 name: Publish release
 
 on:
@@ -119,7 +119,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Draft release
+    name: Publish release
     needs: [verify, build]
     runs-on: ubuntu-latest
     permissions:
@@ -137,7 +137,8 @@ jobs:
           path: dist
       - name: Verify signatures and write latest.json
         run: cargo xtask release --tag "$TAG" --repo "$GITHUB_REPOSITORY" --input dist --output publish --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-      - name: Create or refresh the draft release
+      # Upload to a draft first, so apps never see a release with missing files.
+      - name: Upload the packages and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -147,4 +148,9 @@ jobs:
             true) gh release upload "$TAG" publish/* --clobber ;;
             *) echo "::error::Release $TAG is already published. Publish a new version instead."; exit 1 ;;
           esac
-          echo "Review the draft, then publish it as the latest release: $(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
+          # Building an older tag must not replace a newer latest release.
+          current=$(gh release list --exclude-drafts --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          newest=$(printf '%s\n' "$current" "$TAG" | sort -V | tail -n1)
+          if [ "$newest" = "$TAG" ]; then latest=true; else latest=false; fi
+          gh release edit "$TAG" --draft=false --latest="$latest" --verify-tag
+          echo "Published (latest: $latest): $(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
