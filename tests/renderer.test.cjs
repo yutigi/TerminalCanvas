@@ -2204,15 +2204,75 @@ test('deleting the other part of an outer group leaves only the inner group', as
     assert.deepEqual(json(context, 'workspace.items.map(i => i.groups)'), [[inner], [inner]], 'one ungroup is enough afterwards');
 });
 
+test('long note text is saved in two parts, and survives copying, undo, and reopening', async () => {
+    const { context, calls } = await boot(createWorkspace());
+    // A surrogate pair sits across the 10,000th unit; indentation and blank lines must survive too.
+    const long = 'x'.repeat(9999) + '\u{1F600}\n\n    code\n\t- list\n' + 'y'.repeat(500);
+    context.long = long;
+    for (const type of ['note', 'text']) {
+        vm.runInContext(`loadWorkspace({ version: 3, name: 'Long', camera: { x: 0, y: 0, z: 1 }, cards: [], items: [
+            { id: 'a', type: '${type}', x: 0, y: 0, w: 300, h: 200, text: 'Before' }] }); startEditing('a')`, context);
+        vm.runInContext('itemViews.get("a").editor.value = long; itemViews.get("a").editor.blur()', context);
+        const [item] = json(context, 'workspaceSnapshot().items');
+        assert.equal(item.text, 'x'.repeat(9999), 'older versions accept the first part, which never ends in half a character');
+        assert.equal(item.text + item.moreText, long);
+        assert.equal(vm.runInContext('itemViews.get("a").text.textContent', context), long);
+        vm.runInContext('undo()', context);
+        assert.equal(json(context, 'workspace.items[0].moreText ?? null'), null);
+        assert.equal(vm.runInContext('itemViews.get("a").text.textContent', context), 'Before');
+        vm.runInContext('redo(); select("a"); duplicateSelection()', context);
+        assert.deepEqual(json(context, 'workspace.items.map(itemText)'), [long, long]);
+        vm.runInContext('select("a"); copySelection()', context);
+        assert.equal(calls.filter(call => call.action === 'clipboard-write').at(-1).payload, long);
+        vm.runInContext('loadWorkspace(workspaceSnapshot()); startEditing("a")', context);
+        assert.equal(vm.runInContext('itemViews.get("a").editor.value', context), long);
+        vm.runInContext('itemViews.get("a").editor.value = "Short"; itemViews.get("a").editor.blur()', context);
+        assert.deepEqual(json(context, '[workspace.items[0].text, workspace.items[0].moreText ?? null]'), ['Short', null]);
+    }
+});
+test('a native scroll of the viewport becomes a camera pan', async () => {
+    const { elements, context } = await boot(createWorkspace());
+    const viewport = elements.get('#viewport'), before = json(context, 'workspace.camera');
+    Object.assign(viewport, { scrollLeft: 15, scrollTop: 40 });
+    viewport.dispatch('scroll');
+    assert.deepEqual([viewport.scrollLeft, viewport.scrollTop], [0, 0]);
+    assert.deepEqual(json(context, 'workspace.camera'), { ...before, x: before.x - 15, y: before.y - 40 });
+    viewport.dispatch('scroll');
+    assert.deepEqual(json(context, 'workspace.camera'), { ...before, x: before.x - 15, y: before.y - 40 });
+});
+test('text over the limit is refused with a message instead of being cut off', async () => {
+    const workspace = createWorkspace();
+    workspace.items.push(note('a', 0, 0, { text: 'Kept' }), { ...note('b', 400, 0), type: 'shape', shape: 'rect' });
+    const { elements, context } = await boot(workspace);
+    const insert = (id, type, values) => {
+        vm.runInContext(`startEditing('${id}')`, context);
+        const editor = vm.runInContext(`itemViews.get('${id}').editor`, context);
+        let refused = false;
+        elements.get('#toast').textContent = '';
+        editor.dispatch(type, { preventDefault() { refused = true; }, ...values });
+        editor.blur();
+        return [refused, elements.get('#toast').textContent];
+    };
+    const clipboardData = text => ({ clipboardData: { getData: () => text } });
+    assert.deepEqual(insert('a', 'paste', clipboardData('x'.repeat(99996))), [false, '']);
+    const [refused, message] = insert('a', 'paste', clipboardData('x'.repeat(99997)));
+    assert.equal(refused, true);
+    assert.equal(message, 'A sticky note holds up to 100,000 characters, and this would make 100,001. Nothing was added.');
+    assert.equal(json(context, 'workspace.items[0].text'), 'Kept');
+    assert.equal(insert('a', 'paste', clipboardData('\r\n'.repeat(60000)))[0], false, 'a Windows line break counts once');
+    assert.equal(insert('a', 'beforeinput', { inputType: 'insertFromDrop', data: 'x'.repeat(100000) })[0], true);
+    assert.equal(insert('a', 'beforeinput', { inputType: 'deleteContentBackward', data: null })[0], false);
+    assert.match(insert('b', 'paste', clipboardData('x'.repeat(10001)))[1], /^A shape holds up to 10,000 characters/);
+});
 test('clipboard copies paste before the write lands, and a failed write drops the copy', async () => {
     const workspace = createWorkspace();
     workspace.camera = { x: 0, y: 0, z: 1 };
-    workspace.items.push(note('a', 0, 0, { text: 'A' + '\u{1F600}'.repeat(6000) }));
+    workspace.items.push(note('a', 0, 0, { text: 'A' + '\u{1F600}'.repeat(600000) }));
     let fail = false;
     const { elements, context } = await boot(workspace, { respond: action => (action === 'clipboard-write' && fail ? { error: 'Clipboard busy.' } : null) });
     vm.runInContext('select("a"); copySelection()', context);
     const marker = json(context, 'boardClipboard.marker');
-    assert.equal(marker.length, 9999, 'the summary is cut before a split surrogate pair');
+    assert.equal(marker.length, 1048575, 'the summary is cut before a split surrogate pair');
     assert.equal(vm.runInContext('pasteFromClipboard({ files: [], getData: () => "older text" })', context), true, 'a paste before the write lands uses the items');
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(vm.runInContext('pasteFromClipboard({ files: [], getData: () => "older text" })', context), false, 'after the write, other text wins');

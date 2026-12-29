@@ -24,6 +24,23 @@ const ITEM_SIZE_MAX = 8000;
 const FRAME_SIZE_MAX = ITEM_DEFAULTS.frame.max;
 const clampSize = (n, min, max = ITEM_SIZE_MAX) => Math.max(min, Math.min(max, n));
 const newId = () => crypto.randomUUID();
+// Notes and labels hold up to LONG_TEXT_LIMIT characters. Older versions reject a workspace whose `text`
+// is longer than TEXT_LIMIT, so what does not fit there is saved in `moreText`, which they ignore.
+// The host's validation uses the same limits.
+const TEXT_LIMIT = 10000, LONG_TEXT_LIMIT = 100000;
+const LONG_TEXT_TYPES = ['text', 'note'];
+const itemText = item => (item.text ?? '') + (item.moreText ?? '');
+const itemTextLimit = item => (LONG_TEXT_TYPES.includes(item.type) ? LONG_TEXT_LIMIT : TEXT_LIMIT);
+function setItemText(item, text) {
+    // Never split a surrogate pair: half of one is not valid in a workspace file.
+    const end = text.length > TEXT_LIMIT && /[\uD800-\uDBFF]/.test(text[TEXT_LIMIT - 1]) ? TEXT_LIMIT - 1 : TEXT_LIMIT;
+    item.text = text.slice(0, end);
+    if (text.length > end) item.moreText = text.slice(end);
+    else delete item.moreText;
+}
+// Text taller than LONG_TEXT_HEIGHT widens an item that still has its default width to a comfortable
+// line length. A note then grows with its text up to NOTE_GROW_HEIGHT and scrolls beyond that.
+const LONG_TEXT_WIDTH = 600, LONG_TEXT_HEIGHT = 400, NOTE_GROW_HEIGHT = 800;
 // The bridge supplies this webview's asset scheme.
 const assetUrl = name => `${window.terminalCanvas?.assetPrefix ?? 'tc-asset://images/'}${encodeURIComponent(name)}`;
 const findItem = id => workspace.items.find(item => item.id === id);
@@ -190,7 +207,15 @@ function mountItem(item) {
     renderItem(item);
     // Frames are grabbed by their title so the empty area inside them still pans the canvas.
     const grab = view.title || el;
-    grab.addEventListener('pointerdown', event => pointerOnElement(event, item.id, grab));
+    grab.addEventListener('pointerdown', event => {
+        // Dragging the scrollbar of a long text scrolls it instead of moving the item.
+        if (view.text && event.target === view.text && view.text.offsetWidth > view.text.clientWidth && event.offsetX >= view.text.clientWidth) {
+            event.stopPropagation();
+            if (!focused && !selection.has(item.id)) select(item.id);
+            return;
+        }
+        pointerOnElement(event, item.id, grab);
+    });
     grab.addEventListener('dblclick', () => { if (item.type === 'frame') editFrameTitle(item); else if (view.text) startEditing(item.id); });
     resize.addEventListener('pointerdown', event => { event.stopPropagation(); resizeItem(event, item, resize); });
     return view;
@@ -229,7 +254,11 @@ function renderItem(item) {
     // Larger frames sit further back so a frame drawn around smaller ones never hides them.
     if (item.type === 'frame') { view.element.style.zIndex = String(-1 - Math.round(item.w * item.h / 100)); view.title.textContent = item.title; }
     else if (view.site) renderWebsite(item);
-    else if (view.text && !view.editor) view.text.textContent = item.text;
+    else if (view.text && !view.editor) {
+        // Moves and resizes render every frame, so long text is laid out again only when it changes.
+        const text = itemText(item);
+        if (view.shownText !== text) view.text.textContent = view.shownText = text;
+    }
     placeDockGhost(item);
 }
 function renderLine(item) {
@@ -371,10 +400,11 @@ function startEditing(id, { created = null } = {}) {
     const item = findItem(id), view = itemViews.get(id);
     if (!item || !view?.text || editing) return;
     editing = id;
-    view.session = { created, before: created ? null : snapshotBoard(), h: item.h };
+    view.session = { created, before: created ? null : snapshotBoard(), w: item.w, h: item.h };
     const editor = document.createElement('textarea');
-    editor.className = 'item-editor'; editor.value = item.text; editor.maxLength = 10000;
+    editor.className = 'item-editor'; editor.value = itemText(item); editor.maxLength = itemTextLimit(item);
     editor.setAttribute('aria-label', item.type === 'note' ? 'Sticky note text' : item.type === 'shape' ? 'Shape text' : 'Text label');
+    const scrolled = view.text.scrollTop;
     view.editor = editor; view.text.hidden = true;
     view.element.classList.add('editing');
     view.element.append(editor);
@@ -383,9 +413,26 @@ function startEditing(id, { created = null } = {}) {
         event.stopPropagation();
         if (event.key === 'Escape' || (event.key === 'Enter' && (event.ctrlKey || event.metaKey))) { event.preventDefault(); editor.blur(); }
     });
-    editor.addEventListener('input', () => { if (item.type === 'text') fitTextHeight(item, editor); });
+    // `maxLength` alone would cut a long paste off without a word.
+    editor.addEventListener('paste', event => refuseLongText(event, item, editor, event.clipboardData?.getData('text/plain')));
+    editor.addEventListener('beforeinput', event => refuseLongText(event, item, editor,
+        event.inputType === 'insertLineBreak' ? '\n' : event.data ?? event.dataTransfer?.getData('text/plain')));
+    editor.addEventListener('input', () => fitEditedText(item, editor));
     editor.addEventListener('blur', () => finishEditing(id), { once: true });
     editor.focus(); editor.select();
+    if (scrolled) editor.scrollTop = scrolled;
+    // A note someone made smaller than its text keeps that size and scrolls.
+    view.session.fits = !(editor.scrollHeight > editor.clientHeight);
+}
+// Refuses an insertion that would not fit, and says so, rather than dropping the end of it.
+function refuseLongText(event, item, editor, added) {
+    if (!added) return;
+    const limit = itemTextLimit(item), selected = (editor.selectionEnd ?? 0) - (editor.selectionStart ?? 0);
+    const length = editor.value.length - selected + added.replace(/\r\n?/g, '\n').length;
+    if (length <= limit) return;
+    event.preventDefault();
+    const name = item.type === 'note' ? 'A sticky note' : item.type === 'text' ? 'A text label' : 'A shape', count = n => n.toLocaleString('en-US');
+    toast(`${name} holds up to ${count(limit)} characters, and this would make ${count(length)}. Nothing was added.`);
 }
 // A text label's height follows its content when its text size changes.
 function fitTextLabel(item) {
@@ -396,11 +443,32 @@ function fitTextLabel(item) {
     if (height) item.h = clampSize(Math.ceil(height), ITEM_DEFAULTS.text.min[1]);
     renderItem(item);
 }
-function fitTextHeight(item, editor) {
-    editor.style.height = '0px';
+// The height the editor's text needs at `width`, measured without the scrollbar, which would narrow it.
+function editedTextHeight(item, editor, width) {
+    const element = itemViews.get(item.id).element, scrolled = editor.scrollTop;
+    element.style.width = `${width}px`;
+    Object.assign(editor.style, { height: '0px', overflow: 'hidden' });
     const height = editor.scrollHeight;
-    editor.style.height = '';
-    if (height) { item.h = clampSize(Math.ceil(height) + 2, ITEM_DEFAULTS.text.min[1]); renderItem(item); renderLines(); renderSelectionBox(); }
+    Object.assign(editor.style, { height: '', overflow: '' });
+    element.style.width = `${item.w}px`;
+    editor.scrollTop = scrolled;
+    return height ? Math.ceil(height) + 2 : 0;
+}
+// Labels follow their text's height. Notes only grow, and never below the size the edit began with.
+function fitEditedText(item, editor) {
+    const session = itemViews.get(item.id).session, note = item.type === 'note';
+    if (!LONG_TEXT_TYPES.includes(item.type) || (note && !session.fits)) return;
+    let width = session.w, height = editedTextHeight(item, editor, width);
+    if (!height) return;
+    if (width === ITEM_DEFAULTS[item.type].w && height > LONG_TEXT_HEIGHT) {
+        width = LONG_TEXT_WIDTH;
+        height = editedTextHeight(item, editor, width);
+    }
+    const scrolled = editor.scrollTop;
+    item.w = width;
+    item.h = note ? Math.max(session.h, Math.min(height, NOTE_GROW_HEIGHT)) : clampSize(height, ITEM_DEFAULTS.text.min[1]);
+    renderItem(item); renderLines(); renderSelectionBox();
+    editor.scrollTop = scrolled;
 }
 function finishEditing(id) {
     const item = findItem(id), view = itemViews.get(id);
@@ -409,22 +477,25 @@ function finishEditing(id) {
     const session = view.session || {};
     view.session = null;
     const text = view.editor.value.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f]/g, '');
-    const edited = text !== item.text;
-    item.text = text;
-    // Typing refits a label as it goes; an edit that ends with the original text keeps the original height.
-    if (item.type === 'text') {
-        if (edited) fitTextHeight(item, view.editor);
-        else if (session.h && item.h !== session.h) { item.h = session.h; renderItem(item); renderLines(); renderSelectionBox(); }
+    const edited = text !== itemText(item), scrolled = view.editor.scrollTop;
+    setItemText(item, text);
+    // Typing refits the item as it goes; an edit that ends with the original text keeps the original size.
+    if (edited) { view.session = session; fitEditedText(item, view.editor); view.session = null; }
+    else if (session.h && (item.w !== session.w || item.h !== session.h)) {
+        item.w = session.w; item.h = session.h;
+        renderItem(item); renderLines(); renderSelectionBox();
     }
     view.editor.remove(); view.editor = null;
     view.text.hidden = false; view.element.classList.remove('editing');
-    if (item.type === 'text' && !item.text.trim()) {
+    if (item.type === 'text' && !text.trim()) {
         if (session.created) discardHistory(session.created);
         else if (session.before) commitHistory(session.before);
         return removeItems([id]);
     }
     if (edited && session.before) commitHistory(session.before);
-    renderItem(item); changed();
+    renderItem(item);
+    if (scrolled) view.text.scrollTop = scrolled;
+    changed();
 }
 function editFrameTitle(item) {
     const view = itemViews.get(item.id);

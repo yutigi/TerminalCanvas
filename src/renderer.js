@@ -2436,6 +2436,18 @@ function panFromWheel(event) {
     // Repeated swipes keep panning when the canvas brings the focused terminal under the pointer.
     restartHoverScroll();
 }
+// While typing in an item that reaches past the viewport, the browser scrolls the viewport itself to show
+// the caret, although it is clipped. Pan by that much instead, so the camera stays the only offset.
+viewport.addEventListener('scroll', () => {
+    const { scrollLeft, scrollTop } = viewport;
+    if (!scrollLeft && !scrollTop) return;
+    viewport.scrollLeft = viewport.scrollTop = 0;
+    if (!ready || focused) return;
+    const cam = workspace.camera;
+    cam.x = clampCoordinate(cam.x - scrollLeft);
+    cam.y = clampCoordinate(cam.y - scrollTop);
+    renderCamera(); changed();
+});
 // The terminal whose output is under the pointer; `ready` once the pointer has stayed there long enough.
 // Title bars do not count, so they still pan and their scroll button shows only its own state.
 const HOVER_SCROLL_DELAY = 500;

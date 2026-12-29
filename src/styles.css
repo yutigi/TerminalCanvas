@@ -78,7 +78,9 @@ dialog{border:1px solid #3e4751;border-radius:13px;background:#1c2128;color:var(
 .canvas-item.selected{outline:2px solid var(--accent);outline-offset:3px}
 .canvas-item.editing{cursor:text}
 .item-body{width:100%;height:100%;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
-.item-editor{position:absolute;inset:0;width:100%;height:100%;resize:none;border:0;outline:none;background:transparent;color:inherit;font:inherit;line-height:inherit;text-align:inherit;padding:inherit;overflow:hidden;cursor:text;user-select:text}
+.item-editor{position:absolute;inset:0;width:100%;height:100%;resize:none;border:0;outline:none;background:transparent;color:inherit;font:inherit;line-height:inherit;text-align:inherit;padding:inherit;overflow:auto;overscroll-behavior:contain;cursor:text;user-select:text}
+:is(.item-text,.item-note)>.item-body{overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,currentColor 45%,transparent) transparent}
+:is(.item-text,.item-note)>.item-editor{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,currentColor 45%,transparent) transparent}
 .item-text{padding:6px 4px;font-size:16px;line-height:1.4;color:var(--text)}
 .item-text:not(.selected):hover{outline:1px dashed #4a5361;outline-offset:2px}
 .item-note{padding:16px;background:#f2df8c;color:#2d2a1e;font-size:14px;line-height:1.45;border-radius:3px;box-shadow:0 10px 24px #0006}

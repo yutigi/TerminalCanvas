@@ -28,6 +28,9 @@ pub mod limits {
     pub const COORDINATE: f64 = 100_000.0;
     /// Board text, in UTF-16 units.
     pub const TEXT: usize = 10_000;
+    /// The whole text of a note or text label, in UTF-16 units. What exceeds `TEXT` is saved apart
+    /// as `moreText`, because older versions reject a workspace with a longer `text`.
+    pub const LONG_TEXT: usize = 100_000;
     pub const GROUP_DEPTH: usize = super::GROUP_DEPTH;
 }
 
@@ -218,6 +221,9 @@ pub struct Item {
     pub website: bool,
     /// The tabs of a website card. Versions without them drop them and keep the address in front.
     pub website_tabs: Option<crate::websites::Tabs>,
+    /// The rest of a note's or text label's text after `limits::TEXT` units. Versions without this
+    /// field drop it and show the start of the text.
+    pub more_text: Option<String>,
     pub id: String,
     pub kind: ItemKind,
     pub color: Option<Color>,
@@ -526,6 +532,9 @@ impl Serialize for Item {
                 map.serialize_entry("asset", asset)?;
             }
         }
+        if let Some(more) = &self.more_text {
+            map.serialize_entry("moreText", more)?;
+        }
         if let Some(hook) = &self.hook {
             map.serialize_entry("hook", hook)?;
         }
@@ -572,8 +581,9 @@ fn text(value: Option<&Value>, max: usize, label: &str) -> Result<String> {
     }
 }
 
-/// Board text: newlines and tabs are allowed, CR and CRLF become LF, and nothing is trimmed.
-fn multiline(value: Option<&Value>, label: &str) -> Result<String> {
+/// Board text of at most `max` UTF-16 units: newlines and tabs are allowed, CR and CRLF become LF,
+/// and nothing is trimmed.
+fn multiline(value: Option<&Value>, max: usize, label: &str) -> Result<String> {
     let Some(value) = value else { return Ok(String::new()) };
     let Value::String(raw) = value else {
         return invalid(format!("Invalid {label}."));
@@ -589,7 +599,7 @@ fn multiline(value: Option<&Value>, label: &str) -> Result<String> {
         }
     }
     let control = normalized.bytes().any(|b| b < 0x20 && b != b'\t' && b != b'\n');
-    if utf16_len(&normalized) > limits::TEXT || control {
+    if utf16_len(&normalized) > max || control {
         return invalid(format!("Invalid {label}."));
     }
     Ok(normalized)
@@ -821,11 +831,11 @@ pub fn validate_item(raw: &Value, version: u32) -> Result<Item> {
         match item_type {
             "text" => ItemKind::Text {
                 rect,
-                text: multiline(field(fields, "text"), "text text")?,
+                text: multiline(field(fields, "text"), limits::TEXT, "text text")?,
             },
             "note" => ItemKind::Note {
                 rect,
-                text: multiline(field(fields, "text"), "note text")?,
+                text: multiline(field(fields, "text"), limits::TEXT, "note text")?,
             },
             "shape" => {
                 let Some(shape) = field(fields, "shape").and_then(Value::as_str).and_then(Shape::parse) else {
@@ -834,7 +844,7 @@ pub fn validate_item(raw: &Value, version: u32) -> Result<Item> {
                 ItemKind::Shape {
                     rect,
                     shape,
-                    text: multiline(field(fields, "text"), "shape text")?,
+                    text: multiline(field(fields, "text"), limits::TEXT, "shape text")?,
                 }
             }
             "frame" => {
@@ -870,8 +880,17 @@ pub fn validate_item(raw: &Value, version: u32) -> Result<Item> {
         .filter(|value| !value.is_null())
         .map(crate::pointers::validate)
         .transpose()?;
+    let more_text = match &kind {
+        ItemKind::Text { text, .. } | ItemKind::Note { text, .. } => {
+            let max = limits::LONG_TEXT - utf16_len(text);
+            let more = field(fields, "moreText").filter(|value| !value.is_null());
+            Some(multiline(more, max, &format!("{item_type} text"))?).filter(|more| !more.is_empty())
+        }
+        _ => None,
+    };
     // Best effort, like session metadata: without a usable address the card stays a plain note.
     let website = field(fields, "website") == Some(&Value::Bool(true))
+        && more_text.is_none()
         && matches!(&kind, ItemKind::Note { text, .. } if crate::websites::is_web_url(text));
     let website_tabs = match &kind {
         ItemKind::Note { text, .. } if website => crate::websites::Tabs::read(raw, text),
@@ -881,6 +900,7 @@ pub fn validate_item(raw: &Value, version: u32) -> Result<Item> {
         hook,
         website,
         website_tabs,
+        more_text,
         id,
         kind,
         color,
@@ -1699,6 +1719,43 @@ mod tests {
         }
         // The plain dock still holds terminals only.
         assert!(open(both("site"), Value::Null).is_err());
+    }
+
+    #[test]
+    fn long_text_is_saved_in_two_parts_that_older_versions_can_open() {
+        let item = |kind: &str, text: &str, more: Value| {
+            validate_item(
+                &json!({ "id": "long", "type": kind, "x": 1, "y": 2, "w": 600, "h": 800,
+                    "text": text, "shape": "rect", "moreText": more }),
+                VERSION,
+            )
+        };
+        let start = "a".repeat(limits::TEXT);
+        let rest = "b".repeat(limits::LONG_TEXT - limits::TEXT);
+        for kind in ["note", "text"] {
+            let long = item(kind, &start, json!(rest)).unwrap();
+            let saved = json!(long);
+            assert_eq!((&saved["text"], &saved["moreText"]), (&json!(start), &json!(rest)));
+            assert_eq!(validate_item(&saved, VERSION).unwrap(), long);
+            // Absent, null, and empty all mean the text fits in one part.
+            for more in [Value::Null, json!("")] {
+                assert!(json!(item(kind, "short", more).unwrap()).get("moreText").is_none());
+            }
+            // Lines and indentation survive, and line endings are normalized as in `text`.
+            let lines = item(kind, &start, json!("\r\n    code\r\tend")).unwrap();
+            assert_eq!(lines.more_text.as_deref(), Some("\n    code\n\tend"));
+            for more in [json!(format!("{rest}b")), json!("\u{7}"), json!(1)] {
+                assert_eq!(
+                    item(kind, &start, more).unwrap_err().to_string(),
+                    format!("Invalid {kind} text.")
+                );
+            }
+        }
+        assert!(
+            json!(item("shape", &start, json!("more")).unwrap())
+                .get("moreText")
+                .is_none()
+        );
     }
 
     #[test]
