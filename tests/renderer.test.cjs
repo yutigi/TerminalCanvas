@@ -81,6 +81,7 @@ class KeyboardTerminal {
     constructor(options = {}) { this.selection = ''; this.pasted = []; this.options = { ...options }; this.cols = 80; this.rows = 24; }
     loadAddon(addon) { addon.activate?.(this); }
     open() {}
+    registerLinkProvider(provider) { this.linkProvider = provider; }
     onData(handler) { this.dataHandler = handler; }
     onResize(handler) { this.resizeHandler = handler; }
     resize(cols, rows) {
@@ -503,6 +504,7 @@ async function boot(workspace, { initialized = true, respond, terminals = false,
     elements.get('#canvas-menu').hidden = true;
     elements.get('#view-menu').hidden = true;
     elements.get('#terminal-style').hidden = true;
+    elements.get('#terminal-image-preview').hidden = true;
     elements.get('#minimap-map').clientWidth = 198;
     elements.get('#minimap-map').clientHeight = 120;
     const calls = [];
@@ -3381,10 +3383,10 @@ test('kept terminals hear focus out only while the app itself still has focus', 
     assert.deepEqual(sent, [], 'a deferred report never reaches a terminal that has ended');
 });
 
-test('terminal hyperlinks open only on a trusted primary click, without confirmation', async () => {
+test('terminal web hyperlinks open only on a trusted primary click, without confirmation', async () => {
     let options;
     const terminal = {
-        loadAddon() {}, open() {}, onData() {}, onResize() {}, attachCustomKeyEventHandler() {}
+        loadAddon() {}, open() {}, onData() {}, onResize() {}, attachCustomKeyEventHandler() {}, registerLinkProvider() {}
     };
     const workspace = createWorkspace();
     workspace.cards.push(createCard());
@@ -3396,13 +3398,15 @@ test('terminal hyperlinks open only on a trusted primary click, without confirma
     });
     assert.equal(elements.get('#toast').hidden, true, elements.get('#toast').textContent);
     assert.ok(options.linkHandler);
-    assert.equal(options.linkHandler.allowNonHttpProtocols, false);
+    assert.equal(options.linkHandler.allowNonHttpProtocols, true);
     const opened = () => calls.filter(call => call.action === 'open-link');
     assert.equal(opened().length, 0, 'restoring and rendering a terminal never opens a link');
     const uri = 'https://github.com/yutigi/TerminalCanvas';
     const click = { isTrusted: true, button: 0, preventDefault() {} };
     options.linkHandler.activate({ ...click, isTrusted: false }, uri);
     options.linkHandler.activate({ ...click, button: 1 }, uri);
+    options.linkHandler.activate(click, 'javascript:alert(1)');
+    options.linkHandler.activate(click, 'data:image/png;base64,AQID');
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(opened().length, 0, 'synthetic and non-primary clicks never open a link');
     let prevented = false;
@@ -3412,6 +3416,126 @@ test('terminal hyperlinks open only on a trusted primary click, without confirma
     assert.deepEqual(opened(), [{ action: 'open-link', payload: uri }]);
 });
 
+test('a plain click previews Claude image links and Codex paths inside the terminal by default', async () => {
+    for (const platform of ['darwin', 'win32']) {
+        const board = createWorkspace(), card = createCard();
+        board.cards.push(card);
+        const codexPath = platform === 'darwin' ? '/tmp/generated/chart.png' : 'C:\\project\\chart.png';
+        const imageLink = 'file:///tmp/screenshot.png';
+        const { Terminal } = require('@xterm/xterm');
+        const bufferTerminal = new Terminal({ cols: 80, rows: 24 });
+        await new Promise(resolve => bufferTerminal.write(`Saved ${codexPath}`, resolve));
+        const { context, elements, calls } = await boot(board, {
+            platform, terminals: true,
+            respond: (action, payload) => action === 'open-link' && (payload.imagePath === imageLink
+                ? { image: 'data:image/png;base64,AQID' } : { error: 'Image file not found.' })
+        });
+        const terminal = vm.runInContext(`sessions.get(${JSON.stringify(card.id)}).terminal`, context);
+        terminal.buffer = bufferTerminal.buffer;
+        const preview = elements.get('#terminal-image-preview');
+        preview.offsetWidth = 224; preview.offsetHeight = 160;
+        const image = elements.get('#terminal-image'); image.decode = async () => {};
+        const dialog = elements.get('#terminal-image-dialog');
+        let restored = 0;
+        terminal.focus = () => restored++;
+        const event = { isTrusted: true, button: 0, clientX: 40, clientY: 36, preventDefault() {} };
+        const modifier = platform === 'darwin' ? { metaKey: true } : { ctrlKey: true };
+        const { activate } = terminal.options.linkHandler;
+        const opened = () => calls.filter(call => call.action === 'open-link');
+        activate({ ...event, ...modifier }, imageLink);
+        activate({ ...event, isTrusted: false }, imageLink);
+        terminal.selection = 'selected text';
+        activate(event, imageLink);
+        terminal.selection = '';
+        assert.equal(opened().length, 0);
+        activate(event, imageLink);
+        await flush();
+        assert.equal(opened().at(-1).payload.imagePath, imageLink);
+        assert.equal(opened().at(-1).payload.id, card.id);
+        assert.equal(preview.hidden, false);
+        assert.equal(preview.style.top, '44px');
+        assert.equal(image.hidden, false);
+        assert.ok(!dialog.open);
+        elements.get('#terminal-image-enlarge').click();
+        assert.equal(dialog.open, true);
+        assert.equal(preview.hidden, true);
+        assert.equal(opened().length, 1, 'enlarging reuses the loaded image');
+        dialog.close();
+        assert.equal(image.hidden, true);
+        assert.equal(restored, 1);
+
+        vm.runInContext(`focused = ${JSON.stringify(card.id)}; renderFocus()`, context);
+        terminal.linkProvider.provideLinks(1, ([link]) => link.activate(event));
+        await flush();
+        assert.equal(opened().at(-1).payload.imagePath, codexPath);
+        assert.equal(elements.get('#terminal-image-status').textContent, 'Image file not found.');
+        assert.equal(preview.hidden, false);
+        assert.equal(image.hidden, true);
+        assert.equal(vm.runInContext('focused', context), card.id);
+        preview.dispatch('keydown', { key: 'Escape' });
+        assert.equal(preview.hidden, true);
+        assert.equal(restored, 2);
+        let outdated;
+        terminal.linkProvider.provideLinks(1, ([link]) => { outdated = link; });
+        await new Promise(resolve => bufferTerminal.write('\r\x1b[2KReplaced terminal row', resolve));
+        outdated.activate(event);
+        assert.equal(opened().length, 2, 'A cached link cannot open after its text has been redrawn');
+        bufferTerminal.dispose();
+    }
+});
+
+test('Settings can require a modifier for image paths and remembers the gesture on restart', async () => {
+    const values = new Map(), key = 'terminal-canvas.image-click.v1';
+    const localStorage = { getItem: name => values.get(name) ?? null, setItem: (name, value) => values.set(name, value) };
+    const board = createWorkspace(), card = createCard();
+    board.cards.push(card);
+    const profile = { platform: 'darwin', terminals: true, localStorage };
+    const { elements, context, calls } = await boot(board, profile);
+    const setting = elements.get('#terminal-image-click-setting'), state = elements.get('#terminal-image-click-state');
+    const terminal = vm.runInContext(`sessions.get(${JSON.stringify(card.id)}).terminal`, context);
+    const path = 'file:///tmp/chart.png', event = { isTrusted: true, button: 0, clientX: 40, clientY: 36, preventDefault() {} };
+    const activate = terminal.options.linkHandler.activate;
+    const opened = () => calls.filter(call => call.action === 'open-link');
+    assert.equal(setting.hidden, false);
+    assert.equal(setting.getAttribute('aria-checked'), 'true');
+    assert.equal(state.textContent, 'Click');
+    setting.click();
+    assert.equal(setting.getAttribute('aria-checked'), 'false');
+    assert.equal(state.textContent, 'Cmd+click');
+    assert.equal(values.get(key), 'modifier');
+    activate(event, path);
+    activate({ ...event, metaKey: true, isTrusted: false }, path);
+    activate({ ...event, metaKey: true, shiftKey: true }, path);
+    activate({ ...event, metaKey: true, button: 1 }, path);
+    terminal.selection = 'selected';
+    activate({ ...event, metaKey: true }, path);
+    terminal.selection = '';
+    assert.equal(opened().length, 0);
+    activate({ ...event, metaKey: true }, path);
+    assert.equal(opened().length, 1);
+    elements.get('#terminal-image-close').click();
+
+    const restarted = await boot(board, profile);
+    const restartedSetting = restarted.elements.get('#terminal-image-click-setting');
+    assert.equal(restartedSetting.getAttribute('aria-checked'), 'false');
+    const windows = await boot(board, { ...profile, platform: 'win32' });
+    assert.equal(windows.elements.get('#terminal-image-click-state').textContent, 'Ctrl+click');
+    restartedSetting.click();
+    assert.equal(restartedSetting.getAttribute('aria-checked'), 'true');
+    assert.equal(values.get(key), 'click');
+});
+
+test('remote terminal output cannot activate a local image preview', async () => {
+    const board = createWorkspace(), card = createCard();
+    board.cards.push(card);
+    const { calls, context, elements } = await boot(board, { terminals: true, remote: true });
+    assert.equal(elements.get('#terminal-image-click-setting').hidden, true);
+    const terminal = vm.runInContext(`sessions.get(${JSON.stringify(card.id)}).terminal`, context);
+    assert.equal(terminal.linkProvider, undefined);
+    assert.equal(terminal.options.linkHandler.allowNonHttpProtocols, false);
+    terminal.options.linkHandler.activate({ isTrusted: true, button: 0, ctrlKey: true }, 'file:///tmp/screenshot.png');
+    assert.ok(!calls.some(call => call.action === 'open-link'));
+});
 
 test('Browse forwards the field including nested spaces and preserves input on cancellation or errors', async () => {
     const { elements, bridge, calls } = await boot(createWorkspace());
@@ -3733,7 +3857,7 @@ test('duplicated, reviewed, and requested terminals carry a Claude account; new 
 
 test('Duplicate shortcut targets the focused terminal, preserves Ctrl+D, and ignores text fields and repeats', async () => {
     let terminalHandler;
-    const terminal = { loadAddon() {}, open() {}, onData() {}, onResize() {}, attachCustomKeyEventHandler(fn) { terminalHandler = fn; } };
+    const terminal = { loadAddon() {}, open() {}, onData() {}, onResize() {}, registerLinkProvider() {}, attachCustomKeyEventHandler(fn) { terminalHandler = fn; } };
     const board = createWorkspace(); board.cards.push(createCard(), createCard());
     const { context, documentListeners } = await boot(board, { Terminal: function () { return terminal; }, FitAddon: { FitAddon: class {} } });
     vm.runInContext('globalThis.duplicated = []; duplicateTerminal = async card => duplicated.push(card.id); selected = workspace.cards[0].id;', context);

@@ -2,7 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { launch, until, hasOutputLine, sendInput, click, key, screenshot } = require('./harness.cjs');
+const { pathToFileURL } = require('node:url');
+const { launch, until, hasOutputLine, sendInput, click, key, screenshot, root } = require('./harness.cjs');
 const { withSavedClipboard, fixtureScene, cellPoint, placeSelectionFixture, writeTerminal, clipboardRead, clipboardWrite, input, startTerminal } = require('./support.cjs');
 const windows = { skip: process.platform !== 'win32', timeout: 180000 };
 const normalize = text => text.replace(/\r\n/g, '\n');
@@ -279,4 +280,50 @@ test('native hyperlink clicks use the validated OS boundary and browser accelera
         assert.equal(await h.page.evaluate(() => document.hasFocus()), true);
     }
     await screenshot(h.page, 'links');
+});
+
+test('terminal image links preview inside the native canvas and Focus view', windows, async t => {
+    const h = await launch({ clean: true }); t.after(() => h.dispose());
+    const folder = await fs.mkdtemp(path.join(root, '.cache', 'terminal-image-'));
+    t.after(() => fs.rm(folder, { recursive: true, force: true }));
+    const filename = 'session chart.png';
+    const image = path.join(folder, filename);
+    await fs.copyFile(path.join(root, 'src/assets/icon.png'), image);
+    const card = await startTerminal(h.page, { title: 'Session images', cwd: folder, x: 0, y: 0 });
+    await until(async () => !(await h.page.evaluate(card => invoke('duplicate-directory', card), card)).warning,
+        'The source terminal did not become idle.');
+    await h.page.evaluate(id => sessions.get(id).terminal.reset(), card.id);
+    const claude = `\x1b]8;;${pathToFileURL(image).href}\x07[Image #1]\x1b]8;;\x07`;
+    await writeTerminal(h.page, card.id, `${claude}\r\nSaved \`${filename}\`\r\nmissing.png`);
+
+    const preview = h.page.locator('#terminal-image-preview');
+    const dialog = h.page.locator('#terminal-image-dialog');
+    const rendered = h.page.locator('#terminal-image');
+    for (const [row, focus, col] of [[0, false, 3], [1, true, 10], [2, true, 3]]) {
+        await placeSelectionFixture(h.page, card.id, { focus, x: 145, y: 65, z: .8 });
+        const point = await cellPoint(h.page, card.id, col, row);
+        assert.ok(point.visible);
+        await h.page.mouse.move(point.x, point.y);
+        await click(h.page, point);
+        await preview.waitFor({ state: 'visible' });
+        assert.ok(await preview.evaluate((el, id) => el.closest('.terminal-card').dataset.id === id, card.id));
+        if (row === 2) {
+            await h.page.getByText('Image file not found.', { exact: true }).waitFor();
+            assert.equal(await rendered.isVisible(), false);
+        } else {
+            await rendered.waitFor({ state: 'visible' });
+            assert.ok(await rendered.evaluate(img => img.naturalWidth > 0));
+            if (focus) {
+                await screenshot(h.page, 'terminal-image-focus');
+                await h.page.getByRole('button', { name: 'Enlarge image' }).click();
+                await dialog.waitFor({ state: 'visible' });
+            }
+        }
+        await key(h.page, 'Escape');
+        await preview.waitFor({ state: 'hidden' });
+        await dialog.waitFor({ state: 'hidden' });
+        await h.page.waitForFunction(id => sessions.get(id).terminal.element.contains(document.activeElement), card.id);
+    }
+    await input(h.page, card.id, "Write-Output 'IMAGE_PREVIEW_ALIVE'\r");
+    await until(async () => hasOutputLine(await h.output(card.id), 'IMAGE_PREVIEW_ALIVE'), 'The source terminal stopped accepting input.');
 });

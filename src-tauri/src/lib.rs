@@ -8,6 +8,7 @@ mod e2e;
 mod endpoint_models;
 pub mod host;
 mod http;
+mod image_preview;
 pub mod launches;
 pub mod platform;
 pub mod pointers;

@@ -4710,6 +4710,7 @@ dependencies = [
  "objc2-web-kit",
  "rcgen",
  "reqwest",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

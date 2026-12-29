@@ -1858,6 +1858,106 @@ function recoveryInfo(card) {
         toggle.setAttribute('aria-label', toggle.title);
     }
 }
+
+const IMAGE_CLICK_PREFERENCE_KEY = 'terminal-canvas.image-click.v1';
+let singleClickTerminalImages = true;
+try { singleClickTerminalImages = window.localStorage.getItem(IMAGE_CLICK_PREFERENCE_KEY) !== 'modifier'; }
+catch { /* Keep the default when storage is unavailable. */ }
+
+const terminalImagePreview = $('#terminal-image-preview');
+const terminalImageClose = $('#terminal-image-close');
+const terminalImageEnlarge = $('#terminal-image-enlarge');
+const terminalImageDialog = $('#terminal-image-dialog');
+const terminalImage = $('#terminal-image');
+const terminalImageStatus = $('#terminal-image-status');
+let terminalImageRequest;
+
+function dismissTerminalImage(restoreFocus) {
+    const source = terminalImageRequest?.session;
+    terminalImageRequest = undefined;
+    terminalImagePreview.hidden = true;
+    terminalImageEnlarge.hidden = true;
+    terminalImage.hidden = true;
+    terminalImage.removeAttribute('src');
+    terminalImageEnlarge.append(terminalImage);
+    if (restoreFocus && source?.element.isConnected && !source.element.hidden && !document.querySelector('dialog[open]')) source.terminal.focus();
+}
+terminalImageDialog.addEventListener('close', () => {
+    if (!terminalImageDialog.open && terminalImageDialog.contains(terminalImage)) dismissTerminalImage(true);
+});
+terminalImageClose.onclick = () => dismissTerminalImage(true);
+terminalImageEnlarge.onclick = () => {
+    if (!terminalImageRequest || terminalImageEnlarge.hidden || document.querySelector('dialog[open]')) return;
+    $('#terminal-image-path').textContent = terminalImageRequest.path;
+    terminalImageDialog.append(terminalImage);
+    terminalImagePreview.hidden = true;
+    terminalImageDialog.showModal();
+};
+terminalImagePreview.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault(); event.stopPropagation();
+    dismissTerminalImage(true);
+});
+document.addEventListener('pointerdown', event => {
+    if (!terminalImagePreview.hidden && !terminalImagePreview.contains(event.target)) dismissTerminalImage(false);
+}, true);
+
+function placeTerminalImage(body, x, y) {
+    const gap = 8;
+    const width = terminalImagePreview.offsetWidth;
+    const height = terminalImagePreview.offsetHeight;
+    const left = Math.max(gap, Math.min(x, body.clientWidth - width - gap));
+    const below = y + gap;
+    const top = below + height <= body.clientHeight - gap ? below : Math.max(gap, y - height - gap);
+    terminalImagePreview.style.left = `${left}px`;
+    terminalImagePreview.style.top = `${top}px`;
+}
+
+function renderTerminalImageClickSetting() {
+    const modifier = hostPlatform === 'darwin' ? 'Cmd+click' : 'Ctrl+click';
+    $('#terminal-image-click-setting').setAttribute('aria-checked', String(singleClickTerminalImages));
+    $('#terminal-image-click-state').textContent = singleClickTerminalImages ? 'Click' : modifier;
+    $('#terminal-image-click-description').textContent = `Use ${modifier} when this is off.`;
+}
+
+async function previewTerminalImage(event, session, path) {
+    const modified = hostPlatform === 'darwin' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    const gesture = singleClickTerminalImages ? !event.metaKey && !event.ctrlKey : modified;
+    if (!event.isTrusted || event.button !== 0 || !gesture || event.altKey || event.shiftKey || session.terminal.hasSelection()) return;
+    if (!ready || document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    dismissTerminalImage(false);
+    const body = session.element.querySelector('.terminal-body');
+    const { left, top, width, height } = body.getBoundingClientRect();
+    const point = window.TerminalCanvasPointer.clientPoint(event);
+    const x = (point.x - left) * body.clientWidth / width;
+    const y = (point.y - top) * body.clientHeight / height;
+    const request = terminalImageRequest = { session, path };
+    const current = () => terminalImageRequest === request && !terminalImagePreview.hidden;
+    terminalImageStatus.hidden = false;
+    terminalImageStatus.textContent = 'Loading image…';
+    body.append(terminalImagePreview);
+    terminalImagePreview.hidden = false;
+    placeTerminalImage(body, x, y);
+    terminalImageClose.focus({ preventScroll: true });
+    try {
+        const { image } = await invoke('open-link', { id: session.card.id, imagePath: path });
+        if (!current()) return;
+        terminalImage.src = image;
+        try { await terminalImage.decode(); }
+        catch { throw new Error('Could not display this image. The file may be damaged.'); }
+        if (!current()) return;
+        terminalImage.hidden = false;
+        terminalImageEnlarge.hidden = false;
+        terminalImageStatus.hidden = true;
+    } catch (error) {
+        if (!current()) return;
+        terminalImage.removeAttribute('src');
+        terminalImageStatus.textContent = error.message;
+    }
+    placeTerminalImage(body, x, y);
+}
+
 function mount(card, canvas = activeCanvas) {
     const profile = profiles.find(p => p.id === card.profile);
     const el = document.createElement('article'); el.className = 'terminal-card'; el.dataset.id = card.id;
@@ -1883,14 +1983,19 @@ function mount(card, canvas = activeCanvas) {
     sessions.set(card.id, s); world.append(el); renderGeometry(card);
     recoveryInfo(card); renderAccount(card); renderTerminalAppearance(card);
     if (window.Terminal && window.FitAddon) {
+        const desktopImageLinks = bridge && !bridge.remote;
+        const activateImage = (event, path) => { void previewTerminalImage(event, s, path); };
         s.terminal = new window.Terminal({
             disableStdin: !!bridge?.remote && bridge.role !== 'control',
             fontFamily: "'Cascadia Code', 'Cascadia Mono', Consolas, monospace", fontSize: terminalFontSize(card), lineHeight: 1.3,
             cursorBlink: true, scrollback: 5000, allowProposedApi: false,
             linkHandler: {
-                allowNonHttpProtocols: false,
+                // xterm also provides OSC 8 file links, such as Claude's image placeholders.
+                allowNonHttpProtocols: !!desktopImageLinks,
                 activate(event, uri) {
                     if (!event.isTrusted || event.button !== 0) return;
+                    if (desktopImageLinks && /^file:/i.test(uri)) { activateImage(event, uri); return; }
+                    if (!/^https?:\/\//i.test(uri)) return;
                     event.preventDefault();
                     if (bridge?.remote) {
                         if (URL.canParse(uri)) {
@@ -1905,6 +2010,18 @@ function mount(card, canvas = activeCanvas) {
             theme: xtermTheme(terminalTheme(card))
         });
         s.fit = new window.FitAddon.FitAddon(); s.terminal.loadAddon(s.fit); s.terminal.open(el.querySelector('.terminal-body'));
+        if (desktopImageLinks) s.terminal.registerLinkProvider({
+            provideLinks(y, callback) {
+                const displayedLinks = () => window.TerminalCanvasImageLinks.linksForLine(s.terminal, y);
+                callback(displayedLinks().map(link => ({ ...link, activate(event) {
+                    // A full-screen program can redraw this row between hover and click.
+                    if (displayedLinks().some(current => current.text === link.text &&
+                        current.range.start.x === link.range.start.x && current.range.start.y === link.range.start.y)) {
+                        activateImage(event, link.text);
+                    }
+                } })));
+            }
+        });
         s.terminal.onData(data => {
             if (bridge?.remote && (bridge.role !== 'control' || s.replaying || !s.userInput)) return;
             // A kept (tmux) terminal is not told when the whole app loses focus, so a program that
@@ -1937,7 +2054,16 @@ function mount(card, canvas = activeCanvas) {
             el.addEventListener('input', userInput, true);
             el.addEventListener('wheel', userInput, { capture: true, passive: true });
         }
-        s.terminal.onResize(({ cols, rows }) => { if (['running', 'starting'].includes(s.status)) bridge.resize(card.id, cols, rows); });
+        const dismissMovedPreview = () => {
+            if (terminalImageRequest?.session === s && !terminalImagePreview.hidden) {
+                dismissTerminalImage(terminalImagePreview.contains(document.activeElement));
+            }
+        };
+        s.terminal.onScroll?.(dismissMovedPreview);
+        s.terminal.onResize(({ cols, rows }) => {
+            dismissMovedPreview();
+            if (['running', 'starting'].includes(s.status)) bridge.resize(card.id, cols, rows);
+        });
         s.terminal.onBell?.(() => markCanvasActivity(s, 'Bell'));
         s.terminal.attachCustomKeyEventHandler(event => {
             const key = event.key.toLowerCase();
@@ -2113,6 +2239,10 @@ async function closeTerminal(card) {
 }
 function dispose(id) {
     const s = sessions.get(id); if (!s) return;
+    if (terminalImageRequest?.session === s) {
+        if (terminalImageDialog.open) terminalImageDialog.close();
+        dismissTerminalImage(false);
+    }
     s.observer?.disconnect(); s.terminal?.dispose(); s.element.remove(); sessions.delete(id);
 }
 function showDirectory(s, cwd) {
@@ -3090,6 +3220,13 @@ document.addEventListener('pointerdown', event => {
     if (!$('#settings-menu').hidden && !event.target.closest?.('#settings-menu,#settings')) setSettingsMenu(false);
 }, true);
 $('#agent-setup').onclick = () => { setSettingsMenu(false); run(() => openAgentSetup()); };
+$('#terminal-image-click-setting').onclick = () => {
+    singleClickTerminalImages = !singleClickTerminalImages;
+    try { window.localStorage.setItem(IMAGE_CLICK_PREFERENCE_KEY, singleClickTerminalImages ? 'click' : 'modifier'); }
+    catch { /* A blocked or full store does not prevent changing the gesture. */ }
+    renderTerminalImageClickSetting();
+    setSettingsMenu(false); $('#settings').focus();
+};
 // Kept terminals outlive the app (in the host's helper on Windows, in tmux elsewhere). The host
 // reports the setting and the cards whose terminals still run; those cards attach again as soon as
 // their workspace loads.
@@ -4008,6 +4145,8 @@ if (bridge) {
         const initial = await invoke('initialize'); profiles = initial.profiles;
         pointerPlatform = hostPlatform = initial.platform;
         $('#hover-scroll-setting').hidden = hostPlatform !== 'darwin';
+        $('#terminal-image-click-setting').hidden = !!bridge.remote;
+        renderTerminalImageClickSetting();
         $('#browser-setup').hidden = $('#search-suggestions').hidden = $('#website-sign-out').hidden = !websitesLive();
         if (initial.websiteLibrary) showWebsiteLibrary(initial.websiteLibrary);
         if (hostPlatform === 'darwin') {

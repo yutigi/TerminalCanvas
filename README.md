@@ -350,8 +350,18 @@ card shows a placeholder and keeps its place and address.
   - Cookies and passwords are not imported, because browsers encrypt them against other apps. Sign in once in a card instead.
   - An import is a copy: later changes in the browser need another import. **Remove imported** in the same dialog undoes it.
 
-Terminal links still open in your default browser. See the [decision record](docs/decisions/website-cards.md) for
+Terminal web links open in your default browser. See the [decision record](docs/decisions/website-cards.md) for
 how this works and what has not been tested.
+
+### Preview images from a terminal
+
+Click a local image path printed by Claude Code, Codex, or another terminal program to preview it. Turn off
+**Settings › Single-click terminal image paths** to require **Cmd-click** on macOS or **Ctrl-click** on Windows and Linux.
+The preview appears inside the terminal near the path, on the canvas and in Focus view. Click the thumbnail to enlarge
+it, or press **Esc** to return to the terminal. The same gesture works on image references that link to a local file.
+
+Previews support PNG, JPEG, GIF, and WebP files up to 15 MB. Relative paths use the terminal's latest reported working
+directory. If the program only prints an image placeholder with no path or link, ask it for the saved file path.
 
 ### Snapping
 

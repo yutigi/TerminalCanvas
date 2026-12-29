@@ -673,6 +673,70 @@ async fn links_are_normalized_and_unsafe_links_never_reach_the_os() {
 }
 
 #[tokio::test]
+async fn terminal_images_are_read_in_place_with_local_path_type_and_size_checks() {
+    let h = Harness::new();
+    let card = h.start().await;
+    let project = h.folder.join("working directory");
+    std::fs::create_dir(&project).unwrap();
+    let (key, send, _) = h.launches.lock().unwrap()[0].clone();
+    send(key, SessionEvent::Directory(Some(project.to_str().unwrap().to_owned())));
+    let filename = "chart 日本語.PNG";
+    let file = project.join(filename);
+    let image = include_bytes!("../../src/assets/icon.png");
+    std::fs::write(&file, image).unwrap();
+    let url = tauri::Url::from_file_path(&file).unwrap();
+    let preview = |path: &str| {
+        let payload = json!({ "id": card["id"], "imagePath": path });
+        let host = h.host.clone();
+        async move { host.command("open-link", Some(&payload)).await }
+    };
+    for reference in [
+        filename,
+        url.as_str(),
+        file.to_str().unwrap(),
+        &format!("~/working directory/{filename}"),
+    ] {
+        use base64::Engine;
+        let result = preview(reference).await.unwrap();
+        let encoded = result["image"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("data:image/png;base64,")
+            .unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.decode(encoded).unwrap(),
+            image
+        );
+    }
+
+    std::fs::write(project.join("unsafe.svg"), b"<svg/>").unwrap();
+    std::fs::write(project.join("renamed.png"), b"<svg/>").unwrap();
+    std::fs::create_dir(project.join("folder.png")).unwrap();
+    std::fs::File::create(project.join("oversized.png"))
+        .unwrap()
+        .set_len(tc_core::assets::IMAGE_BYTES as u64 + 1)
+        .unwrap();
+    for (reference, expected) in [
+        ("missing.png", "not found"),
+        ("unsafe.svg", "Only PNG"),
+        ("renamed.png", "Only PNG"),
+        ("folder.png", "regular file"),
+        ("oversized.png", "15 MB"),
+        ("https://example.com/chart.png", "Only local"),
+        ("file://server/chart.png", "Only local"),
+        ("file:///image%00.png", "Only local"),
+        ("//server/share/chart.png", "Only local"),
+        ("\\\\server\\share\\chart.png", "Only local"),
+    ] {
+        let result = preview(reference).await.unwrap_err();
+        assert!(result.contains(expected), "{reference}: {result}");
+    }
+    assert!(h.platform.links.lock().unwrap().is_empty());
+    assert!(!h.folder.join("assets").exists());
+    assert_eq!(h.host.running().await, 1);
+}
+
+#[tokio::test]
 async fn startup_reports_a_missing_hook_so_users_know_why_nothing_can_open_terminals() {
     let h = Harness::with_hook(true);
     let initial = h.host.command("initialize", None).await.unwrap();
