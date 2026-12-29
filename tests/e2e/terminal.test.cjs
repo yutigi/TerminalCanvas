@@ -272,6 +272,9 @@ test('native hyperlink clicks use the validated OS boundary and browser accelera
         assert.deepEqual((await h.state()).links, ['https://github.com/yutigi/TerminalCanvas']);
         assert.equal(await h.page.evaluate(() => window.__confirmations), 0);
     }
+    // The file link opened an image preview with an error, which covers the next row.
+    await key(h.page, 'Escape');
+    await h.page.locator('#terminal-image-preview').waitFor({ state: 'hidden' });
     await writeTerminal(h.page, card.id, '\r\nSee https://example.com/plain.');
     const plain = await cellPoint(h.page, card.id, 8, 2);
     await h.page.mouse.move(plain.x, plain.y); await new Promise(resolve => setTimeout(resolve, 150));
