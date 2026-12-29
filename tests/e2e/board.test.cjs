@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { launch, until, sendInput, click, key, screenshot, root, ensureFocus } = require('./harness.cjs');
-const { withSavedClipboard, fixtureScene, clipboardRead, choose } = require('./support.cjs');
+const { withSavedClipboard, fixtureScene, clipboardRead, clipboardWrite, choose } = require('./support.cjs');
 const windows = { skip: process.platform !== 'win32', timeout: 120000 };
 const { image } = require('./fixtures.cjs');
 const { arrowPaintFailures } = require('../visual/arrow-paint.cjs');
@@ -238,4 +238,79 @@ test('snapping lines up native terminal moves and resizes with guides, and Alt p
     assert.equal(await page.evaluate(() => boardHistory.undo.length), scene.history + 2, 'one undo step for each drag');
     await page.evaluate(() => undo());
     assert.deepEqual(await moving(), { x: 48, y: 40, w: 660, h: 430, guides: [] });
+});
+
+test('long messages pasted into notes and labels stay whole, readable, and scrollable', windows, async t => {
+    await withSavedClipboard(async () => {
+        const h = await launch({ clean: true }); t.after(() => h.dispose());
+        const section = n => `## Step ${n}\n\nA paragraph that explains the change in enough words to wrap over more than one line of a note.\n\n- first\n    - nested\n\n\`\`\`js\nif (ready) {\n    run(${n});\n}\n\`\`\`\n`;
+        const message = Array.from({ length: 90 }, (_, n) => section(n)).join('\n');
+        assert.ok(message.length > 10000);
+        await clipboardWrite(h.page, message);
+        const state = id => h.page.evaluate(id => {
+            const item = findItem(id), body = itemViews.get(id).text;
+            return { text: itemText(item), shown: body.textContent, w: item.w, h: item.h, client: body.clientHeight, scroll: body.scrollHeight, top: body.scrollTop };
+        }, id);
+        const create = async (type, id) => {
+            await h.page.evaluate(({ type, id }) => {
+                loadWorkspace({ version: 3, name: 'Long', camera: { x: 60, y: 60, z: 1 }, cards: [], items: [] });
+                const { w, h } = ITEM_DEFAULTS[type];
+                addItem({ ...makeItem(type, { x: 0, y: 0, w, h }), id }, { edit: true });
+            }, { type, id });
+            await key(h.page, 'Control+v');
+            await until(() => h.page.evaluate(({ id, length }) => itemViews.get(id).editor?.value.length === length, { id, length: message.length }), 'The whole message was not pasted.');
+            await key(h.page, 'Escape');
+            await until(() => h.page.evaluate(() => editing === null), 'Editing did not finish.');
+            const view = await h.page.evaluate(() => ({ scroll: [viewport.scrollLeft, viewport.scrollTop], y: workspace.camera.y }));
+            assert.deepEqual(view.scroll, [0, 0], 'the viewport itself never stays scrolled');
+            assert.ok(view.y < 60, 'the canvas panned to show the caret');
+            await h.page.evaluate(() => { Object.assign(workspace.camera, { x: 60, y: 60 }); renderCamera(); });
+        };
+        await create('text', 'label');
+        const label = await state('label');
+        assert.equal(label.text, message); assert.equal(label.w, 600);
+        assert.ok(label.h === 8000 || label.scroll <= label.client, 'a label shows all of its text, or scrolls at the size limit');
+        await create('note', 'long');
+        const before = await state('long');
+        assert.equal(before.text, message); assert.equal(before.shown, message);
+        assert.deepEqual([before.w, before.h], [600, 800]);
+        assert.ok(before.scroll > before.client, 'the rest of the text is reached by scrolling');
+        await screenshot(h.page, 'long-note');
+        const point = await h.page.evaluate(() => { const r = viewport.getBoundingClientRect(); return { x: Math.round(r.left + 300), y: Math.round(r.top + 300) }; });
+        const camera = await h.page.evaluate(() => ({ ...workspace.camera }));
+        await h.page.mouse.move(point.x, point.y);
+        await h.page.mouse.wheel(0, 400);
+        await until(async () => (await state('long')).top > 0, 'The wheel did not scroll the note.');
+        await h.page.waitForTimeout(400);
+        for (let i = 0; i < 3; i++) await h.page.mouse.wheel(0, 100000);
+        await until(async () => { const s = await state('long'); return s.top + s.client >= s.scroll - 1; }, 'The end of the note cannot be reached.');
+        await h.page.mouse.wheel(0, 400);
+        await h.page.waitForTimeout(100);
+        assert.deepEqual(await h.page.evaluate(() => ({ ...workspace.camera })), camera, 'scrolling a note never moves or zooms the canvas');
+        // Dragging the scrollbar scrolls the note instead of moving it.
+        const bar = await h.page.evaluate(() => {
+            const body = itemViews.get('long').text, r = body.getBoundingClientRect();
+            body.scrollTop = 0;
+            return { x: r.right - (body.offsetWidth - body.clientWidth) / 2, top: r.top + 20, wide: body.offsetWidth - body.clientWidth };
+        });
+        assert.ok(bar.wide > 0);
+        await h.page.mouse.move(bar.x, bar.top); await h.page.mouse.down();
+        await h.page.mouse.move(bar.x, bar.top + 200, { steps: 5 }); await h.page.mouse.up();
+        const dragged = await h.page.evaluate(() => ({ x: findItem('long').x, y: findItem('long').y, top: itemViews.get('long').text.scrollTop }));
+        assert.deepEqual([dragged.x, dragged.y], [0, 0]); assert.ok(dragged.top > 0);
+        // Saving splits the text, and opening the file joins it again.
+        const file = path.join(root, '.cache', 'long-note.terminalcanvas');
+        await choose(h.page, file); await h.page.evaluate(() => invoke('save-as', workspace));
+        const [saved] = JSON.parse(await fs.readFile(file, 'utf8')).items;
+        assert.equal(saved.text.length, 10000); assert.equal(saved.text + saved.moreText, message);
+        await choose(h.page, file);
+        await h.page.evaluate(async () => { loadWorkspace((await invoke('open')).workspace); });
+        assert.equal((await state('long')).shown, message);
+        // A note made smaller by hand keeps its size when its text is edited.
+        await h.page.evaluate(() => { const item = findItem('long'); item.w = 300; item.h = 200; renderItem(item); startEditing('long'); });
+        await h.page.keyboard.press('Control+End'); await h.page.keyboard.type('!');
+        await key(h.page, 'Escape');
+        const small = await state('long');
+        assert.deepEqual([small.w, small.h, small.text], [300, 200, message + '!']);
+    });
 });

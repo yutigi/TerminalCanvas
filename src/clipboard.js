@@ -2,7 +2,8 @@
    state when called. Terminals are not copied, because each one owns a shell process. */
 'use strict';
 const PASTE_OFFSET = 24;
-const CLIPBOARD_TEXT_LIMIT = 10000;
+// The most the host writes to the system clipboard, in UTF-16 units.
+const CLIPBOARD_TEXT_LIMIT = 1024 * 1024;
 // `marker` is the text written to the system clipboard. Pasting uses these items only while that text
 // is still on the clipboard, so copying something else in another app takes precedence. Until the
 // write lands, a paste uses the items, since the clipboard is about to hold the marker.
@@ -56,7 +57,7 @@ function cloneItems(items, dx, dy) {
     return clones;
 }
 function clipboardSummary(items) {
-    const text = items.map(item => item.text ?? item.title ?? '').filter(value => value.trim()).join('\n\n');
+    const text = items.map(item => itemText(item) || (item.title ?? '')).filter(value => value.trim()).join('\n\n');
     // Never end on half of a surrogate pair, which the clipboard would store as a replacement character.
     return (text || `${items.length} canvas item${items.length === 1 ? '' : 's'}`).slice(0, CLIPBOARD_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/, '');
 }

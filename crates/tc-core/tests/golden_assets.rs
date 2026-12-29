@@ -49,6 +49,7 @@ fn board(raw: &Value) -> tc_core::workspace::Workspace {
             board.items.push(Item {
                 website: false,
                 website_tabs: None,
+                more_text: None,
                 hook: None,
                 id: format!("i{index}"),
                 kind: ItemKind::Image { rect, asset },
