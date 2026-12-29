@@ -297,7 +297,8 @@ test('terminal image links preview inside the native canvas and Focus view', win
     t.after(() => fs.rm(folder, { recursive: true, force: true }));
     const filename = 'session chart.png';
     const image = path.join(folder, filename);
-    await fs.copyFile(path.join(root, 'src/assets/icon.png'), image);
+    // The relocated test kit has no src folder to take an image from.
+    await h.page.screenshot({ path: image });
     const card = await startTerminal(h.page, { title: 'Session images', cwd: folder, x: 0, y: 0 });
     await until(async () => !(await h.page.evaluate(card => invoke('duplicate-directory', card), card)).warning,
         'The source terminal did not become idle.');
