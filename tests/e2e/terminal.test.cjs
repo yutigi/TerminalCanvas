@@ -292,18 +292,28 @@ test('terminal image links preview inside the native canvas and Focus view', win
     const card = await startTerminal(h.page, { title: 'Session images', cwd: folder, x: 0, y: 0 });
     await until(async () => !(await h.page.evaluate(card => invoke('duplicate-directory', card), card)).warning,
         'The source terminal did not become idle.');
-    await h.page.evaluate(id => sessions.get(id).terminal.reset(), card.id);
     const claude = `\x1b]8;;${pathToFileURL(image).href}\x07[Image #1]\x1b]8;;\x07`;
-    await writeTerminal(h.page, card.id, `${claude}\r\nSaved \`${filename}\`\r\nmissing.png`);
+    const sample = `${claude}\r\nSaved \`${filename}\`\r\nmissing.png`;
+    // Entering Focus resizes the running shell, and ConPTY then repaints its own screen over text that
+    // only xterm has. Write the sample again until it stays.
+    const showSample = () => until(async () => {
+        await writeTerminal(h.page, card.id, `\x1bc${sample}`);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        return h.page.evaluate(({ id, expected }) => {
+            const buffer = sessions.get(id).terminal.buffer.active;
+            return buffer.baseY === 0 && expected.every((text, row) => buffer.getLine(row).translateToString(true) === text);
+        }, { id: card.id, expected: ['[Image #1]', `Saved \`${filename}\``, 'missing.png'] });
+    }, 'The sample output did not stay in the terminal.');
 
     const preview = h.page.locator('#terminal-image-preview');
     const dialog = h.page.locator('#terminal-image-dialog');
     const rendered = h.page.locator('#terminal-image');
     for (const [row, focus, col] of [[0, false, 3], [1, true, 10], [2, true, 3]]) {
         await placeSelectionFixture(h.page, card.id, { focus, x: 145, y: 65, z: .8 });
+        await showSample();
         const point = await cellPoint(h.page, card.id, col, row);
         assert.ok(point.visible);
-        await h.page.mouse.move(point.x, point.y);
+        await h.page.mouse.move(point.x, point.y); await new Promise(resolve => setTimeout(resolve, 150));
         await click(h.page, point);
         await preview.waitFor({ state: 'visible' });
         assert.ok(await preview.evaluate((el, id) => el.closest('.terminal-card').dataset.id === id, card.id));
