@@ -2715,7 +2715,7 @@ async function bootHoverScroll(options = {}) {
     const timers = new Map(); let nextTimer = 1;
     h.context.setTimeout = (callback, delay) => { timers.set(nextTimer, { callback, delay }); return nextTimer++; };
     h.context.clearTimeout = id => timers.delete(id);
-    h.rest = () => { for (const [id, timer] of [...timers]) if (timer.delay === 500) { timers.delete(id); timer.callback(); } };
+    h.rest = () => { for (const [id, timer] of [...timers]) if (timer.delay === (h.delay ?? 500)) { timers.delete(id); timer.callback(); } };
     h.terminals = board.cards.map(card => {
         h.context.cardId = card.id;
         const session = vm.runInContext('sessions.get(cardId)', h.context), root = session.element;
@@ -2815,13 +2815,39 @@ test('Settings turns hover scrolling off and remembers it; only macOS offers it'
     wheel({ target: first.body, deltaY: 41, timeStamp: 1000 });
     assert.deepEqual(first.scrolled, []);
     assert.deepEqual(h.camera(), { ...before, y: before.y - 41 });
-    assert.deepEqual(JSON.parse(values.get(key)), { hover: false });
+    assert.deepEqual(JSON.parse(values.get(key)), { hover: false, delay: 500 });
     const restarted = await boot(createWorkspace(), { platform: 'darwin', localStorage });
     assert.equal(restarted.elements.get('#hover-scroll-setting').getAttribute('aria-checked'), 'false');
     values.set(key, '{"hover":"no"}');
     const malformed = await boot(createWorkspace(), { localStorage });
     assert.equal(malformed.elements.get('#hover-scroll-setting').getAttribute('aria-checked'), 'true');
     assert.equal(malformed.elements.get('#hover-scroll-setting').hidden, true);
+});
+
+test('Settings changes the hover delay and remembers it', async () => {
+    const key = 'terminal-canvas.scrolling.v1', values = new Map([[key, '{"hover":true}']]);
+    const localStorage = { getItem: name => values.get(name) ?? null, setItem: (name, value) => values.set(name, value) };
+    const h = await bootHoverScroll({ localStorage }), [first] = h.terminals;
+    const select = h.elements.get('#hover-scroll-delay');
+    assert.equal(h.elements.get('#hover-scroll-delay-row').hidden, false);
+    assert.equal(select.value, '500', 'settings saved before the delay existed keep half a second');
+    h.over(first.body);
+    select.value = '1500'; select.onchange();
+    h.rest();
+    assert.equal(h.lit(first), false, 'the old delay no longer applies to a pointer already resting');
+    h.delay = 1500; h.rest();
+    assert.equal(h.lit(first), true);
+    assert.deepEqual(JSON.parse(values.get(key)), { hover: true, delay: 1500 });
+    select.value = '7'; select.onchange();
+    assert.equal(select.value, '1500', 'only offered delays are accepted');
+    h.elements.get('#hover-scroll-setting').click();
+    assert.equal(select.disabled, true);
+    const restarted = await boot(createWorkspace(), { platform: 'darwin', localStorage });
+    assert.equal(restarted.elements.get('#hover-scroll-delay').value, '1500');
+    values.set(key, '{"hover":true,"delay":"1000"}');
+    const malformed = await boot(createWorkspace(), { platform: 'win32', localStorage });
+    assert.equal(malformed.elements.get('#hover-scroll-delay').value, '500');
+    assert.equal(malformed.elements.get('#hover-scroll-delay-row').hidden, true);
 });
 
 test('Option and the scroll toggle forward wheel reports only to programs that request them', async () => {
@@ -3416,6 +3442,45 @@ test('terminal web hyperlinks open only on a trusted primary click, without conf
     assert.deepEqual(opened(), [{ action: 'open-link', payload: uri }]);
 });
 
+test('a click opens a plain web address, while selecting it or redrawing it does not', async t => {
+    const url = 'https://github.com/yutigi/TerminalCanvas/pull/117';
+    const { Terminal } = require('@xterm/xterm');
+    for (const remote of [false, true]) {
+        const board = createWorkspace(), card = createCard(), windows = [];
+        board.cards.push(card);
+        const bufferTerminal = new Terminal({ cols: 80, rows: 24 });
+        t.after(() => bufferTerminal.dispose());
+        await new Promise(resolve => bufferTerminal.write(`PR: ${url}`, resolve));
+        const { calls, context } = await boot(board, { terminals: true, remote, open: (...args) => windows.push(args) });
+        context.URL = URL;
+        const { terminal, element } = vm.runInContext(`(() => { const s = sessions.get(${JSON.stringify(card.id)}); return { terminal: s.terminal, element: s.element }; })()`, context);
+        terminal.buffer = bufferTerminal.buffer;
+        terminal.modes = { mouseTrackingMode: 'any' };
+        const opened = () => remote ? windows.map(([href]) => href) : calls.filter(call => call.action === 'open-link').map(call => call.payload);
+        let link;
+        terminal.linkProvider.provideLinks(1, links => { assert.equal(links.length, 1); [link] = links; });
+        assert.equal(link.text, url);
+        const event = { isTrusted: true, button: 0, detail: 1, clientX: 40, clientY: 36, preventDefault() {} };
+        const press = clientX => element.dispatch('mousedown', { ...event, clientX });
+        press(40);
+        link.activate({ ...event, isTrusted: false });
+        link.activate({ ...event, button: 1 });
+        link.activate({ ...event, detail: 2 });
+        link.activate({ ...event, ctrlKey: true });
+        terminal.selection = 'selected'; link.activate(event); terminal.selection = '';
+        press(90); link.activate(event);
+        await flush();
+        assert.deepEqual(opened(), []);
+        press(41); link.activate(event);
+        await flush();
+        assert.deepEqual(opened(), [url]);
+        await new Promise(resolve => bufferTerminal.write('\r\x1b[2KReplaced', resolve));
+        link.activate(event);
+        await flush();
+        assert.deepEqual(opened(), [url]);
+    }
+});
+
 test('a plain click previews Claude image links and Codex paths inside the terminal by default', async () => {
     for (const platform of ['darwin', 'win32']) {
         const board = createWorkspace(), card = createCard();
@@ -3531,7 +3596,12 @@ test('remote terminal output cannot activate a local image preview', async () =>
     const { calls, context, elements } = await boot(board, { terminals: true, remote: true });
     assert.equal(elements.get('#terminal-image-click-setting').hidden, true);
     const terminal = vm.runInContext(`sessions.get(${JSON.stringify(card.id)}).terminal`, context);
-    assert.equal(terminal.linkProvider, undefined);
+    const { Terminal } = require('@xterm/xterm');
+    const bufferTerminal = new Terminal({ cols: 80, rows: 24 });
+    await new Promise(resolve => bufferTerminal.write('Saved /tmp/screenshot.png', resolve));
+    terminal.buffer = bufferTerminal.buffer;
+    terminal.linkProvider.provideLinks(1, links => assert.equal(links.length, 0));
+    bufferTerminal.dispose();
     assert.equal(terminal.options.linkHandler.allowNonHttpProtocols, false);
     terminal.options.linkHandler.activate({ isTrusted: true, button: 0, ctrlKey: true }, 'file:///tmp/screenshot.png');
     assert.ok(!calls.some(call => call.action === 'open-link'));
