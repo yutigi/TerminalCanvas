@@ -32,9 +32,12 @@ Locally, run it out of sight with `npm run test:e2e:headless`; `scripts/headless
 `cargo xtask package-windows` needs MSVC/Windows SDK and the pinned Tauri CLI in the README.
 `cargo xtask package [--target <triple>] [--updater]` builds this platform's packages into `release/`;
 `--updater` signs them with `TAURI_SIGNING_PRIVATE_KEY`. `cargo xtask release` verifies every signed
-package against the committed key and writes `latest.json`. A `vX.Y.Z` tag runs both in
-`.github/workflows/publish.yml`, which publishes the release
-without manual approval, so finish the required checks before pushing the tag.
+package against the committed key and writes `latest.json`. After CI passes on `main`,
+`.github/workflows/publish.yml` reserves a patch version, builds signed packages, and publishes.
+Complete required manual release checks before merging to `main`. A higher workspace version on
+`main` requests a major or minor release. Include a GIF or PNG demo in
+`docs/announcements/<feature>/` for each user-visible feature, with its announcement JSON and
+instructions or sample files. See [Adding a feature demo](README.md#adding-a-feature-demo).
 
 ## Constraints
 
@@ -49,9 +52,10 @@ Test profiles, controlled CLI substitutes, and generated output must remain sepa
 The `e2e` feature defaults to an isolated profile and is forbidden in release builds.
 
 Update checks (`src-tauri/src/updates.rs`) run only in release builds; debug, test, and `e2e` builds
-must never contact the endpoint. The updater plugin's JavaScript commands stay ungranted: the renderer
-reaches updates only through `update_install` and host events. The version lives only in the root
-`Cargo.toml`. The updater private key is a repository secret, never a file; `plugins.updater.pubkey`
+must never contact the endpoint. The renderer uses the host's `update_check`, `update_install`
+and `update_demo` commands. The host restricts demo requests to release assets named by the current
+offer and the updater plugin's JavaScript commands stay ungranted. The workspace version comes from
+the root `Cargo.toml`. The updater private key is a repository secret, never a file; `plugins.updater.pubkey`
 is its public half, and changing it strands every installed copy.
 
 Ignore `node_modules/`, `target/`, `.cache/`, `release/`, `src/vendor/`, and generated sidecars/schemas/command permission descriptors.

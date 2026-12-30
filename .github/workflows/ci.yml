@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  queue: max
 
 jobs:
   test:
@@ -94,6 +94,10 @@ jobs:
         env:
           TC_TMUX_BINARY: ${{ runner.temp }}/tc-tmux-minimum/bin/tmux
         run: cargo test -p tc-tmux --test native -- --ignored --nocapture --test-threads=1
+
+      - name: Validate release announcements
+        if: runner.os == 'Linux'
+        run: python3 scripts/release-metadata.py validate
 
       - name: Install npm dependencies
         run: npm ci

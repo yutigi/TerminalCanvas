@@ -1,69 +1,111 @@
-# Builds signed packages for every platform and publishes a GitHub release with the updater
-# manifest (latest.json) the app reads. Push a tag vX.Y.Z whose version matches Cargo.toml on a
-# commit that already passed CI. There is no manual approval: once every package is verified and
-# uploaded, installed apps see the update. See README.md, "Releases and automatic updates".
+# Publish signed desktop updates after successful CI runs on main. Manual tags remain retryable.
 name: Publish release
 
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to build, e.g. v0.2.0
+        description: Existing tag to build, e.g. v0.2.3
         required: true
         type: string
 
 permissions:
   contents: read
 
+# Reserve versions and move the latest release one at a time.
 concurrency:
-  group: publish-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: false
+  group: publish-release
+  queue: max
+
+defaults:
+  run:
+    shell: bash
 
 env:
-  TAG: ${{ inputs.tag || github.ref_name }}
   CARGO_TERM_COLOR: always
 
 jobs:
   verify:
-    name: Tag, version, CI, and signing key
+    name: Source, version, and signing key
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
-      contents: read
       actions: read
+      contents: write
     outputs:
       sha: ${{ steps.source.outputs.sha }}
+      tag: ${{ steps.source.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.TAG }}
+          ref: refs/heads/main
+          fetch-depth: 0
       - id: source
-        name: The tag names the app version and a commit that passed CI
+        name: Prepare the release from the main commit that passed CI
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          REQUESTED_TAG: ${{ inputs.tag || github.ref_name }}
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        shell: bash
         run: |
-          version=$(sed -n '/^\[workspace.package\]/,/^\[/p' Cargo.toml | grep -m1 '^version' | cut -d'"' -f2)
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::Tag $TAG does not match the app version $version in Cargo.toml."
-            exit 1
-          fi
-          sha=$(git rev-parse HEAD)
-          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$sha" --status success --json databaseId --jq length)
-          if [ "$passed" = "0" ]; then
-            echo "::error::CI has not passed for $sha. Tag a commit whose CI run succeeded."
-            exit 1
-          fi
           if [ "$HAS_KEY" != "true" ]; then
             echo "::error::Add the updater signing key as the TAURI_SIGNING_PRIVATE_KEY repository secret."
             exit 1
           fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            git merge-base --is-ancestor "$SOURCE_SHA" origin/main
+            git switch --detach "$SOURCE_SHA"
+            # A run that started before automatic releases were enabled can finish afterwards.
+            if [ ! -f scripts/release-metadata.py ]; then exit 0; fi
+            tag=$(python3 scripts/release-metadata.py reserve "$SOURCE_SHA")
+            if [ -z "$tag" ]; then
+              echo "A later main commit already has a release tag." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          else
+            tag=$REQUESTED_TAG
+            if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::Use an existing stable release tag (vX.Y.Z)."
+              exit 1
+            fi
+            source=$(python3 scripts/release-metadata.py source "$tag")
+            git merge-base --is-ancestor "$source" origin/main
+            passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --commit "$source" --status success --json databaseId --jq length)
+            if [ "$passed" = "0" ]; then
+              echo "::error::CI on main has not passed for $source."
+              exit 1
+            fi
+          fi
+          git switch --detach "refs/tags/$tag"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "$tag" != "v$version" ]; then
+            echo "::error::Tag $tag does not match the app version $version in Cargo.toml."
+            exit 1
+          fi
+          state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          if [ "$state" = "false" ]; then
+            echo "$tag is already published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   build:
     name: ${{ matrix.target }}
     needs: verify
+    if: needs.verify.outputs.tag != ''
     runs-on: ${{ matrix.os }}
     strategy:
       # Finish every platform, so one failure does not hide another.
@@ -86,6 +128,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -116,6 +159,7 @@ jobs:
         with:
           name: packages-${{ matrix.target }}
           path: release/
+          overwrite: true
           if-no-files-found: error
 
   publish:
@@ -124,10 +168,20 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read release metadata tooling from the workflow revision
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/publish-workflow/scripts"
+          git show "$WORKFLOW_SHA:scripts/release-metadata.py" > "$RUNNER_TEMP/publish-workflow/scripts/release-metadata.py"
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -135,8 +189,21 @@ jobs:
         with:
           pattern: packages-*
           path: dist
-      - name: Verify signatures and write latest.json
-        run: cargo xtask release --tag "$TAG" --repo "$GITHUB_REPOSITORY" --input dist --output publish --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      - name: Generate notes and assemble verified packages and demos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Find the preceding published stable tag, even when a newer release is already live.
+          previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+            --json tagName --jq '.[].tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' \
+            | { cat; echo "$TAG"; } | sort -Vu | awk -v tag="$TAG" '$0 == tag { print previous } { previous = $0 }')
+          printf 'previous=%s\n' "$previous" >> "$GITHUB_STEP_SUMMARY"
+          args=(-f "tag_name=$TAG")
+          if [ -n "$previous" ]; then args+=(-f "previous_tag_name=$previous"); fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${args[@]}" --jq .body > release-notes.md
+          cargo xtask release --tag "$TAG" --repo "$GITHUB_REPOSITORY" --input dist --output publish \
+            --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python3 "$RUNNER_TEMP/publish-workflow/scripts/release-metadata.py" assemble publish --previous "$previous" --notes release-notes.md
       # Upload to a draft first, so apps never see a release with missing files.
       - name: Upload the packages and publish the release
         env:
@@ -144,13 +211,15 @@ jobs:
         run: |
           draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
           case "$draft" in
-            missing) gh release create "$TAG" publish/* --draft --verify-tag --title "Terminal Canvas ${TAG#v}" --generate-notes ;;
-            true) gh release upload "$TAG" publish/* --clobber ;;
-            *) echo "::error::Release $TAG is already published. Publish a new version instead."; exit 1 ;;
+            missing) gh release create "$TAG" publish/* --draft --verify-tag --title "Terminal Canvas ${TAG#v}" --notes-file release-notes.md ;;
+            true)
+              gh release upload "$TAG" publish/* --clobber
+              gh release edit "$TAG" --notes-file release-notes.md
+              ;;
+            false) exit 0 ;;
           esac
-          # Building an older tag must not replace a newer latest release.
           current=$(gh release list --exclude-drafts --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
           newest=$(printf '%s\n' "$current" "$TAG" | sort -V | tail -n1)
-          if [ "$newest" = "$TAG" ]; then latest=true; else latest=false; fi
+          if [[ ! "$current" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$newest" = "$TAG" ]]; then latest=true; else latest=false; fi
           gh release edit "$TAG" --draft=false --latest="$latest" --verify-tag
           echo "Published (latest: $latest): $(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"

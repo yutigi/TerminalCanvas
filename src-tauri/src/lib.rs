@@ -185,11 +185,33 @@ async fn update_check(webview: Webview, updates: State<'_, Arc<Updates>>) -> Res
     Ok(updates.check_now())
 }
 
+/// Load a release demo on demand without giving the webview network access.
+#[tauri::command]
+async fn update_demo(
+    webview: Webview,
+    updates: State<'_, Arc<Updates>>,
+    request: Request<'_>,
+) -> Result<String, String> {
+    authorized(&webview)?;
+    let args = payload(&request);
+    let args = args.as_ref().ok_or("An update version and demo are required.")?;
+    let version = args["version"].as_str().ok_or("An update version is required.")?;
+    let file = args["file"].as_str().ok_or("A demo filename is required.")?;
+    updates.demo(version, file).await
+}
+
 /// The user agreed to restart into the downloaded update; the renderer closes the app next.
 #[tauri::command]
-async fn update_install(webview: Webview, updates: State<'_, Arc<Updates>>) -> Result<Value, String> {
+async fn update_install(
+    webview: Webview,
+    updates: State<'_, Arc<Updates>>,
+    request: Request<'_>,
+) -> Result<Value, String> {
     authorized(&webview)?;
-    updates.install().await
+    let version = payload(&request)
+        .and_then(|version| version.as_str().map(str::to_owned))
+        .ok_or("An update version is required.")?;
+    updates.install(&version).await
 }
 
 macro_rules! remote_actions {
@@ -459,8 +481,10 @@ fn create_window(app: &tauri::App, host: &Arc<Host>) -> tauri::Result<()> {
     // The hidden sizing pass bypasses the builder's normal foreground activation.
     window.set_focus()?;
     let closing = Arc::clone(host);
+    let updates = Arc::clone(&app.state::<Arc<Updates>>());
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } if closing.close_requested() => api.prevent_close(),
+        WindowEvent::Focused(true) => updates.check_if_due(),
         #[cfg(windows)]
         WindowEvent::Moved(_) => website_views::moved(),
         // Unexpected native destruction can skip the renderer handshake. macOS does not request
@@ -553,6 +577,7 @@ pub fn run() {
             ack,
             update_check,
             update_install,
+            update_demo,
             remote_start,
             remote_certificate,
             remote_snapshot,
