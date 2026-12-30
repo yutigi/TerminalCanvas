@@ -3,10 +3,9 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use reqwest::{Client, Url, header::LOCATION, redirect::Policy};
-use serde_json::Value;
 use tokio::{net::lookup_host, sync::Semaphore, time::timeout};
 
-use crate::image_preview::Kind;
+use crate::image_preview::{Kind, Preview};
 
 const BLOCKED: &str = "Only public HTTP and HTTPS media URLs on standard ports are supported.";
 const FAILED: &str = "Could not load this preview from the Internet.";
@@ -115,7 +114,7 @@ async fn download(mut url: Url, format: Kind) -> Result<Vec<u8>, String> {
     Err("Too many redirects.".into())
 }
 
-pub async fn fetch(reference: &str) -> Result<Value, String> {
+pub async fn fetch(reference: &str) -> Result<Preview, String> {
     static SLOTS: Semaphore = Semaphore::const_new(3);
     let url = Url::parse(reference).map_err(|_| BLOCKED)?;
     validate(&url)?;
@@ -124,7 +123,7 @@ pub async fn fetch(reference: &str) -> Result<Value, String> {
     let bytes = timeout(Duration::from_secs(15), download(url, format))
         .await
         .map_err(|_| "Preview request timed out.")??;
-    tokio::task::spawn_blocking(move || format.preview(&bytes, true))
+    tokio::task::spawn_blocking(move || format.preview(bytes, true))
         .await
         .map_err(|_| FAILED)?
 }
@@ -136,7 +135,7 @@ async fn live_web_preview() {
     let result = fetch("https://www.rust-lang.org/logos/rust-logo-256x256.png")
         .await
         .unwrap();
-    assert!(result["image"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    assert!(matches!(result, Preview::Image(data) if data.starts_with("data:image/png;base64,")));
 }
 
 #[cfg(test)]

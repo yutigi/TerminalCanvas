@@ -3590,7 +3590,7 @@ test('Settings can require a modifier for image paths and remembers the gesture 
     assert.equal(values.get(key), 'click');
 });
 
-test('automatic terminal images default to on and remember the local opt-out', async () => {
+test('terminal preview shortcuts default to on and remember when hidden', async () => {
     const values = new Map();
     const localStorage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
     const setting = async () => (await boot(createWorkspace(), { localStorage })).elements.get('#terminal-image-auto-setting');
@@ -3599,6 +3599,56 @@ test('automatic terminal images default to on and remember the local opt-out', a
     assert.equal(button.getAttribute('aria-checked'), 'true');
     button.click();
     assert.equal((await setting()).getAttribute('aria-checked'), 'false');
+});
+
+test('visible local and web preview shortcuts only request files after a trusted click', async t => {
+    const { Terminal } = require('@xterm/xterm');
+    const sample = new Terminal({ cols: 80, rows: 24 });
+    t.after(() => sample.dispose());
+    const local = '/tmp/chart.png', url = 'https://example.com/screenshot.png';
+    await new Promise(resolve => sample.write(`Saved ${local}\r\n${url}`, resolve));
+    const board = createWorkspace(), card = createCard();
+    board.cards.push(card);
+    const storage = { getItem: key => key === 'terminal-canvas.previews.v1' ? '{"internet":true}' : null };
+    const { calls, context, elements } = await boot(board, {
+        terminals: true, localStorage: storage,
+        respond: action => action === 'open-link' && { image: 'data:image/png;base64,AQID' }
+    });
+    elements.get('#terminal-image').decode = async () => {};
+    let refresh;
+    Object.assign(context, {
+        URL, instance: sample, screen: new Element(),
+        IntersectionObserver: class {
+            constructor(callback) { this.callback = callback; }
+            observe() { this.callback([{ isIntersecting: true }]); }
+        },
+        setTimeout(callback) { refresh = callback; return 1; }
+    });
+    vm.runInContext(`
+        const session = sessions.values().next().value;
+        Object.assign(session.terminal, { buffer: instance.buffer, element: screen, onRender() {}, onScroll() {} });
+        session.placeholder.hidden = true;
+        session.gallery = terminalGallery(session);
+    `, context);
+    refresh();
+    await flush();
+    const [file, web] = context.screen.querySelector('.xterm-screen').children[0].children;
+    assert.equal(file.getAttribute('aria-label'), 'Preview chart.png');
+    assert.equal(web.getAttribute('aria-label'), 'Preview screenshot.png');
+    const previewCalls = () => calls.filter(call => call.action === 'open-link').map(call => call.payload);
+    assert.equal(previewCalls().length, 0);
+    const event = { button: 0, clientX: 10, clientY: 10, preventDefault() {} };
+    file.onclick({ ...event, isTrusted: false });
+    assert.equal(previewCalls().length, 0);
+    file.onclick({ ...event, isTrusted: true });
+    await flush();
+    elements.get('#terminal-image-dialog').close();
+    web.onclick({ ...event, isTrusted: true });
+    await flush();
+    assert.deepEqual(JSON.parse(JSON.stringify(previewCalls())), [
+        { id: card.id, imagePath: local },
+        { id: card.id, imagePath: url, internet: true }
+    ]);
 });
 
 test('remote terminal output cannot activate a local image preview', async () => {
@@ -7369,7 +7419,7 @@ test('pinned websites are saved beside the dock older versions read, restored, a
     assert.deepEqual([json(context, 'isPinned(id)'), vm.runInContext('itemViews.get(id).element.parentElement', context) === elements.get('#world')], [false, true]);
 });
 
-test('web preview is opt-in for auto-load, uses local viewer on click and remembers the layout', async () => {
+test('web media opens on click and remembers the layout and shortcut preference', async () => {
     const values = new Map();
     const localStorage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
     const board = createWorkspace(), card = createCard();

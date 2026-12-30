@@ -20,6 +20,7 @@ mod remote_tls;
 mod ssh;
 mod ssh_pair;
 pub mod updates;
+mod video_preview;
 mod web_preview;
 mod website_data;
 mod website_suggest;
@@ -399,6 +400,7 @@ fn browser_arguments(additional: Option<&str>) -> String {
 }
 
 fn create_window(app: &tauri::App, host: &Arc<Host>) -> tauri::Result<()> {
+    let media_host = Arc::downgrade(host);
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Terminal Canvas")
         .visible(false)
@@ -408,7 +410,12 @@ fn create_window(app: &tauri::App, host: &Arc<Host>) -> tauri::Result<()> {
         .disable_drag_drop_handler()
         // Ctrl+wheel and Ctrl+= belong to the canvas.
         .zoom_hotkeys_enabled(false)
-        .on_navigation(is_app_url)
+        .on_navigation(|url| is_app_url(url) && !url.path().starts_with(video_preview::PATH))
+        .on_web_resource_request(move |request, response| {
+            if let Some(host) = media_host.upgrade() {
+                host.video_previews.respond(&request, response);
+            }
+        })
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_permission_request(|_, _| PermissionResponse::Deny)
         // Terminals keep running while the window is minimized or covered (macOS 14+; WebView2
