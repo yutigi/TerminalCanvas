@@ -267,7 +267,9 @@ impl Tmux {
     /// The program and arguments of a client attached to the card's session.
     ///
     /// The client first hides the session's status bar, which would take a row of the card. Doing
-    /// it here also covers sessions started by earlier versions.
+    /// it here also covers sessions started by earlier versions. It also tells tmux that the card shows
+    /// OSC 8 hyperlinks, which tmux 3.4 and later otherwise strip. The fixed index keeps repeated
+    /// attaches from growing the list, and `-q` lets versions without the option attach anyway.
     pub fn attach(&self, card: &str) -> (String, Vec<String>) {
         let session = format!("={}", session_name(card));
         let pane = format!("{session}:");
@@ -280,6 +282,11 @@ impl Tmux {
             &pane,
             "status",
             "off",
+            ";",
+            "set-option",
+            "-sq",
+            "terminal-features[990]",
+            "xterm*:hyperlinks",
             ";",
             "attach-session",
             "-t",
@@ -576,7 +583,7 @@ mod tests {
     // Skipped where tmux is not installed. A private TMUX_TMPDIR keeps the test off the app's server.
     #[cfg(unix)]
     #[test]
-    fn attaching_hides_the_status_bar_of_that_card() {
+    fn attaching_hides_the_status_bar_of_that_card_and_allows_hyperlinks() {
         let mut env: BTreeMap<String, String> = std::env::vars().collect();
         let Some(program) = find(None, &env) else { return };
         let folder = std::env::temp_dir().join(format!("tc-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
@@ -604,11 +611,16 @@ mod tests {
         let (_, args) = tmux.attach("a");
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         tmux.run(&args[3..]).unwrap();
+        tmux.run(&args[3..]).unwrap();
         let after = (status("a"), status("b"));
+        let features = tmux.run(&["show-options", "-s", "terminal-features"]).unwrap();
+        let features = String::from_utf8_lossy(&features.stdout).into_owned();
 
         tmux.run(&["kill-server"]).unwrap();
         std::fs::remove_dir_all(folder).unwrap();
         assert_eq!(before, ("on".into(), "on".into()));
         assert_eq!(after, ("off".into(), "on".into()));
+        assert_eq!(features.matches("hyperlinks").count(), 1, "{features}");
+        assert!(features.contains("clipboard"), "the defaults stay: {features}");
     }
 }

@@ -1,4 +1,4 @@
-/* Find image references in the cells xterm displays, including wrapped scrollback. */
+/* Find image references and web addresses in the cells xterm displays, including wrapped scrollback. */
 (function (root) {
     'use strict';
     const IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp|svg|bmp|tiff?|avif|ico|heic)$/i;
@@ -22,7 +22,26 @@
         return found;
     }
 
-    function linksForLine(terminal, y) {
+    // Stops at quotes, table borders, and full-width punctuation, which end an address in prose.
+    const WEB = /\bhttps?:\/\/[^\s<>"`{}|\\^\u2500-\u259f\u3000-\u303f\uff00-\uff0f\uff1a-\uff1f]+/gi;
+
+    function webReferences(text) {
+        const found = [];
+        for (const { 0: token, index } of text.matchAll(WEB)) {
+            // Markdown can repeat the address as its own label: [address](address).
+            let url = token.split('](')[0];
+            for (;;) {
+                const last = url.at(-1), open = { ')': '(', ']': '[' }[last];
+                const extra = open ? url.split(last).length > url.split(open).length : /[.,;:!?'*]/.test(last);
+                if (!extra) break;
+                url = url.slice(0, -1);
+            }
+            if (URL.canParse(url)) found.push({ path: url, start: index, end: index + url.length });
+        }
+        return found;
+    }
+
+    function linksForLine(terminal, y, find = references) {
         const buffer = terminal.buffer.active;
         let first = y - 1, last = first;
         if (!buffer.getLine(first)) return [];
@@ -55,12 +74,12 @@
                 text += chars || ' ';
             }
         }
-        return references(text).map(({ path, start, end }) => ({
+        return find(text).map(({ path, start, end }) => ({
             text: path, range: { start: starts[start], end: ends[end - 1] }
         })).filter(({ range }) => range.start.y <= y && range.end.y >= y);
     }
 
-    const imageLinks = { references, linksForLine };
+    const imageLinks = { references, webReferences, linksForLine };
     if (typeof module !== 'undefined' && module.exports) module.exports = imageLinks;
     else root.TerminalCanvasImageLinks = imageLinks;
 })(typeof window === 'undefined' ? globalThis : window);
