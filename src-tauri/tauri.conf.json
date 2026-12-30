@@ -13,6 +13,7 @@
         "default-src": "'self'",
         "script-src": "'self'",
         "style-src": "'self' 'unsafe-inline'",
+        "media-src": "blob:",
         "img-src": "'self' data: tc-asset: http://tc-asset.localhost",
         "connect-src": "ipc: http://ipc.localhost",
         "object-src": "'none'",

@@ -1,0 +1,132 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { Terminal } = require('@xterm/xterm');
+const { references, webReferences, linksForLine, visibleImages, galleryBounds } = require('../src/terminal-image-links.js');
+
+test('session output links local image paths and skips URLs and non-image filenames', () => {
+    const text = 'Saved /tmp/project files/screenshot.png and `C:\\Work folder\\chart.JPEG`. '
+        + 'Read(./charts/chart.webp) "drafts/a chart.svg" ~/images/a.gif ./my\\ chart.png '
+        + 'file:///tmp/some%20image.png https://example.com/a.png //example.com/a.png '
+        + 'smb://server/a.png \\\\server\\images\\a.png /tmp/chart.png.exe';
+    const found = references(text);
+    assert.deepEqual(found.map(({ path }) => path), [
+        '/tmp/project files/screenshot.png', 'C:\\Work folder\\chart.JPEG', './charts/chart.webp',
+        'drafts/a chart.svg', '~/images/a.gif', './my chart.png', 'file:///tmp/some%20image.png'
+    ]);
+    assert.deepEqual(found.map(({ start, end }) => text.slice(start, end)), [
+        '/tmp/project files/screenshot.png', 'C:\\Work folder\\chart.JPEG', './charts/chart.webp',
+        'drafts/a chart.svg', '~/images/a.gif', './my\\ chart.png', 'file:///tmp/some%20image.png'
+    ]);
+});
+
+test('session image links cover a softly wrapped path using xterm cell coordinates', async t => {
+    const terminal = new Terminal({ cols: 16, rows: 6 });
+    t.after(() => terminal.dispose());
+    const path = '/tmp/資料/a chart.png';
+    await new Promise(resolve => terminal.write(`图 🙂 \x1b[32m${path}\x1b[0m\r\nNext row`, resolve));
+    const expected = [{ text: path, range: { start: { x: 6, y: 1 }, end: { x: 10, y: 2 } } }];
+    assert.deepEqual(linksForLine(terminal, 1), expected);
+    assert.deepEqual(linksForLine(terminal, 2), expected);
+    assert.deepEqual(linksForLine(terminal, 3), []);
+});
+
+test('plain web addresses are found without the punctuation around them', () => {
+    const found = text => webReferences(text).map(({ path, start, end }) => {
+        assert.equal(text.slice(start, end), path);
+        return path;
+    });
+    assert.deepEqual(found('See https://example.com/a?b=1&c=%20#d. (http://localhost:3000/) "HTTPS://Example.com/x", or <https://e.com/y>!'),
+        ['https://example.com/a?b=1&c=%20#d', 'http://localhost:3000/', 'HTTPS://Example.com/x', 'https://e.com/y']);
+    assert.deepEqual(found('https://en.wikipedia.org/wiki/Rust_(language) http://[::1]:8080/ **https://b.com/**'),
+        ['https://en.wikipedia.org/wiki/Rust_(language)', 'http://[::1]:8080/', 'https://b.com/']);
+    assert.deepEqual(found('[docs](https://c.com/d) [https://f.com](https://f.com) \u2502https://g.com/h\u2502 https://i.com\u3002'),
+        ['https://c.com/d', 'https://f.com', 'https://g.com/h', 'https://i.com']);
+    assert.deepEqual(found('https:// http://] file:///tmp/a.png javascript:alert(1) ftp://a.com xhttps://a.com example.com'), []);
+});
+
+test('a softly wrapped web address stays one link', async t => {
+    const terminal = new Terminal({ cols: 16, rows: 6 });
+    t.after(() => terminal.dispose());
+    const url = 'https://example.com/pull/117';
+    await new Promise(resolve => terminal.write(`PR: ${url}.\r\nNext`, resolve));
+    const expected = [{ text: url, range: { start: { x: 5, y: 1 }, end: { x: 16, y: 2 } } }];
+    assert.deepEqual(linksForLine(terminal, 1, webReferences), expected);
+    assert.deepEqual(linksForLine(terminal, 2, webReferences), expected);
+    assert.deepEqual(linksForLine(terminal, 3, webReferences), []);
+});
+
+test('automatic previews follow wrapped output into and out of the viewport', async t => {
+    const terminal = new Terminal({ cols: 16, rows: 3 });
+    t.after(() => terminal.dispose());
+    const path = '/tmp/資料/a chart.png';
+    await new Promise(resolve => terminal.write(`Saved ${path}\r\nA\r\nB\r\nC`, resolve));
+    assert.deepEqual(visibleImages(terminal), []);
+    terminal.scrollLines(-1);
+    assert.deepEqual(visibleImages(terminal), [{ path, row: 0 }]);
+    terminal.scrollToTop();
+    assert.deepEqual(visibleImages(terminal), [{ path, row: 1 }]);
+    terminal.scrollToBottom();
+    assert.deepEqual(visibleImages(terminal), []);
+});
+
+test('automatic previews deduplicate local rasters and ignore web links and Markdown labels', async t => {
+    const terminal = new Terminal({ cols: 100, rows: 6 });
+    t.after(() => terminal.dispose());
+    const lines = ['a.png b.jpg', '[external.png](https://example.com/chart.png) file://server/chart.png',
+        '![label.png](./chart.WEBP) //server/a.gif drop.svg', 'a.png'];
+    await new Promise(resolve => terminal.write(lines.join('\r\n'), resolve));
+    assert.deepEqual(visibleImages(terminal), [
+        { path: 'b.jpg', row: 0 }, { path: './chart.WEBP', row: 2 }, { path: 'a.png', row: 3 }
+    ]);
+    await new Promise(resolve => terminal.write('\r\n1.png 2.png 3.png 4.png 5.png 6.png 7.png', resolve));
+    assert.deepEqual(visibleImages(terminal).map(item => item.path), ['2.png', '3.png', '4.png', '5.png', '6.png', '7.png']);
+});
+
+test('gallery fits beside short lines and keeps the prompt clear on a full terminal', async t => {
+    const terminal = new Terminal({ cols: 80, rows: 16 });
+    t.after(() => terminal.dispose());
+    await new Promise(resolve => terminal.write('a.png\r\n$ ', resolve));
+    const bounds = galleryBounds(terminal, 800, 320, 0, 1);
+    assert.ok(bounds.left >= 30 || bounds.top >= 40);
+    assert.ok(bounds.left + bounds.width <= 800 && bounds.top + bounds.height <= 320);
+    await new Promise(resolve => terminal.write(('\r\n' + 'x'.repeat(80)).repeat(16), resolve));
+    const overlay = galleryBounds(terminal, 800, 320, 12, 3);
+    assert.ok(overlay.top + overlay.height <= 300);
+});
+
+test('files and public media links are distinct, including signed URLs split across rows', async t => {
+    const terminal = new Terminal({ cols: 25, rows: 14 });
+    t.after(() => terminal.dispose());
+    const url = 'https://cdn.example.org/art.png?width=600&key=demo';
+    const lines = ['"draft one.md" ./sample.mp4', '![chart.png](' + url + ')', 'https://cdn.example.org/assets?format=webp',
+        'https://example.org/page', 'C:\\Clips\\test.mov', 'https://example.org/note.md', 'https://example.org/video.webm'];
+    await new Promise(resolve => terminal.write(lines.join('\r\n'), resolve));
+    assert.deepEqual(visibleImages(terminal).map(item => item.path), ['draft one.md', './sample.mp4', 'C:\\Clips\\test.mov']);
+    assert.deepEqual(visibleImages(terminal, true).map(item => item.path), [
+        './sample.mp4', url, lines[2], lines[4], lines[5], lines[6]
+    ]);
+});
+
+test('all layout choices stay within the terminal for small and large cards', async t => {
+    const terminal = new Terminal({ cols: 40, rows: 12 });
+    t.after(() => terminal.dispose());
+    for (const [width, height] of [[380, 196], [1150, 630]]) {
+        for (const layout of ['smart', 'strip', 'rail', 'spotlight']) {
+            const box = galleryBounds(terminal, width, height, 5, 3, layout);
+            assert.ok(box.left >= 0 && box.top >= 0 && box.width > 0 && box.height > 0);
+            assert.ok(box.left + box.width <= width && box.top + box.height <= height, layout);
+        }
+    }
+});
+
+test('web preview cache shares concurrent requests, drops errors and clears explicitly', async () => {
+    const cache = require('../src/terminal-previews.js').downloadCache();
+    let calls = 0;
+    const load = async () => ({ image: 'download-' + ++calls });
+    const results = await Promise.all([cache.get('a', load), cache.get('a', load)]);
+    assert.equal(results[0], results[1]);
+    assert.equal(await cache.get('a', load), results[0]);
+    cache.clear();
+    await assert.rejects(cache.get('a', async () => { throw Error('offline'); }));
+    assert.equal((await cache.get('a', load)).image, 'download-2');
+});

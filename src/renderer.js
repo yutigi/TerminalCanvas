@@ -365,14 +365,22 @@ renderSnapControls();
 // On macOS, resting the pointer on the focused terminal makes two-finger scrolling move its output
 // instead of the canvas. This is a preference of this webview profile too, and starts on.
 const SCROLL_PREFERENCE_KEY = 'terminal-canvas.scrolling.v1';
-const scrollPreferences = { hover: true };
+const HOVER_SCROLL_DELAYS = [100, 250, 500, 1000, 1500, 2000];
+const scrollPreferences = { hover: true, delay: 500 };
 try {
     const saved = JSON.parse(window.localStorage.getItem(SCROLL_PREFERENCE_KEY));
     if (typeof saved?.hover === 'boolean') scrollPreferences.hover = saved.hover;
+    if (HOVER_SCROLL_DELAYS.includes(saved?.delay)) scrollPreferences.delay = saved.delay;
 } catch { /* Missing, malformed, or unavailable storage keeps the default. */ }
 function renderHoverScrollSetting() {
     $('#hover-scroll-setting').setAttribute('aria-checked', String(scrollPreferences.hover));
     $('#hover-scroll-state').textContent = scrollPreferences.hover ? 'On' : 'Off';
+    $('#hover-scroll-delay').value = String(scrollPreferences.delay);
+    $('#hover-scroll-delay').disabled = !scrollPreferences.hover;
+}
+function saveScrollPreferences() {
+    try { window.localStorage.setItem(SCROLL_PREFERENCE_KEY, JSON.stringify(scrollPreferences)); }
+    catch { /* A blocked or full store must not prevent changing the setting. */ }
 }
 renderHoverScrollSetting();
 // `selection` holds every selected terminal and item; `selected` is the primary one.
@@ -1858,6 +1866,332 @@ function recoveryInfo(card) {
         toggle.setAttribute('aria-label', toggle.title);
     }
 }
+
+const previews = window.TerminalCanvasPreviews;
+const previewDownloads = previews.downloadCache();
+const previewLayouts = { smart: 'Smart', strip: 'Filmstrip', rail: 'Side rail', spotlight: 'Spotlight' };
+const PREVIEW_PREFS_KEY = 'terminal-canvas.previews.v1';
+let previewLayout = 'smart', previewInternet = false;
+try {
+    const prefs = JSON.parse(window.localStorage.getItem(PREVIEW_PREFS_KEY));
+    if (Object.hasOwn(previewLayouts, prefs?.layout)) previewLayout = prefs.layout;
+    previewInternet = prefs?.internet === true;
+} catch { /* Keep automatic network access disabled if preferences are unavailable. */ }
+
+function renderPreviewSettings() {
+    $('#preview-layout-state').textContent = previewLayouts[previewLayout];
+    $('#preview-internet').checked = previewInternet;
+    for (const layout of Object.keys(previewLayouts)) {
+        $('#preview-' + layout).setAttribute('aria-pressed', String(layout === previewLayout));
+    }
+}
+
+function savePreviewSettings() {
+    try { window.localStorage.setItem(PREVIEW_PREFS_KEY, JSON.stringify({ layout: previewLayout, internet: previewInternet })); }
+    catch { /* Apply for this window. */ }
+    renderPreviewSettings();
+}
+
+$('#preview-settings').onclick = () => {
+    setSettingsMenu(false);
+    $('#preview-options').showModal();
+    $('#preview-' + previewLayout).focus();
+};
+for (const layout of Object.keys(previewLayouts)) {
+    $('#preview-' + layout).onclick = () => {
+        previewLayout = layout;
+        savePreviewSettings();
+        for (const session of sessions.values()) session.gallery?.schedule();
+    };
+}
+$('#preview-internet').onchange = () => {
+    previewInternet = $('#preview-internet').checked;
+    if (!previewInternet) previewDownloads.clear();
+    savePreviewSettings();
+    for (const session of sessions.values()) session.gallery?.reset();
+};
+
+function readTerminalPreview(session, path, automatic = false) {
+    const payload = { id: session.card.id, imagePath: path };
+    if (automatic) payload.automatic = true;
+    if (!window.TerminalCanvasImageLinks.internetMedia(path)) return invoke('open-link', payload);
+    return previewDownloads.get(path, () => invoke('open-link', { ...payload, internet: true }));
+}
+
+const AUTO_IMAGE_KEY = 'terminal-canvas.auto-images.v1';
+let autoTerminalImages = true;
+try { autoTerminalImages = window.localStorage.getItem(AUTO_IMAGE_KEY) !== 'off'; }
+catch { /* Use the default when storage is unavailable. */ }
+
+function renderAutoImageSetting() {
+    $('#terminal-image-auto-setting').setAttribute('aria-checked', String(autoTerminalImages));
+    $('#terminal-image-auto-state').textContent = autoTerminalImages ? 'On' : 'Off';
+}
+
+$('#terminal-image-auto-setting').onclick = () => {
+    autoTerminalImages = !autoTerminalImages;
+    try { window.localStorage.setItem(AUTO_IMAGE_KEY, autoTerminalImages ? 'on' : 'off'); }
+    catch { /* Still apply the preference for this window. */ }
+    renderAutoImageSetting();
+    for (const session of sessions.values()) session.gallery?.reset();
+    setSettingsMenu(false); $('#settings').focus();
+};
+
+// Keep the preview outside the character buffer. Shell input, selection, scrollback, and
+// remote snapshots all retain their original text and coordinates.
+function terminalGallery(session) {
+    const { terminal, card } = session;
+    const { visibleImages, galleryBounds } = window.TerminalCanvasImageLinks;
+    const screen = terminal.element.querySelector('.xterm-screen');
+    const gallery = document.createElement('div');
+    gallery.className = 'terminal-gallery';
+    gallery.hidden = true;
+    const close = document.createElement('button');
+    close.className = 'terminal-gallery-close';
+    close.setAttribute('aria-label', 'Hide visible image previews');
+    close.innerHTML = icon('x');
+    screen.append(gallery);
+    for (const type of ['mousedown', 'mouseup', 'click', 'dblclick']) {
+        gallery.addEventListener(type, event => event.stopPropagation());
+    }
+    let visible = false, timer, loading = false, directory;
+    let entries = new Map();
+    function replaceEntries(next) {
+        for (const item of entries.values()) {
+            if (next.get(item.path) !== item) clearTimeout(item.retry);
+        }
+        entries = next;
+        paint();
+    }
+    close.onclick = () => {
+        for (const item of entries.values()) {
+            clearTimeout(item.retry);
+            item.dismissed = true;
+        }
+        paint();
+        terminal.focus();
+    };
+
+    function paint() {
+        const shown = [...entries.values()].filter(item => item.button && !item.dismissed).slice(-3);
+        gallery.hidden = !shown.length;
+        if (!shown.length) {
+            gallery.replaceChildren();
+            return;
+        }
+        const bounds = galleryBounds(terminal, screen.clientWidth, screen.clientHeight, shown.at(-1).row, shown.length, previewLayout);
+        gallery.dataset.layout = previewLayout;
+        gallery.dataset.count = String(shown.length);
+        for (const [key, value] of Object.entries(bounds)) gallery.style[key] = value + 'px';
+        if (gallery.childElementCount !== shown.length + 1 || shown.some((item, i) => gallery.children[i] !== item.button)) {
+            gallery.replaceChildren(...shown.map(item => item.button), close);
+        }
+    }
+
+    // Decode one preview at a time per visible terminal and discard full-sized frames.
+    async function load() {
+        if (loading) return;
+        const pending = [...entries.values()].reverse().filter(item => !item.dismissed && !item.failed);
+        const item = pending.slice(0, 3).find(item => !item.button);
+        if (!item) return;
+        loading = true;
+        const current = () => entries.get(item.path) === item && !item.dismissed;
+        try {
+            const result = await readTerminalPreview(session, item.path, true);
+            if (!current()) return;
+            const thumbnail = await previews.thumbnail(result);
+            if (!current()) return;
+            const button = document.createElement('button');
+            button.className = 'terminal-gallery-item';
+            button.title = item.path;
+            const label = document.createElement('span');
+            const name = item.path.split(/[?#]/)[0].split(/[\\/]/).at(-1);
+            const type = result.video ? 'video' : result.markdown !== undefined ? 'Markdown' : 'image';
+            label.textContent = name;
+            button.dataset.type = type;
+            button.setAttribute('aria-label', 'View full ' + type + ' ' + name);
+            button.append(thumbnail, label);
+            button.onclick = event => {
+                if (event.isTrusted && current()) void showTerminalImage(event, session, item.path, true);
+            };
+            item.button = button;
+            paint();
+        } catch (error) {
+            // A generator may print its target before writing the file. Retry missing or
+            // incomplete images briefly, without popups or continuous filesystem polling.
+            item.failed = true;
+            const delay = [1200, 5000, 15000][item.attempts++];
+            if (current() && delay && !/^https?:/i.test(item.path) && !/Permission denied|large image|Only local/.test(error?.message)) {
+                item.retry = setTimeout(() => {
+                    item.failed = false;
+                    schedule();
+                }, delay);
+            }
+        } finally {
+            loading = false;
+            void load();
+        }
+    }
+
+    function refreshGallery() {
+        timer = undefined;
+        if (!visible || !autoTerminalImages || !session.placeholder.hidden || !screen.clientWidth) return;
+        const cwd = session.cwd || card.cwd;
+        const next = new Map();
+        for (const { path, row } of visibleImages(terminal, previewInternet)) {
+            const item = (directory === cwd && entries.get(path)) || { path, attempts: 0 };
+            item.row = row;
+            next.set(path, item);
+        }
+        directory = cwd;
+        replaceEntries(next);
+        void load();
+    }
+    function schedule() {
+        if (visible && autoTerminalImages && !timer) timer = setTimeout(refreshGallery, 100);
+    }
+    function reset() {
+        clearTimeout(timer);
+        timer = undefined;
+        replaceEntries(new Map());
+        schedule();
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+        visible = entry.isIntersecting;
+        if (visible) schedule();
+        else reset();
+    });
+    observer.observe(screen);
+    terminal.onRender(schedule);
+    terminal.onScroll(schedule);
+    terminal.onResize(schedule);
+    return {
+        reset, schedule,
+        dispose() { visible = false; observer.disconnect(); reset(); }
+    };
+}
+
+const IMAGE_CLICK_PREFERENCE_KEY = 'terminal-canvas.image-click.v1';
+let singleClickTerminalImages = true;
+try { singleClickTerminalImages = window.localStorage.getItem(IMAGE_CLICK_PREFERENCE_KEY) !== 'modifier'; }
+catch { /* Keep the default when storage is unavailable. */ }
+
+const terminalImagePreview = $('#terminal-image-preview');
+const terminalImageClose = $('#terminal-image-close');
+const terminalImageEnlarge = $('#terminal-image-enlarge');
+const terminalImageDialog = $('#terminal-image-dialog');
+const terminalImage = $('#terminal-image');
+const terminalImageStatus = $('#terminal-image-status');
+let terminalImageRequest;
+
+function dismissTerminalImage(restoreFocus) {
+    const source = terminalImageRequest?.session;
+    const content = terminalImageRequest?.content;
+    if (content?.tagName === 'VIDEO') previews.release(content);
+    content?.remove();
+    terminalImageRequest = undefined;
+    terminalImagePreview.hidden = true;
+    terminalImageEnlarge.hidden = true;
+    terminalImage.hidden = true;
+    terminalImage.removeAttribute('src');
+    terminalImageEnlarge.append(terminalImage);
+    if (restoreFocus && source?.element.isConnected && !source.element.hidden && !document.querySelector('dialog[open]')) source.terminal.focus();
+}
+terminalImageDialog.addEventListener('close', () => {
+    if (!terminalImageDialog.open && (terminalImageDialog.contains(terminalImage) || terminalImageRequest?.content)) dismissTerminalImage(true);
+});
+terminalImageClose.onclick = () => dismissTerminalImage(true);
+terminalImageEnlarge.onclick = () => {
+    if (!terminalImageRequest || terminalImageEnlarge.hidden || document.querySelector('dialog[open]')) return;
+    $('#terminal-image-title').textContent = 'Image preview';
+    $('#terminal-image-path').textContent = terminalImageRequest.path;
+    terminalImageDialog.append(terminalImage);
+    terminalImagePreview.hidden = true;
+    terminalImageDialog.showModal();
+};
+terminalImagePreview.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault(); event.stopPropagation();
+    dismissTerminalImage(true);
+});
+document.addEventListener('pointerdown', event => {
+    if (!terminalImagePreview.hidden && !terminalImagePreview.contains(event.target)) dismissTerminalImage(false);
+}, true);
+
+function placeTerminalImage(body, x, y) {
+    const gap = 8;
+    const width = terminalImagePreview.offsetWidth;
+    const height = terminalImagePreview.offsetHeight;
+    const left = Math.max(gap, Math.min(x, body.clientWidth - width - gap));
+    const below = y + gap;
+    const top = below + height <= body.clientHeight - gap ? below : Math.max(gap, y - height - gap);
+    terminalImagePreview.style.left = `${left}px`;
+    terminalImagePreview.style.top = `${top}px`;
+}
+
+function renderTerminalImageClickSetting() {
+    const modifier = hostPlatform === 'darwin' ? 'Cmd+click' : 'Ctrl+click';
+    $('#terminal-image-click-setting').setAttribute('aria-checked', String(singleClickTerminalImages));
+    $('#terminal-image-click-state').textContent = singleClickTerminalImages ? 'Click' : modifier;
+    $('#terminal-image-click-description').textContent = `Use ${modifier} when this is off.`;
+}
+
+function previewTerminalImage(event, session, path) {
+    const modified = hostPlatform === 'darwin' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    const gesture = singleClickTerminalImages ? !event.metaKey && !event.ctrlKey : modified;
+    if (!event.isTrusted || event.button !== 0 || !gesture || event.altKey || event.shiftKey || session.terminal.hasSelection()) return;
+    return showTerminalImage(event, session, path, false);
+}
+
+async function showTerminalImage(event, session, path, enlarge) {
+    if (!ready || document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    dismissTerminalImage(false);
+    const body = session.element.querySelector('.terminal-body');
+    const { left, top, width, height } = body.getBoundingClientRect();
+    const point = window.TerminalCanvasPointer.clientPoint(event);
+    const x = (point.x - left) * body.clientWidth / width;
+    const y = (point.y - top) * body.clientHeight / height;
+    const request = terminalImageRequest = { session, path };
+    const current = () => terminalImageRequest === request && !terminalImagePreview.hidden;
+    terminalImageStatus.hidden = false;
+    terminalImageStatus.textContent = 'Loading preview…';
+    body.append(terminalImagePreview);
+    terminalImagePreview.hidden = false;
+    placeTerminalImage(body, x, y);
+    terminalImageClose.focus({ preventScroll: true });
+    try {
+        const result = await readTerminalPreview(session, path);
+        if (!current()) return;
+        if (result.video || result.markdown !== undefined) {
+            const content = result.video ? previews.video(result.video, true) : previews.markdown(result.markdown);
+            request.content = content;
+            if (result.video) content.onerror = () => {
+                if (terminalImageRequest === request) $('#terminal-image-title').textContent = 'This video codec cannot be played here.';
+            };
+            $('#terminal-image-title').textContent = result.video ? 'Video preview' : 'Markdown preview';
+            $('#terminal-image-path').textContent = path;
+            terminalImageDialog.append(content);
+            terminalImagePreview.hidden = true;
+            terminalImageDialog.showModal();
+            return;
+        }
+        terminalImage.src = result.image;
+        try { await terminalImage.decode(); }
+        catch { throw new Error('Could not display this image. The file may be damaged.'); }
+        if (!current()) return;
+        terminalImage.hidden = false;
+        terminalImageEnlarge.hidden = false;
+        terminalImageStatus.hidden = true;
+        if (enlarge) return terminalImageEnlarge.click();
+    } catch (error) {
+        if (!current()) return;
+        terminalImage.removeAttribute('src');
+        terminalImageStatus.textContent = error.message;
+    }
+    placeTerminalImage(body, x, y);
+}
+
 function mount(card, canvas = activeCanvas) {
     const profile = profiles.find(p => p.id === card.profile);
     const el = document.createElement('article'); el.className = 'terminal-card'; el.dataset.id = card.id;
@@ -1883,28 +2217,65 @@ function mount(card, canvas = activeCanvas) {
     sessions.set(card.id, s); world.append(el); renderGeometry(card);
     recoveryInfo(card); renderAccount(card); renderTerminalAppearance(card);
     if (window.Terminal && window.FitAddon) {
+        const desktopImageLinks = bridge && !bridge.remote;
+        const activateImage = (event, path) => { void previewTerminalImage(event, s, path); };
+        // xterm activates a link when a press and its release are both on it, so dragging across an
+        // address to select it would also open it, and a double click would open it twice. A program that
+        // captures the mouse makes its own selection, which xterm does not know about.
+        let pressed;
+        el.addEventListener('mousedown', event => { pressed = window.TerminalCanvasPointer.clientPoint(event); }, true);
+        const openWebLink = (event, uri) => {
+            if (!event.isTrusted || event.button !== 0 || event.detail > 1 || !/^https?:\/\//i.test(uri)) return;
+            const released = window.TerminalCanvasPointer.clientPoint(event);
+            if (s.terminal.hasSelection?.() || (pressed && Math.hypot(released.x - pressed.x, released.y - pressed.y) > 4)) return;
+            if (desktopImageLinks && window.TerminalCanvasImageLinks.internetMedia(uri)) {
+                activateImage(event, uri);
+                return;
+            }
+            event.preventDefault();
+            if (bridge?.remote) {
+                if (URL.canParse(uri)) window.open(new URL(uri).href, '_blank', 'noopener,noreferrer');
+                return;
+            }
+            run(() => invoke('open-link', uri));
+        };
         s.terminal = new window.Terminal({
             disableStdin: !!bridge?.remote && bridge.role !== 'control',
             fontFamily: "'Cascadia Code', 'Cascadia Mono', Consolas, monospace", fontSize: terminalFontSize(card), lineHeight: 1.3,
             cursorBlink: true, scrollback: 5000, allowProposedApi: false,
             linkHandler: {
-                allowNonHttpProtocols: false,
+                // xterm also provides OSC 8 file links, such as Claude's image placeholders.
+                allowNonHttpProtocols: !!desktopImageLinks,
                 activate(event, uri) {
-                    if (!event.isTrusted || event.button !== 0) return;
-                    event.preventDefault();
-                    if (bridge?.remote) {
-                        if (URL.canParse(uri)) {
-                            const url = new URL(uri);
-                            if (['https:', 'http:'].includes(url.protocol)) window.open(url.href, '_blank', 'noopener,noreferrer');
-                        }
-                        return;
-                    }
-                    run(() => invoke('open-link', uri));
+                    if (desktopImageLinks && /^file:/i.test(uri)) activateImage(event, uri);
+                    else openWebLink(event, uri);
                 }
             },
             theme: xtermTheme(terminalTheme(card))
         });
         s.fit = new window.FitAddon.FitAddon(); s.terminal.loadAddon(s.fit); s.terminal.open(el.querySelector('.terminal-body'));
+        if (desktopImageLinks && s.terminal.onRender) s.gallery = terminalGallery(s);
+        const { linksForLine, references, webReferences } = window.TerminalCanvasImageLinks;
+        const openTextUrl = (event, url) => {
+            // Programs such as Claude Code open addresses on Ctrl+click themselves once they capture the mouse.
+            if (event.ctrlKey && s.terminal.modes.mouseTrackingMode !== 'none') return;
+            openWebLink(event, url);
+        };
+        s.terminal.registerLinkProvider({
+            provideLinks(y, callback) {
+                const displayedLinks = (find, open) => linksForLine(s.terminal, y, find).map(link => ({ ...link, activate(event) {
+                    // A full-screen program can redraw this row between hover and click.
+                    if (linksForLine(s.terminal, y, find).some(current => current.text === link.text &&
+                        current.range.start.x === link.range.start.x && current.range.start.y === link.range.start.y)) {
+                        open(event, link.text);
+                    }
+                } }));
+                callback([
+                    ...(desktopImageLinks ? displayedLinks(references, activateImage) : []),
+                    ...displayedLinks(webReferences, openTextUrl)
+                ]);
+            }
+        });
         s.terminal.onData(data => {
             if (bridge?.remote && (bridge.role !== 'control' || s.replaying || !s.userInput)) return;
             // A kept (tmux) terminal is not told when the whole app loses focus, so a program that
@@ -1937,7 +2308,16 @@ function mount(card, canvas = activeCanvas) {
             el.addEventListener('input', userInput, true);
             el.addEventListener('wheel', userInput, { capture: true, passive: true });
         }
-        s.terminal.onResize(({ cols, rows }) => { if (['running', 'starting'].includes(s.status)) bridge.resize(card.id, cols, rows); });
+        const dismissMovedPreview = () => {
+            if (terminalImageRequest?.session === s && !terminalImagePreview.hidden) {
+                dismissTerminalImage(terminalImagePreview.contains(document.activeElement));
+            }
+        };
+        s.terminal.onScroll?.(dismissMovedPreview);
+        s.terminal.onResize(({ cols, rows }) => {
+            dismissMovedPreview();
+            if (['running', 'starting'].includes(s.status)) bridge.resize(card.id, cols, rows);
+        });
         s.terminal.onBell?.(() => markCanvasActivity(s, 'Bell'));
         s.terminal.attachCustomKeyEventHandler(event => {
             const key = event.key.toLowerCase();
@@ -2113,10 +2493,16 @@ async function closeTerminal(card) {
 }
 function dispose(id) {
     const s = sessions.get(id); if (!s) return;
+    if (terminalImageRequest?.session === s) {
+        if (terminalImageDialog.open) terminalImageDialog.close();
+        dismissTerminalImage(false);
+    }
+    s.gallery?.dispose();
     s.observer?.disconnect(); s.terminal?.dispose(); s.element.remove(); sessions.delete(id);
 }
 function showDirectory(s, cwd) {
     s.cwd = cwd;
+    s.gallery?.schedule();
     const label = cwd || 'Current directory unavailable';
     s.element.querySelector('.card-directory span').textContent = label;
     s.element.querySelector('.card-directory').title = label;
@@ -2217,6 +2603,7 @@ async function start(card, mode = card.session ? 'resume' : 'start', launch, { t
     if (!s.terminal) throw new Error('Live terminals require the desktop app and installed xterm dependencies. Run npm install, then npm start.');
     s.generation++;
     s.startupCursorQueries = 0; s.startupQueryTail = ''; s.kept = false;
+    s.gallery?.reset();
     s.terminal.reset(); fitTerminal(s); showDirectory(s, null); setStatus(card, 'starting');
     try {
         clearTimeout(autosaveTimer);
@@ -2450,7 +2837,6 @@ viewport.addEventListener('scroll', () => {
 });
 // The terminal whose output is under the pointer; `ready` once the pointer has stayed there long enough.
 // Title bars do not count, so they still pan and their scroll button shows only its own state.
-const HOVER_SCROLL_DELAY = 500;
 const hoverScroll = { id: null, ready: false, timer: undefined };
 const hoverScrollActive = id => scrollPreferences.hover && hoverScroll.ready && hoverScroll.id === id
     && (id === selected || !!sessions.get(id)?.element.classList.contains('focused'));
@@ -2461,7 +2847,7 @@ function restartHoverScroll() {
     clearTimeout(hoverScroll.timer);
     hoverScroll.ready = false;
     renderHoverScroll();
-    if (hoverScroll.id) hoverScroll.timer = setTimeout(() => { hoverScroll.ready = true; renderHoverScroll(); }, HOVER_SCROLL_DELAY);
+    if (hoverScroll.id) hoverScroll.timer = setTimeout(() => { hoverScroll.ready = true; renderHoverScroll(); }, scrollPreferences.delay);
 }
 function trackHoverScroll(target) {
     const id = target?.closest?.('.terminal-body') ? target.closest('.terminal-card')?.dataset.id ?? null : null;
@@ -2475,12 +2861,20 @@ document.addEventListener('pointerout', event => { if (!event.relatedTarget) tra
 $('#hover-scroll-setting').onclick = () => {
     setSettingsMenu(false);
     scrollPreferences.hover = !scrollPreferences.hover;
-    try { window.localStorage.setItem(SCROLL_PREFERENCE_KEY, JSON.stringify(scrollPreferences)); }
-    catch { /* A blocked or full store must not prevent changing the setting. */ }
+    saveScrollPreferences();
     renderHoverScrollSetting(); renderHoverScroll();
     toast(scrollPreferences.hover
-        ? 'Rest the pointer on the focused terminal for half a second to scroll its output with two fingers.'
+        ? `Rest the pointer on the focused terminal for ${scrollPreferences.delay / 1000} s to scroll its output with two fingers.`
         : 'Two-finger scrolling over a terminal pans the canvas unless its scroll button is on or you hold Option.');
+};
+$('#hover-scroll-delay').onchange = () => {
+    const delay = Number($('#hover-scroll-delay').value);
+    if (HOVER_SCROLL_DELAYS.includes(delay)) {
+        scrollPreferences.delay = delay;
+        saveScrollPreferences();
+        restartHoverScroll();
+    }
+    renderHoverScrollSetting();
 };
 // Hovering changes only trackpad gestures, and never one that is already panning, pinching, or started elsewhere.
 function hoverScrollsWheel(event, destination, now) {
@@ -3090,6 +3484,13 @@ document.addEventListener('pointerdown', event => {
     if (!$('#settings-menu').hidden && !event.target.closest?.('#settings-menu,#settings')) setSettingsMenu(false);
 }, true);
 $('#agent-setup').onclick = () => { setSettingsMenu(false); run(() => openAgentSetup()); };
+$('#terminal-image-click-setting').onclick = () => {
+    singleClickTerminalImages = !singleClickTerminalImages;
+    try { window.localStorage.setItem(IMAGE_CLICK_PREFERENCE_KEY, singleClickTerminalImages ? 'click' : 'modifier'); }
+    catch { /* A blocked or full store does not prevent changing the gesture. */ }
+    renderTerminalImageClickSetting();
+    setSettingsMenu(false); $('#settings').focus();
+};
 // Kept terminals outlive the app (in the host's helper on Windows, in tmux elsewhere). The host
 // reports the setting and the cards whose terminals still run; those cards attach again as soon as
 // their workspace loads.
@@ -3699,7 +4100,7 @@ viewport.addEventListener('drop', event => {
 });
 document.querySelectorAll('[data-close]').forEach(button => button.onclick = () => button.closest('dialog').close());
 function info(title, body) { $('#info-title').textContent = title; $('#info-content').innerHTML = body; $('#info-dialog').showModal(); }
-$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Save the view to a location slot / jump to it, also while typing (again to go back; View lists them)</span><kbd>Ctrl Shift 1–9 / Ctrl 1–9</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Open workspace (outside a terminal)</span><kbd>Ctrl O</kbd><span>Inspect the selected website</span><kbd>F12</kbd><span>New / close / next / previous tab in the selected website</span><kbd>Ctrl T / W / Tab / Shift Tab</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Hide / show top bar (header and canvas tabs)</span><kbd>Ctrl/Cmd Shift H</kbd><span>Hide / show terminal title bars (hover a card&rsquo;s top edge to reach a hidden one)</span><kbd>Ctrl/Cmd Shift T</kbd><span>Move / hide the Add to canvas toolbar (View shows it again)</span><kbd>Drag the grip on its tab / its &times; button</kbd><span>Restore hidden bars / switch canvases</span><kbd>View in the footer</kbd><span>Reveal sidebar search</span><kbd>/</kbd><span>Find terminal (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Frames grow to keep what you move or resize inside them / leave a frame</span><kbd>Drag / hold Alt or drag fully out</kbd><span>Fit a frame snugly around its contents</span><kbd>Fit button above a selected frame</kbd><span>Color a terminal or change its theme</span><kbd>Palette button in its header</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag / two-finger scroll on a Mac trackpad</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll on Windows and Linux</kbd><span>Zoom at pointer on a Mac trackpad</span><kbd>Pinch</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll a mouse wheel over empty canvas to zoom at the pointer. On Windows and Linux, two-finger scrolling there also zooms. Mouse-wheel scrolling over terminals and scrolling over board items and controls keep their usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">On a Mac trackpad, two-finger scrolling over empty canvas, a terminal card, or a bundle pans in any direction and keeps panning across surfaces; pinch to zoom anywhere on the canvas. Rest the pointer on the focused terminal for half a second to scroll its output with two fingers instead; Settings turns this off. For any terminal, turn on Scroll terminal output in its header, or hold Option while scrolling with two fingers. All of these work in Focus view. A two-finger pan in Focus view returns to the canvas and moves it. A mouse wheel still zooms over empty canvas.</p><p class="info-note">Sidebar search and Ctrl Alt Shift + arrow keys apply to the current canvas. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
+$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Save the view to a location slot / jump to it, also while typing (again to go back; View lists them)</span><kbd>Ctrl Shift 1–9 / Ctrl 1–9</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Open workspace (outside a terminal)</span><kbd>Ctrl O</kbd><span>Inspect the selected website</span><kbd>F12</kbd><span>New / close / next / previous tab in the selected website</span><kbd>Ctrl T / W / Tab / Shift Tab</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Hide / show top bar (header and canvas tabs)</span><kbd>Ctrl/Cmd Shift H</kbd><span>Hide / show terminal title bars (hover a card&rsquo;s top edge to reach a hidden one)</span><kbd>Ctrl/Cmd Shift T</kbd><span>Move / hide the Add to canvas toolbar (View shows it again)</span><kbd>Drag the grip on its tab / its &times; button</kbd><span>Restore hidden bars / switch canvases</span><kbd>View in the footer</kbd><span>Reveal sidebar search</span><kbd>/</kbd><span>Find terminal (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Frames grow to keep what you move or resize inside them / leave a frame</span><kbd>Drag / hold Alt or drag fully out</kbd><span>Fit a frame snugly around its contents</span><kbd>Fit button above a selected frame</kbd><span>Color a terminal or change its theme</span><kbd>Palette button in its header</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag / two-finger scroll on a Mac trackpad</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll on Windows and Linux</kbd><span>Zoom at pointer on a Mac trackpad</span><kbd>Pinch</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll a mouse wheel over empty canvas to zoom at the pointer. On Windows and Linux, two-finger scrolling there also zooms. Mouse-wheel scrolling over terminals and scrolling over board items and controls keep their usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">On a Mac trackpad, two-finger scrolling over empty canvas, a terminal card, or a bundle pans in any direction and keeps panning across surfaces; pinch to zoom anywhere on the canvas. Rest the pointer on the focused terminal for a moment to scroll its output with two fingers instead; Settings changes the delay or turns this off. For any terminal, turn on Scroll terminal output in its header, or hold Option while scrolling with two fingers. All of these work in Focus view. A two-finger pan in Focus view returns to the canvas and moves it. A mouse wheel still zooms over empty canvas.</p><p class="info-note">Sidebar search and Ctrl Alt Shift + arrow keys apply to the current canvas. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
 $('#plugins').onclick = () => info('Websites beside your terminals.', '<p class="info-copy">Choose <strong>Add website</strong> in the left toolbar or the canvas menu to open an HTTP or HTTPS page on the canvas. Drag its bar to move it, and use Focus for the whole canvas area. Press <kbd>F12</kbd> to inspect the selected website.</p><p class="info-copy">The <strong>+</strong> button opens another tab in the same card. Tabs run along the top or down the left side; the button at the end of the list switches between them.</p><p class="info-note"><strong>Settings</strong> can import bookmarks, the search engine, and 1Password from Chrome or Edge. Websites keep you signed in on this device. Pages run apart from Terminal Canvas and cannot reach your terminals or files. Pop-ups, downloads, and permission requests are blocked. Live pages are available on Windows and macOS; elsewhere the card keeps its place and address.</p>');
 document.addEventListener('keydown', event => {
     if (!ready || event.isComposing || document.querySelector('dialog[open]')) return;
@@ -4007,7 +4408,13 @@ if (bridge) {
     run(async () => {
         const initial = await invoke('initialize'); profiles = initial.profiles;
         pointerPlatform = hostPlatform = initial.platform;
-        $('#hover-scroll-setting').hidden = hostPlatform !== 'darwin';
+        $('#hover-scroll-setting').hidden = $('#hover-scroll-delay-row').hidden = hostPlatform !== 'darwin';
+        $('#preview-settings').hidden = !!bridge.remote;
+        renderPreviewSettings();
+        $('#terminal-image-auto-setting').hidden = !!bridge.remote;
+        renderAutoImageSetting();
+        $('#terminal-image-click-setting').hidden = !!bridge.remote;
+        renderTerminalImageClickSetting();
         $('#browser-setup').hidden = $('#search-suggestions').hidden = $('#website-sign-out').hidden = !websitesLive();
         if (initial.websiteLibrary) showWebsiteLibrary(initial.websiteLibrary);
         if (hostPlatform === 'darwin') {

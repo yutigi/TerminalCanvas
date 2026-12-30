@@ -394,8 +394,7 @@ fn file_stem(name: &str) -> String {
     if kept.is_empty() { "Workspace".to_owned() } else { kept }
 }
 
-/// Terminal output is untrusted: links are validated again here, at the OS boundary, even though
-/// xterm only offers HTTP(S) links for activation.
+/// Web links from untrusted terminal output are validated again at the OS boundary.
 pub fn validate_link(payload: Option<&Value>) -> Result<String, String> {
     let Some(Value::String(link)) = payload else {
         return Err("Only valid HTTP and HTTPS links can be opened.".into());
@@ -961,6 +960,46 @@ impl Host {
     /// Runs a renderer command. Errors are the messages the UI shows.
     pub async fn command(&self, action: &str, payload: Option<&Value>) -> CommandResult {
         match action {
+            "open-link" if payload.is_some_and(Value::is_object) => {
+                let reference = field(payload, "imagePath")
+                    .and_then(Value::as_str)
+                    .ok_or("Missing image path.")?;
+                let id = field(payload, "id")
+                    .and_then(Value::as_str)
+                    .ok_or("Missing terminal ID.")?
+                    .to_owned();
+                let cwd = self
+                    .with_state(move |host, state| {
+                        let card = state
+                            .recovery
+                            .board()
+                            .cards
+                            .iter()
+                            .find(|card| card.id == id)
+                            .ok_or("Terminal not found.")?;
+                        Ok::<_, &str>(
+                            state
+                                .manager
+                                .live_directory(&id)
+                                .flatten()
+                                .filter(|path| !path.is_empty())
+                                .or_else(|| (!card.cwd.is_empty()).then(|| card.cwd.clone()))
+                                .unwrap_or_else(|| host.home.clone()),
+                        )
+                    })
+                    .await?;
+                let automatic = field(payload, "automatic").and_then(Value::as_bool).unwrap_or(false);
+                if field(payload, "internet").and_then(Value::as_bool) == Some(true) {
+                    return crate::web_preview::fetch(reference).await;
+                }
+                let reference = reference.to_owned();
+                let home = self.home.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::image_preview::read(&reference, Path::new(&cwd), Path::new(&home), automatic)
+                })
+                .await
+                .map_err(message)?
+            }
             "open-link" => {
                 let url = validate_link(payload)?;
                 self.platform.open_link(url).await?;
