@@ -150,6 +150,7 @@ async fn initialize(
     }));
     host.emit(updates.event());
     let mut restored = host.command("initialize", None).await?;
+    restored["whatsNew"] = updates.whats_new();
     restored["websiteLibrary"] = website_data::start(webview.app_handle()).await?;
     // The window is up and the workspace loaded: a portable update has started successfully.
     updates.started();

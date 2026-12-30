@@ -4176,6 +4176,9 @@ document.addEventListener('keydown', event => {
 // The Rust host reports its version, where its update check is, and any update it found in the
 // GitHub releases. Electron and browser clients get no update events, so the Settings item stays hidden.
 let offeredUpdate = null;
+let bundledAnnouncement = null;
+let displayedAnnouncement = null;
+let updateStatus;
 // Set while a check the user asked for runs, so its result is shown once it arrives.
 let updateCheckWatched = false;
 const UPDATE_BUSY = new Set(['checking', 'downloading', 'verifying', 'preparing']);
@@ -4224,15 +4227,11 @@ function demoCard(announcement, update) {
     const actions = document.createElement('div');
     actions.className = 'update-demo-actions';
     const play = document.createElement('button');
-    const archive = document.createElement('button');
-    play.type = archive.type = 'button';
-    play.className = archive.className = 'button';
+    play.type = 'button';
+    play.className = 'button';
     const playLabel = announcement.demo.endsWith('.gif') ? 'Play GIF demo' : 'Show demo image';
     play.textContent = playLabel;
     play.setAttribute('aria-expanded', 'false');
-    archive.textContent = 'Download demo ZIP';
-    archive.onclick = () => run(() => invoke('open-link', update.url.replace('/tag/', '/download/')
-        + '/' + announcement.demo.replace(/\.(gif|png)$/, '.zip')));
     play.onclick = () => run(async () => {
         if (!image.hidden) {
             image.hidden = true;
@@ -4256,17 +4255,27 @@ function demoCard(announcement, update) {
             if (image.hidden) play.textContent = playLabel;
         }
     });
-    actions.append(play, archive);
+    actions.append(play);
+    if (update.url) {
+        const archive = document.createElement('button');
+        archive.type = 'button';
+        archive.className = 'button';
+        archive.textContent = 'Download demo ZIP';
+        archive.onclick = () => run(() => invoke('open-link', update.url.replace('/tag/', '/download/')
+            + '/' + announcement.demo.replace(/\.(gif|png)$/, '.zip')));
+        actions.append(archive);
+    }
     card.append(title, summary, image, actions);
     return card;
 }
 
-function openUpdateAnnouncement(focus = false) {
-    const update = offeredUpdate;
+function openUpdateAnnouncement(update, focus = false) {
     if (!update) return;
-    if (updateAnnouncement.hidden || announcedVersion !== update.version) {
-        announcedVersion = update.version;
-        $('#update-announcement-title').textContent = `What’s new in ${update.version}`;
+    const previous = displayedAnnouncement;
+    displayedAnnouncement = update;
+    if (updateAnnouncement.hidden || previous?.version !== update.version || previous?.url !== update.url) {
+        if (update.url) announcedVersion = update.version;
+        $('#update-announcement-title').textContent = update.url ? `What’s new in ${update.version}` : 'What’s new';
         const notes = releaseHighlights(update.notes);
         $('#update-announcement-notes').replaceChildren(...notes.map(note => {
             const item = document.createElement('li');
@@ -4277,6 +4286,7 @@ function openUpdateAnnouncement(focus = false) {
         const demos = (update.announcements || []).map(announcement => demoCard(announcement, update));
         $('#update-announcement-demos').replaceChildren(...demos);
         $('#update-announcement-demos').hidden = !demos.length;
+        $('#update-announcement-actions').hidden = !update.url;
         $('#update-announcement-install').textContent = update.installable ? 'Restart to update' : 'Get the update';
         $('#update-announcement-release').hidden = !update.installable;
         updateAnnouncement.hidden = false;
@@ -4291,21 +4301,40 @@ function closeUpdateAnnouncement(remember = false) {
     updateAnnouncement.hidden = true;
     $('#update-announcement-demos').replaceChildren();
     $('#update').setAttribute('aria-expanded', 'false');
-    if (remember && announcedVersion) {
-        dismissedVersion = announcedVersion;
+    if (remember && displayedAnnouncement?.url) {
+        dismissedVersion = displayedAnnouncement.version;
         try { window.localStorage.setItem(UPDATE_DISMISSED, dismissedVersion); }
         catch { /* Keep the dismissal for this session. */ }
     }
+    displayedAnnouncement = null;
     if (returnFocus) {
         const button = $('#update');
         (button.getClientRects().length ? button : viewport).focus({ preventScroll: true });
     }
 }
 
+function renderUpdateButton() {
+    const button = $('#update');
+    const busy = UPDATE_BUSY.has(updateStatus?.state) && !offeredUpdate;
+    button.hidden = !offeredUpdate && !busy && !bundledAnnouncement;
+    button.disabled = busy && !bundledAnnouncement;
+    button.setAttribute('aria-busy', String(busy));
+    if (offeredUpdate) {
+        button.innerHTML = `${icon('package')}Update available`;
+        button.title = `See what’s new in Terminal Canvas ${offeredUpdate.version}`;
+    } else if (busy) {
+        button.innerHTML = `${icon('refresh')}${updateProgress(updateStatus)}`;
+        button.title = 'Terminal Canvas is getting the update ready. You can keep working.';
+    } else {
+        button.innerHTML = `${icon('spark')}What’s new`;
+        button.title = 'See what’s new in Terminal Canvas';
+    }
+}
+
 function showUpdate(event) {
     if (event.current) $('#app-version').textContent = `v${event.current}`;
     offeredUpdate = event.update || null;
-    const status = event.status;
+    const status = updateStatus = event.status;
     const busy = UPDATE_BUSY.has(status?.state);
     const check = $('#update-check');
     check.hidden = !status;
@@ -4316,22 +4345,15 @@ function showUpdate(event) {
         updateCheckWatched = false;
         if (!offeredUpdate) toast(updateResult(event));
     }
-    const button = $('#update');
-    button.hidden = !offeredUpdate && !busy;
-    button.setAttribute('aria-busy', String(busy && !offeredUpdate));
-    if (busy && !offeredUpdate) {
-        button.disabled = true;
-        button.innerHTML = `${icon('refresh')}${updateProgress(status)}`;
-        button.title = 'Terminal Canvas is getting the update ready. You can keep working.';
+    renderUpdateButton();
+    if (!offeredUpdate) {
+        if (displayedAnnouncement?.url) closeUpdateAnnouncement();
+        return;
     }
-    if (!offeredUpdate) { closeUpdateAnnouncement(); return; }
     const { version } = offeredUpdate;
-    button.disabled = false;
-    button.innerHTML = `${icon('package')}Update available`;
-    button.title = `See what’s new in Terminal Canvas ${version}`;
-    if (manualResult) openUpdateAnnouncement(true);
+    if (manualResult) openUpdateAnnouncement(offeredUpdate, true);
     else if (version !== announcedVersion && version !== dismissedVersion) {
-        openUpdateAnnouncement();
+        openUpdateAnnouncement(offeredUpdate);
         $('#update-announcement-status').textContent = `Terminal Canvas ${version} is available.`;
     }
 }
@@ -4344,7 +4366,7 @@ async function checkForUpdates() {
     if (event?.type === 'update' && !UPDATE_BUSY.has(event.status?.state)) showUpdate(event);
 }
 $('#update-check').onclick = () => { setSettingsMenu(false); run(checkForUpdates); };
-$('#update').onclick = () => openUpdateAnnouncement(true);
+$('#update').onclick = () => openUpdateAnnouncement(offeredUpdate || bundledAnnouncement, true);
 $('#update-announcement-later').onclick = () => closeUpdateAnnouncement(true);
 updateAnnouncement.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
@@ -4352,10 +4374,12 @@ updateAnnouncement.addEventListener('keydown', event => {
         closeUpdateAnnouncement(true);
     }
 });
-$('#update-announcement-release').onclick = () => run(() => invoke('open-link', offeredUpdate.url));
+$('#update-announcement-release').onclick = () => run(() => {
+    if (displayedAnnouncement?.url) return invoke('open-link', displayedAnnouncement.url);
+});
 $('#update-announcement-install').onclick = () => run(async () => {
-    const update = offeredUpdate;
-    if (!update || !ready) return;
+    const update = displayedAnnouncement;
+    if (!update?.url || !ready) return;
     if (!update.installable) { await invoke('open-link', update.url); return; }
     const running = [...sessions.values()].filter(s => ['running', 'starting'].includes(s.status)).length;
     const button = $('#update-announcement-install');
@@ -4508,6 +4532,10 @@ if (bridge) {
     });
     run(async () => {
         const initial = await invoke('initialize'); profiles = initial.profiles;
+        if (initial.whatsNew?.announcements.length) {
+            bundledAnnouncement = initial.whatsNew;
+            renderUpdateButton();
+        }
         pointerPlatform = hostPlatform = initial.platform;
         $('#hover-scroll-setting').hidden = $('#hover-scroll-delay-row').hidden = hostPlatform !== 'darwin';
         $('#preview-settings').hidden = !!bridge.remote;

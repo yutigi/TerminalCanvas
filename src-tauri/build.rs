@@ -1,6 +1,7 @@
 //! Copies the pinned xterm.js files into `src/vendor/` (Tauri cannot serve `../node_modules`), and
 //! declares the app's commands so each needs a capability permission.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 /// `node_modules` path → `src/vendor` name.
@@ -92,8 +93,49 @@ fn vendor_xterm() {
     }
 }
 
+fn bundle_announcements() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/announcements");
+    println!("cargo:rerun-if-changed={}", root.display());
+    let mut entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries
+            .map(|entry| entry.expect("announcement directory entry").path())
+            .collect::<Vec<_>>(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("Could not read {}: {error}", root.display()),
+    };
+    entries.sort();
+    let mut source = String::from("&[\n");
+    for folder in entries {
+        let metadata = folder.join("announcement.json");
+        if !metadata.is_file() {
+            continue;
+        }
+        let slug = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("UTF-8 announcement name");
+        for ext in ["gif", "png"] {
+            let demo = folder.join(format!("demo.{ext}"));
+            if demo.is_file() {
+                writeln!(
+                    source,
+                    "    BundledDemo {{ file: {:?}, metadata: include_str!({:?}), bytes: include_bytes!({:?}) }},",
+                    format!("{slug}.{ext}"),
+                    metadata.to_str().expect("UTF-8 announcement path"),
+                    demo.to_str().expect("UTF-8 demo path"),
+                )
+                .expect("write announcement source");
+            }
+        }
+    }
+    source.push(']');
+    let out = std::env::var_os("OUT_DIR").expect("Cargo output directory");
+    std::fs::write(Path::new(&out).join("announcements.rs"), source).expect("write bundled announcements");
+}
+
 fn main() {
     vendor_xterm();
+    bundle_announcements();
     let manifest = tauri_build::AppManifest::new().commands(COMMANDS);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).expect("Tauri build steps");
 }

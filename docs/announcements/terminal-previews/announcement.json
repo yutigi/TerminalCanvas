@@ -1,5 +1,5 @@
 {
     "title": "Preview files straight from terminal output",
-    "summary": "Click a printed image path, video path, Markdown file, or direct image URL to preview it on the canvas. The terminal can also show local thumbnails as paths appear.",
+    "summary": "Click a printed image path, video path, Markdown file, or direct image URL to preview it on the canvas. Terminal cards and Focus view can also show preview shortcuts for visible file paths.",
     "caption": "The cursor clicks a local PNG, a short video, a Markdown file, and a direct image URL. Each opens a preview next to its terminal link."
 }
