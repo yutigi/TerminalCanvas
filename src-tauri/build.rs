@@ -50,6 +50,7 @@ const COMMANDS: &[&str] = &[
     "ack",
     "update_check",
     "update_install",
+    "update_demo",
     "remote_start",
     "remote_certificate",
     "remote_snapshot",

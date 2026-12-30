@@ -45,6 +45,7 @@
     "allow-ack",
     "allow-update-check",
     "allow-update-install",
+    "allow-update-demo",
     "allow-remote-start",
     "allow-remote-certificate",
     "allow-remote-snapshot",

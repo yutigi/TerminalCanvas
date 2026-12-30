@@ -641,7 +641,7 @@ function addWebsite(url, point) {
 }
 
 /* ---------- Which pages are open and live ---------- */
-const WEBSITE_OVERLAYS = '.canvas-toolbar,.create-toolbar,.style-toolbar,.terminal-style,.minimap,.canvas-menu,.settings-menu,.exit-focus,.split-layout,.remote-banner,.website-suggestions,#toast,#dock-drop,#canvas-pane-drop';
+const WEBSITE_OVERLAYS = '.canvas-toolbar,.create-toolbar,.style-toolbar,.terminal-style,.minimap,.canvas-menu,.settings-menu,.exit-focus,.split-layout,.remote-banner,.website-suggestions,#update-announcement,#toast,#dock-drop,#canvas-pane-drop';
 const visibleRect = element => { const rect = element.getBoundingClientRect(); return rect.width > 0 && rect.height > 0 ? rect : null; };
 const rectsOverlap = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 const boardGesture = () => activeDrags > 0 || !!minimapDrag || !!canvasDragId || !!draggedDockTab || activeTool !== 'select' || !!document.querySelector('dialog[open]');

@@ -565,3 +565,50 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 .app-light :is([data-color="purple"],.color-purple){--item-color:#7046a3}
 .app-light :is([data-color="gray"],.color-gray){--item-color:#58616e}
 .app-themed .item-shape.colored{background:color-mix(in srgb,var(--item-color) 12%,var(--app-bg))}
+
+.update-announcement-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+/* Release announcement floats over the workspace without taking keyboard focus. */
+.update-announcement {
+    position: fixed;
+    z-index: 105;
+    top: 58px;
+    right: 16px;
+    display: flex;
+    flex-direction: column;
+    width: min(370px, calc(100vw - 32px));
+    max-height: calc(100vh - 110px);
+    overflow: hidden;
+    color: var(--text);
+    background: var(--app-panel, #1c2128);
+    border: 1px solid var(--line, #3e4751);
+    border-radius: 12px;
+    box-shadow: 0 12px 36px #0007;
+}
+.update-announcement[hidden] { display: none; }
+.update-announcement-header, .update-announcement-actions, .update-demo-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.update-announcement-header, .update-announcement-actions { padding: 11px 14px; }
+.update-announcement-header { border-bottom: 1px solid var(--line); }
+.update-announcement-header h2 { margin: 0; font-size: 14px; }
+.update-announcement-body { overflow: auto; overflow-wrap: anywhere; padding: 0 14px; font-size: 12px; }
+.update-announcement-body ul { margin: 12px 0; padding-left: 18px; line-height: 1.5; }
+.update-announcement-body li + li { margin-top: 6px; }
+.update-announcement-actions { justify-content: flex-end; border-top: 1px solid var(--line); }
+.update-demo { margin: 12px 0; }
+.update-demo + .update-demo { border-top: 1px solid var(--line); padding-top: 12px; }
+.update-demo h3 { font-size: 12px; margin: 0 0 4px; }
+.update-demo p { margin: 0 0 8px; line-height: 1.5; }
+.update-demo img { display: block; width: 100%; height: auto; border-radius: 6px; margin-bottom: 8px; }
+.update-demo img[hidden] { display: none; }
+.update-demo-actions { justify-content: flex-start; }

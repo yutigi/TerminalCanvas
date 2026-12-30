@@ -1,7 +1,7 @@
 //! Automatic updates from the project's GitHub releases.
 //!
 //! A release build reads `latest.json` from the latest published GitHub release shortly after
-//! startup, and again every few hours until it finds an update. The user can also check at once
+//! startup and every 30 minutes while the app is running. The user can also check at once
 //! from the Settings menu. Each `update` event carries the check's [`Status`], so the UI shows
 //! checking, download progress, verification, and preparation as they happen, and the result.
 //!
@@ -25,7 +25,11 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+
+use base64::Engine;
+use reqwest::{StatusCode, Url, header::LOCATION};
+use serde::{Deserialize, Serialize};
 
 use serde_json::{Value, json};
 use tauri::utils::config::BundleType;
@@ -42,9 +46,19 @@ pub const RELEASES: &str = "https://github.com/yutigi/TerminalCanvas/releases";
 pub const DISABLE_VARIABLE: &str = "TERMINAL_CANVAS_DISABLE_UPDATES";
 /// The first check waits until startup work is done.
 const FIRST_CHECK: Duration = Duration::from_secs(20);
-const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// Wall time keeps counting through sleep. Wake periodically even if the window never lost focus.
+const CLOCK_INTERVAL: Duration = Duration::from_secs(30);
+const DEMO_LIMIT: usize = 2 * 1024 * 1024;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+fn check_due(now: SystemTime, deadline: SystemTime) -> bool {
+    // A clock adjustment can put the previous deadline more than one interval away.
+    !deadline
+        .duration_since(now)
+        .is_ok_and(|wait| !wait.is_zero() && wait <= CHECK_INTERVAL)
+}
 
 /// How this copy of the app was installed, which decides whether an update can replace it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +250,7 @@ pub struct Offer {
     pub url: String,
     /// Whether the downloaded update can replace this copy, or the UI only links to it.
     pub installable: bool,
+    announcements: Vec<Announcement>,
 }
 
 impl Offer {
@@ -245,8 +260,88 @@ impl Offer {
             notes: notes.filter(|notes| !notes.trim().is_empty()),
             url: release_page(version),
             installable,
+            announcements: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+struct Announcement {
+    title: String,
+    summary: String,
+    caption: String,
+    demo: String,
+}
+
+impl Announcement {
+    fn valid(&self) -> bool {
+        let extension = self
+            .demo
+            .strip_suffix(".gif")
+            .or_else(|| self.demo.strip_suffix(".png"));
+        extension.is_some_and(|slug| {
+            !slug.is_empty()
+                && slug.len() <= 64
+                && slug
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }) && !self.title.trim().is_empty()
+            && self.title.len() <= 240
+            && self.summary.len() <= 1500
+            && self.caption.len() <= 500
+    }
+}
+
+fn announcements(manifest: &Value) -> Vec<Announcement> {
+    manifest["announcements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(20)
+        .filter_map(|entry| serde_json::from_value::<Announcement>(entry.clone()).ok())
+        .filter(Announcement::valid)
+        .collect()
+}
+
+/// The only redirect destinations used for GitHub release assets.
+fn github_asset(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(
+            url.host_str(),
+            Some("github.com" | "release-assets.githubusercontent.com" | "objects.githubusercontent.com")
+        )
+}
+
+async fn demo_image(version: &str, file: &str) -> Option<String> {
+    let mut url = Url::parse(&format!("{RELEASES}/download/v{version}/{file}")).ok()?;
+    let client = crate::http::client().ok()?;
+    for _ in 0..3 {
+        if !github_asset(&url) {
+            return None;
+        }
+        let response = client.get(url.clone()).send().await.ok()?;
+        if response.status().is_redirection() {
+            url = url.join(response.headers().get(LOCATION)?.to_str().ok()?).ok()?;
+            continue;
+        }
+        if response.status() != StatusCode::OK {
+            return None;
+        }
+        let bytes = crate::http::body(response, DEMO_LIMIT).await.ok()??;
+        let mime = if file.ends_with(".gif") && (bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a")) {
+            "image/gif"
+        } else if file.ends_with(".png") && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "image/png"
+        } else {
+            return None;
+        };
+        let base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        return Some(format!("data:{mime};base64,{base64}"));
+    }
+    None
 }
 
 /// Releases are tagged `v<version>`.
@@ -266,6 +361,7 @@ pub fn event(current: &str, status: &Status, offer: Option<&Offer>) -> Value {
             "notes": offer.notes,
             "url": offer.url,
             "installable": offer.installable,
+            "announcements": offer.announcements,
         })),
     })
 }
@@ -276,7 +372,7 @@ type Downloaded = (Update, Arc<[u8]>);
 /// A version extracted into the portable folder, and the folder's lock, held until exit.
 struct Staged {
     version: String,
-    _lock: File,
+    lock: Arc<File>,
 }
 
 pub struct Updates {
@@ -287,6 +383,7 @@ pub struct Updates {
     status: Mutex<Status>,
     /// A check, with its download, is running.
     busy: AtomicBool,
+    next_check: Mutex<SystemTime>,
     /// The portable folder this copy runs from.
     portable: Option<Portable>,
     offer: Mutex<Option<Offer>>,
@@ -313,7 +410,7 @@ impl Updates {
             None
         };
         let package = Package::current(app, portable.as_ref());
-        let release_build = !cfg!(debug_assertions) && !cfg!(feature = "e2e");
+        let release_build = !cfg!(any(debug_assertions, test, feature = "e2e"));
         let disabled = std::env::var_os(DISABLE_VARIABLE).is_some();
         let mode = Mode::choose(release_build, disabled, package);
         let status = match mode {
@@ -327,6 +424,7 @@ impl Updates {
             current: app.package_info().version.to_string(),
             status: Mutex::new(status),
             busy: AtomicBool::new(false),
+            next_check: Mutex::new(SystemTime::now() + FIRST_CHECK),
             portable: portable.filter(|_| package == Package::WindowsPortable),
             offer: Mutex::new(None),
             package: Mutex::new(None),
@@ -351,8 +449,12 @@ impl Updates {
         self.host.emit(self.event());
     }
 
-    fn offered(&self) -> bool {
-        self.offer.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    fn offered_version(&self) -> Option<String> {
+        self.offer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|offer| offer.version.clone())
     }
 
     fn package(&self) -> Option<Downloaded> {
@@ -390,7 +492,7 @@ impl Updates {
         });
     }
 
-    /// Checks in the background until an update is found.
+    /// Checks in the background until a restart into an update is armed.
     pub fn start(self: &Arc<Self>) {
         if self.mode == Mode::Off {
             return;
@@ -399,41 +501,57 @@ impl Updates {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(FIRST_CHECK).await;
             // Offline, rate-limited, or no release with a manifest yet: try again later.
-            while !updates.offered() {
-                updates.spawn_check();
-                tokio::time::sleep(CHECK_INTERVAL).await;
+            while !updates.armed() {
+                updates.check_if_due();
+                tokio::time::sleep(CLOCK_INTERVAL).await;
             }
         });
     }
 
-    /// The renderer's `update-check`: the user asked to check now. Returns the event at once;
-    /// progress and the result follow as `update` events. A check already running, or an update
-    /// already on offer, is reported rather than started again.
+    /// Window activation and the timer share the same cooldown.
+    pub fn check_if_due(self: &Arc<Self>) {
+        self.spawn_check(false);
+    }
+
+    /// Reports results asynchronously. Manual checks bypass the cooldown.
     pub fn check_now(self: &Arc<Self>) -> Value {
-        if self.mode != Mode::Off {
-            self.spawn_check();
-        }
+        self.spawn_check(true);
         self.event()
     }
 
-    /// Starts a check unless one is running or an update is already on offer.
-    fn spawn_check(self: &Arc<Self>) {
-        if self.busy.swap(true, Ordering::SeqCst) {
+    fn spawn_check(self: &Arc<Self>, manual: bool) {
+        if self.mode == Mode::Off || self.armed() {
             return;
         }
-        if self.offered() {
-            self.busy.store(false, Ordering::SeqCst);
-            return;
+        {
+            let mut next = self.next_check.lock().unwrap_or_else(|e| e.into_inner());
+            let now = SystemTime::now();
+            if !manual && !check_due(now, *next) {
+                return;
+            }
+            if self.busy.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            // Installation may have finished while we waited for the lock.
+            if self.armed() {
+                self.busy.store(false, Ordering::SeqCst);
+                return;
+            }
+            *next = now + CHECK_INTERVAL;
         }
         self.set(Status::Checking);
         let updates = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            let status = match updates.check().await {
-                Ok(true) => Status::Found,
-                Ok(false) => Status::UpToDate,
-                Err(error) => {
-                    eprintln!("{error}");
-                    Status::Failed(error)
+            let result = updates.check().await;
+            if let Err(error) = &result {
+                eprintln!("{error}");
+            }
+            let status = if updates.offered_version().is_some() {
+                Status::Found
+            } else {
+                match result {
+                    Ok(()) => Status::UpToDate,
+                    Err(error) => Status::Failed(error),
                 }
             };
             updates.set(status);
@@ -441,15 +559,21 @@ impl Updates {
         });
     }
 
-    /// Whether an update was found. An installable update is downloaded and verified first.
-    async fn check(&self) -> Result<bool, String> {
+    /// Downloads and verifies an installable update before replacing the current offer.
+    async fn check(&self) -> Result<(), String> {
         let checking = |error: tauri_plugin_updater::Error| format!("Could not check for updates: {error}");
         let mut builder = self.app.updater_builder().timeout(CHECK_TIMEOUT);
         if self.portable.is_some() {
             builder = builder.target(tc_core::portable::UPDATER_TARGET);
         }
+        if let Some(offered) = self.offered_version() {
+            builder = builder.version_comparator(move |current, release| {
+                let minimum = offered.parse().map_or(current.clone(), |offered| current.max(offered));
+                release.version > minimum
+            });
+        }
         let Some(mut update) = builder.build().map_err(checking)?.check().await.map_err(checking)? else {
-            return Ok(false);
+            return Ok(());
         };
         // A version that failed to start in this portable folder is only linked to.
         let failed = self
@@ -491,15 +615,30 @@ impl Updates {
                     self.set(Status::Preparing {
                         version: version.clone(),
                     });
+                    let lock = self
+                        .staged
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .map(|staged| (staged.version.clone(), Arc::clone(&staged.lock)));
                     let staged = tauri::async_runtime::spawn_blocking(move || {
-                        portable
-                            .stage(&version, &bytes)
-                            .map(|lock| Staged { version, _lock: lock })
+                        let lock = match lock {
+                            Some((previous, lock)) => {
+                                crate::portable::stage(&portable.layout, &version, &bytes)?;
+                                if let Err(error) = portable.layout.remove(&previous) {
+                                    eprintln!("Could not remove the superseded portable update {previous}: {error}");
+                                }
+                                Ok(lock)
+                            }
+                            None => portable.stage(&version, &bytes).map(Arc::new),
+                        }?;
+                        Ok::<_, String>(Staged { version, lock })
                     })
                     .await
                     .map_err(text)?;
                     match staged {
                         Ok(staged) => *self.staged.lock().unwrap_or_else(|e| e.into_inner()) = Some(staged),
+                        Err(error) if self.staged().is_some() => return Err(error),
                         Err(error) => {
                             eprintln!(
                                 "Could not prepare the update in this folder; offering its release page: {error}"
@@ -513,9 +652,28 @@ impl Updates {
                 }
             }
         }
-        *self.offer.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(Offer::new(&update.version, update.body, installable));
-        Ok(true)
+        let mut offer = Offer::new(&update.version, update.body, installable);
+        offer.announcements = announcements(&update.raw_json);
+        *self.offer.lock().unwrap_or_else(|e| e.into_inner()) = Some(offer);
+        Ok(())
+    }
+
+    /// Only load media named by the update currently on offer, on explicit request.
+    pub async fn demo(&self, version: &str, file: &str) -> Result<String, String> {
+        let offered = self
+            .offer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|offer| {
+                offer.version == version && offer.announcements.iter().any(|entry| entry.demo == file)
+            });
+        if !offered {
+            return Err("This update demo is unavailable.".into());
+        }
+        demo_image(version, file)
+            .await
+            .ok_or_else(|| "Could not load the demo. You can find it on the release page.".into())
     }
 
     /// The renderer's `update-install`, after the user agreed to restart. The renderer closes
@@ -524,7 +682,25 @@ impl Updates {
     /// macOS and Linux replace the app on disk now, so a failure is reported while the app is
     /// still open. The running copy keeps working until the restart. Windows can't replace the
     /// running executable, so its installer, or the portable folder's launcher, starts at exit.
-    pub async fn install(&self) -> Result<Value, String> {
+    pub async fn install(&self, version: &str) -> Result<Value, String> {
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err("Terminal Canvas is checking for a newer update. Try again once it finishes.".into());
+        }
+        let result = self.install_offer(version).await;
+        self.busy.store(false, Ordering::SeqCst);
+        result
+    }
+
+    async fn install_offer(&self, version: &str) -> Result<Value, String> {
+        let ready = self
+            .offer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|offer| offer.installable && offer.version == version);
+        if !ready {
+            return Err("The available update changed. Review it again before restarting.".into());
+        }
         if self.armed() {
             return Ok(json!({ "ok": true }));
         }
@@ -595,6 +771,47 @@ pub fn apply_at_exit(app: &AppHandle) {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn update_checks_wait_for_the_deadline_even_when_the_window_regains_focus() {
+        let now = SystemTime::UNIX_EPOCH + CHECK_INTERVAL;
+        assert!(!check_due(now, now + FIRST_CHECK));
+        assert!(!check_due(now, now + CHECK_INTERVAL));
+        assert!(check_due(now + CHECK_INTERVAL, now + CHECK_INTERVAL));
+        assert!(check_due(now + 10 * CHECK_INTERVAL, now + FIRST_CHECK));
+        assert!(check_due(now, now + 2 * CHECK_INTERVAL));
+    }
+
+    #[test]
+    fn announcement_media_uses_only_release_files_and_github_asset_hosts() {
+        let entry = |demo| {
+            json!({
+                "title": "Preview files",
+                "summary": "Click a path.",
+                "caption": "Clicking a PNG path.",
+                "demo": demo
+            })
+        };
+        let manifest = json!({
+            "announcements": [
+                entry("previews.gif"), entry("../elsewhere.gif"), entry("https://host/image.png"), entry("file.svg"),
+                entry("charts.png"), {"broken": true}
+            ]
+        });
+        let offers = announcements(&manifest);
+        assert_eq!(
+            offers.iter().map(|entry| entry.demo.as_str()).collect::<Vec<_>>(),
+            ["previews.gif", "charts.png"]
+        );
+        assert!(github_asset(
+            &Url::parse("https://release-assets.githubusercontent.com/demo").unwrap()
+        ));
+        assert!(!github_asset(&Url::parse("http://github.com/demo").unwrap()));
+        assert!(!github_asset(
+            &Url::parse("https://github.com.example.org/demo").unwrap()
+        ));
+        assert!(!github_asset(&Url::parse("https://github.com:9443/demo").unwrap()));
+    }
 
     #[test]
     fn only_bundled_copies_install_updates() {
@@ -716,6 +933,7 @@ mod tests {
                     "notes": null,
                     "url": "https://github.com/yutigi/TerminalCanvas/releases/tag/v0.2.0",
                     "installable": false,
+                    "announcements": [],
                 },
             })
         );

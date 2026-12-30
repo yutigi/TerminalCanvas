@@ -505,6 +505,7 @@ async function boot(workspace, { initialized = true, respond, terminals = false,
     elements.get('#view-menu').hidden = true;
     elements.get('#terminal-style').hidden = true;
     elements.get('#terminal-image-preview').hidden = true;
+    elements.get('#update-announcement').hidden = true;
     elements.get('#minimap-map').clientWidth = 198;
     elements.get('#minimap-map').clientHeight = 120;
     const calls = [];
@@ -4051,13 +4052,16 @@ test('a downloaded update restarts through the normal save-and-close handshake',
     event(offer());
     const button = elements.get('#update');
     assert.equal(button.hidden, false);
-    assert.match(button.innerHTML, /Restart to update/);
-    assert.match(button.title, /0\.2\.0 is ready[\s\S]*Fixes/);
+    assert.match(button.innerHTML, /Update available/);
+    assert.match(button.title, /0\.2\.0/);
     button.onclick();
+    const install = elements.get('#update-announcement-install');
+    assert.equal(install.textContent, 'Restart to update');
+    install.onclick();
     await settle();
     assert.deepEqual(calls.map(c => c.action), ['initialize', 'update-install', 'close']);
     assert.equal(calls.at(-1).payload.cards[0].id, workspace.cards[0].id, 'the current layout is saved on close');
-    assert.equal(button.disabled, true);
+    assert.equal(install.disabled, true);
 });
 
 test('restarting for an update asks first when terminals are running', async () => {
@@ -4065,14 +4069,14 @@ test('restarting for an update asks first when terminals are running', async () 
     const { elements, event, calls, context } = await boot(workspace);
     vm.runInContext('sessions.get(workspace.cards[0].id).status = "running"', context);
     event(offer());
-    elements.get('#update').onclick();
+    elements.get('#update-announcement-install').onclick();
     await settle();
     assert.equal(elements.get('#confirm-dialog').open, true);
     assert.match(elements.get('#confirm-description').textContent, /1 running terminal will stop/);
     elements.get('#confirm-cancel').onclick();
     await settle();
     assert.deepEqual(calls.map(c => c.action), ['initialize'], 'cancelling keeps the app and its terminals running');
-    elements.get('#update').onclick();
+    elements.get('#update-announcement-install').onclick();
     await settle();
     elements.get('#confirm-ok').onclick();
     await settle();
@@ -4083,11 +4087,11 @@ test('a failed install is reported and the app stays open', async () => {
     const respond = action => action === 'update-install' ? { error: 'Could not install the update: read-only volume' } : undefined;
     const { elements, event, calls } = await boot(createWorkspace(), { respond });
     event(offer());
-    elements.get('#update').onclick();
+    elements.get('#update-announcement-install').onclick();
     await settle();
     assert.deepEqual(calls.map(c => c.action), ['initialize', 'update-install']);
     assert.equal(elements.get('#toast').textContent, 'Could not install the update: read-only volume');
-    assert.equal(elements.get('#update').disabled, false);
+    assert.equal(elements.get('#update-announcement-install').disabled, false);
 });
 
 const updateStatus = (state, extra = {}) => ({ type: 'update', current: '0.1.0', status: { state, ...extra }, update: null });
@@ -4155,10 +4159,11 @@ test('the update button shows download progress, verification, and preparation, 
     assert.equal(button.disabled, true);
     assert.equal(elements.get('#toast').hidden, true);
     event({ ...offer(), status: { state: 'found' } });
-    assert.match(button.innerHTML, /Restart to update/);
+    assert.match(button.innerHTML, /Update available/);
     assert.equal(button.disabled, false);
     assert.equal(button.getAttribute('aria-busy'), 'false');
-    assert.equal(elements.get('#toast').textContent, 'Terminal Canvas 0.2.0 is ready. Restart to update.');
+    assert.equal(elements.get('#update-announcement').hidden, false);
+    assert.equal(elements.get('#update-announcement-install').textContent, 'Restart to update');
     assert.equal(elements.get('#update-check-state').textContent, 'Terminal Canvas 0.2.0 is ready. Restart to update.');
 });
 
@@ -4179,7 +4184,7 @@ test('a copy that cannot update itself links to the release instead of closing',
     const { elements, event, calls } = await boot(createWorkspace());
     event(offer({ installable: false }));
     assert.match(elements.get('#update').innerHTML, /Update available/);
-    elements.get('#update').onclick();
+    elements.get('#update-announcement-install').onclick();
     await settle();
     assert.deepEqual(calls.map(c => [c.action, c.payload]), [['initialize', undefined], ['open-link', 'https://github.com/yutigi/TerminalCanvas/releases/tag/v0.2.0']]);
 });
@@ -7397,4 +7402,60 @@ test('web preview is opt-in for auto-load, uses local viewer on click and rememb
     assert.equal(restored.elements.get('#preview-rail').getAttribute('aria-pressed'), 'true');
     const remote = await boot(board, { remote: true, localStorage });
     assert.equal(remote.elements.get('#preview-settings').hidden, true);
+});
+
+test('new updates announce demos once and can be reopened from the top bar', async () => {
+    const stored = new Map();
+    const localStorage = { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) };
+    const upToDate = { type: 'update', current: '0.2.2', status: { state: 'up-to-date' }, update: null };
+    const url = 'https://github.com/yutigi/TerminalCanvas/releases/tag/v0.2.3';
+    const update = {
+        ...upToDate, status: { state: 'found' },
+        update: {
+            version: '0.2.3', installable: true, url,
+            notes: '## What’s Changed\n* **Preview files** by @dev in https://github.com/yutigi/TerminalCanvas/pull/117',
+            announcements: [{ title: 'Previews', summary: 'Click a path.', caption: 'Preview demo', demo: 'previews.gif' }]
+        }
+    };
+    const options = { localStorage, respond: action => action === 'update-demo' && 'data:image/gif;base64,R0lGODlh' };
+    const { elements, document, onEvent, calls } = await boot(createWorkspace(), options);
+    const announcement = elements.get('#update-announcement');
+    const title = elements.get('#update-announcement-title');
+    onEvent(upToDate);
+    assert.equal(announcement.hidden, true);
+    assert.equal(elements.get('#update').hidden, true);
+    const focused = document.activeElement;
+    onEvent(update);
+    assert.equal(announcement.hidden, false);
+    assert.equal(title.textContent, 'What’s new in 0.2.3');
+    assert.equal(document.activeElement, focused);
+    assert.equal(elements.get('#update-announcement-notes').children[0].textContent, 'Preview files (#117)');
+    const demo = elements.get('#update-announcement-demos').children[0];
+    const [play, download] = demo.children[3].children;
+    assert.equal(demo.children[2].hidden, true);
+    play.click();
+    download.click();
+    await flush();
+    assert.equal(demo.children[2].src, 'data:image/gif;base64,R0lGODlh');
+    assert.deepEqual(structuredClone(calls.filter(call => call.action === 'update-demo' || call.action === 'open-link')), [
+        { action: 'update-demo', payload: { version: '0.2.3', file: 'previews.gif' } },
+        { action: 'open-link', payload: 'https://github.com/yutigi/TerminalCanvas/releases/download/v0.2.3/previews.zip' }
+    ]);
+    elements.get('#update-announcement-later').click();
+    onEvent(update);
+    assert.equal(announcement.hidden, true);
+    elements.get('#update').click();
+    assert.equal(announcement.hidden, false);
+    assert.equal(document.activeElement, title);
+    elements.get('#update-announcement-install').click();
+    await flush();
+    assert.equal(calls.find(call => call.action === 'update-install').payload, '0.2.3');
+    assert.equal(calls.at(-1).action, 'close');
+
+    const reopened = await boot(createWorkspace(), options);
+    reopened.onEvent(update);
+    assert.equal(reopened.elements.get('#update-announcement').hidden, true);
+    reopened.onEvent({ ...update, update: { ...update.update, version: '0.2.4', installable: false } });
+    assert.equal(reopened.elements.get('#update-announcement').hidden, false);
+    assert.equal(reopened.elements.get('#update-announcement-install').textContent, 'Get the update');
 });
