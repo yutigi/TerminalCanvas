@@ -24,9 +24,9 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
         include:
-          # Keep the check name stable while avoiding the hosted ARM64 capacity queue.
+          # Keep the check name stable and pin the Apple silicon runner image.
           - os: macos-latest
-            runner: macos-26-intel
+            runner: macos-15
     env:
       CARGO_TERM_COLOR: always
     steps:
