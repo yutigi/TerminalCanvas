@@ -341,6 +341,7 @@ pub struct Host {
     process_cwd: String,
     writes: SerialQueue,
     assets: SerialQueue,
+    pub(crate) video_previews: crate::video_preview::VideoPreviews,
     events: Mutex<Option<Events>>,
     remote_events: tokio::sync::broadcast::Sender<Value>,
     quitting: AtomicBool,
@@ -461,6 +462,7 @@ impl Host {
             process_cwd,
             writes: SerialQueue::new("tc-workspace-writes"),
             assets: SerialQueue::new("tc-assets"),
+            video_previews: Default::default(),
             events: Mutex::new(None),
             remote_events: tokio::sync::broadcast::channel(64).0,
             quitting: AtomicBool::new(false),
@@ -961,6 +963,11 @@ impl Host {
     pub async fn command(&self, action: &str, payload: Option<&Value>) -> CommandResult {
         match action {
             "open-link" if payload.is_some_and(Value::is_object) => {
+                use crate::image_preview::Preview;
+
+                if field(payload, "automatic").and_then(Value::as_bool) == Some(true) {
+                    return Err("Click the terminal path or URL to preview the file.".into());
+                }
                 let reference = field(payload, "imagePath")
                     .and_then(Value::as_str)
                     .ok_or("Missing image path.")?;
@@ -988,17 +995,22 @@ impl Host {
                         )
                     })
                     .await?;
-                let automatic = field(payload, "automatic").and_then(Value::as_bool).unwrap_or(false);
-                if field(payload, "internet").and_then(Value::as_bool) == Some(true) {
-                    return crate::web_preview::fetch(reference).await;
-                }
-                let reference = reference.to_owned();
-                let home = self.home.clone();
-                tokio::task::spawn_blocking(move || {
-                    crate::image_preview::read(&reference, Path::new(&cwd), Path::new(&home), automatic)
+                let preview = if field(payload, "internet").and_then(Value::as_bool) == Some(true) {
+                    crate::web_preview::fetch(reference).await?
+                } else {
+                    let reference = reference.to_owned();
+                    let home = self.home.clone();
+                    tokio::task::spawn_blocking(move || {
+                        crate::image_preview::read(&reference, Path::new(&cwd), Path::new(&home))
+                    })
+                    .await
+                    .map_err(message)??
+                };
+                Ok(match preview {
+                    Preview::Image(data) => json!({ "image": data }),
+                    Preview::Markdown(html) => json!({ "markdown": html }),
+                    Preview::Video { mime, bytes } => json!({ "video": self.video_previews.insert(mime, bytes) }),
                 })
-                .await
-                .map_err(message)?
             }
             "open-link" => {
                 let url = validate_link(payload)?;

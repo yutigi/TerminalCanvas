@@ -1871,23 +1871,23 @@ const previews = window.TerminalCanvasPreviews;
 const previewDownloads = previews.downloadCache();
 const previewLayouts = { smart: 'Smart', strip: 'Filmstrip', rail: 'Side rail', spotlight: 'Spotlight' };
 const PREVIEW_PREFS_KEY = 'terminal-canvas.previews.v1';
-let previewLayout = 'smart', previewInternet = false;
+let previewLayout = 'smart', showWebPreviewShortcuts = false;
 try {
     const prefs = JSON.parse(window.localStorage.getItem(PREVIEW_PREFS_KEY));
     if (Object.hasOwn(previewLayouts, prefs?.layout)) previewLayout = prefs.layout;
-    previewInternet = prefs?.internet === true;
-} catch { /* Keep automatic network access disabled if preferences are unavailable. */ }
+    showWebPreviewShortcuts = prefs?.internet === true;
+} catch { /* Keep web links out of the preview gallery if preferences are unavailable. */ }
 
 function renderPreviewSettings() {
     $('#preview-layout-state').textContent = previewLayouts[previewLayout];
-    $('#preview-internet').checked = previewInternet;
+    $('#preview-internet').checked = showWebPreviewShortcuts;
     for (const layout of Object.keys(previewLayouts)) {
         $('#preview-' + layout).setAttribute('aria-pressed', String(layout === previewLayout));
     }
 }
 
 function savePreviewSettings() {
-    try { window.localStorage.setItem(PREVIEW_PREFS_KEY, JSON.stringify({ layout: previewLayout, internet: previewInternet })); }
+    try { window.localStorage.setItem(PREVIEW_PREFS_KEY, JSON.stringify({ layout: previewLayout, internet: showWebPreviewShortcuts })); }
     catch { /* Apply for this window. */ }
     renderPreviewSettings();
 }
@@ -1905,34 +1905,33 @@ for (const layout of Object.keys(previewLayouts)) {
     };
 }
 $('#preview-internet').onchange = () => {
-    previewInternet = $('#preview-internet').checked;
-    if (!previewInternet) previewDownloads.clear();
+    showWebPreviewShortcuts = $('#preview-internet').checked;
+    if (!showWebPreviewShortcuts) previewDownloads.clear();
     savePreviewSettings();
     for (const session of sessions.values()) session.gallery?.reset();
 };
 
-function readTerminalPreview(session, path, automatic = false) {
+function readTerminalPreview(session, path) {
     const payload = { id: session.card.id, imagePath: path };
-    if (automatic) payload.automatic = true;
     if (!window.TerminalCanvasImageLinks.internetMedia(path)) return invoke('open-link', payload);
     return previewDownloads.get(path, () => invoke('open-link', { ...payload, internet: true }));
 }
 
-const AUTO_IMAGE_KEY = 'terminal-canvas.auto-images.v1';
-let autoTerminalImages = true;
-try { autoTerminalImages = window.localStorage.getItem(AUTO_IMAGE_KEY) !== 'off'; }
+const PREVIEW_GALLERY_KEY = 'terminal-canvas.auto-images.v1';
+let showPreviewGallery = true;
+try { showPreviewGallery = window.localStorage.getItem(PREVIEW_GALLERY_KEY) !== 'off'; }
 catch { /* Use the default when storage is unavailable. */ }
 
-function renderAutoImageSetting() {
-    $('#terminal-image-auto-setting').setAttribute('aria-checked', String(autoTerminalImages));
-    $('#terminal-image-auto-state').textContent = autoTerminalImages ? 'On' : 'Off';
+function renderPreviewGallerySetting() {
+    $('#terminal-image-auto-setting').setAttribute('aria-checked', String(showPreviewGallery));
+    $('#terminal-image-auto-state').textContent = showPreviewGallery ? 'On' : 'Off';
 }
 
 $('#terminal-image-auto-setting').onclick = () => {
-    autoTerminalImages = !autoTerminalImages;
-    try { window.localStorage.setItem(AUTO_IMAGE_KEY, autoTerminalImages ? 'on' : 'off'); }
+    showPreviewGallery = !showPreviewGallery;
+    try { window.localStorage.setItem(PREVIEW_GALLERY_KEY, showPreviewGallery ? 'on' : 'off'); }
     catch { /* Still apply the preference for this window. */ }
-    renderAutoImageSetting();
+    renderPreviewGallerySetting();
     for (const session of sessions.values()) session.gallery?.reset();
     setSettingsMenu(false); $('#settings').focus();
 };
@@ -1948,32 +1947,22 @@ function terminalGallery(session) {
     gallery.hidden = true;
     const close = document.createElement('button');
     close.className = 'terminal-gallery-close';
-    close.setAttribute('aria-label', 'Hide visible image previews');
+    close.setAttribute('aria-label', 'Hide preview shortcuts');
     close.innerHTML = icon('x');
     screen.append(gallery);
     for (const type of ['mousedown', 'mouseup', 'click', 'dblclick']) {
         gallery.addEventListener(type, event => event.stopPropagation());
     }
-    let visible = false, timer, loading = false, directory;
+    let visible = false, timer, directory;
     let entries = new Map();
-    function replaceEntries(next) {
-        for (const item of entries.values()) {
-            if (next.get(item.path) !== item) clearTimeout(item.retry);
-        }
-        entries = next;
-        paint();
-    }
     close.onclick = () => {
-        for (const item of entries.values()) {
-            clearTimeout(item.retry);
-            item.dismissed = true;
-        }
+        for (const item of entries.values()) item.dismissed = true;
         paint();
         terminal.focus();
     };
 
     function paint() {
-        const shown = [...entries.values()].filter(item => item.button && !item.dismissed).slice(-3);
+        const shown = [...entries.values()].filter(item => !item.dismissed).slice(-3);
         gallery.hidden = !shown.length;
         if (!shown.length) {
             gallery.replaceChildren();
@@ -1988,72 +1977,47 @@ function terminalGallery(session) {
         }
     }
 
-    // Decode one preview at a time per visible terminal and discard full-sized frames.
-    async function load() {
-        if (loading) return;
-        const pending = [...entries.values()].reverse().filter(item => !item.dismissed && !item.failed);
-        const item = pending.slice(0, 3).find(item => !item.button);
-        if (!item) return;
-        loading = true;
-        const current = () => entries.get(item.path) === item && !item.dismissed;
-        try {
-            const result = await readTerminalPreview(session, item.path, true);
-            if (!current()) return;
-            const thumbnail = await previews.thumbnail(result);
-            if (!current()) return;
-            const button = document.createElement('button');
-            button.className = 'terminal-gallery-item';
-            button.title = item.path;
-            const label = document.createElement('span');
-            const name = item.path.split(/[?#]/)[0].split(/[\\/]/).at(-1);
-            const type = result.video ? 'video' : result.markdown !== undefined ? 'Markdown' : 'image';
-            label.textContent = name;
-            button.dataset.type = type;
-            button.setAttribute('aria-label', 'View full ' + type + ' ' + name);
-            button.append(thumbnail, label);
-            button.onclick = event => {
-                if (event.isTrusted && current()) void showTerminalImage(event, session, item.path, true);
-            };
-            item.button = button;
-            paint();
-        } catch (error) {
-            // A generator may print its target before writing the file. Retry missing or
-            // incomplete images briefly, without popups or continuous filesystem polling.
-            item.failed = true;
-            const delay = [1200, 5000, 15000][item.attempts++];
-            if (current() && delay && !/^https?:/i.test(item.path) && !/Permission denied|large image|Only local/.test(error?.message)) {
-                item.retry = setTimeout(() => {
-                    item.failed = false;
-                    schedule();
-                }, delay);
+    function shortcut(path) {
+        // Visible terminal output only provides labels. File and network access starts on click.
+        const button = document.createElement('button');
+        button.className = 'terminal-gallery-item';
+        button.title = path;
+        button.innerHTML = icon('image');
+        const label = document.createElement('span');
+        label.textContent = path.split(/[?#]/)[0].split(/[\\/]/).at(-1);
+        button.setAttribute('aria-label', 'Preview ' + label.textContent);
+        button.append(label);
+        const item = { button };
+        button.onclick = event => {
+            if (event.isTrusted && entries.get(path) === item && !item.dismissed) {
+                void showTerminalImage(event, session, path, true);
             }
-        } finally {
-            loading = false;
-            void load();
-        }
+        };
+        return item;
     }
 
     function refreshGallery() {
         timer = undefined;
-        if (!visible || !autoTerminalImages || !session.placeholder.hidden || !screen.clientWidth) return;
+        if (!visible || !showPreviewGallery || !session.placeholder.hidden || !screen.clientWidth) return;
         const cwd = session.cwd || card.cwd;
         const next = new Map();
-        for (const { path, row } of visibleImages(terminal, previewInternet)) {
-            const item = (directory === cwd && entries.get(path)) || { path, attempts: 0 };
+        for (const { path, row } of visibleImages(terminal, showWebPreviewShortcuts)) {
+            const item = (directory === cwd && entries.get(path)) || shortcut(path);
             item.row = row;
             next.set(path, item);
         }
         directory = cwd;
-        replaceEntries(next);
-        void load();
+        entries = next;
+        paint();
     }
     function schedule() {
-        if (visible && autoTerminalImages && !timer) timer = setTimeout(refreshGallery, 100);
+        if (visible && showPreviewGallery && !timer) timer = setTimeout(refreshGallery, 100);
     }
     function reset() {
         clearTimeout(timer);
         timer = undefined;
-        replaceEntries(new Map());
+        entries = new Map();
+        paint();
         schedule();
     }
     const observer = new IntersectionObserver(([entry]) => {
@@ -2164,7 +2128,7 @@ async function showTerminalImage(event, session, path, enlarge) {
         const result = await readTerminalPreview(session, path);
         if (!current()) return;
         if (result.video || result.markdown !== undefined) {
-            const content = result.video ? previews.video(result.video, true) : previews.markdown(result.markdown);
+            const content = result.video ? previews.video(result.video) : previews.markdown(result.markdown);
             request.content = content;
             if (result.video) content.onerror = () => {
                 if (terminalImageRequest === request) $('#terminal-image-title').textContent = 'This video codec cannot be played here.';
@@ -4412,7 +4376,7 @@ if (bridge) {
         $('#preview-settings').hidden = !!bridge.remote;
         renderPreviewSettings();
         $('#terminal-image-auto-setting').hidden = !!bridge.remote;
-        renderAutoImageSetting();
+        renderPreviewGallerySetting();
         $('#terminal-image-click-setting').hidden = !!bridge.remote;
         renderTerminalImageClickSetting();
         $('#browser-setup').hidden = $('#search-suggestions').hidden = $('#website-sign-out').hidden = !websitesLive();

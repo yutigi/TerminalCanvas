@@ -34,6 +34,7 @@ test('the runtime frontend excludes Node host/oracle code and obtains its CSP fr
     assert.doesNotMatch(html, /http-equiv=["']Content-Security-Policy/i);
     assert.ok(!html.includes('node_modules'));
     assert.equal(config.app.security.csp['script-src'], "'self'");
+    assert.equal(config.app.security.csp['media-src'] ?? config.app.security.csp['default-src'], "'self'");
     assert.ok(!JSON.stringify(config.app.security.csp).includes('unsafe-eval'));
     const capability = require('../src-tauri/capabilities/main.json');
     assert.deepEqual(capability.windows, ['main']);

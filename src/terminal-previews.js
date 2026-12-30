@@ -2,7 +2,7 @@
 (function (root) {
     'use strict';
 
-    // Bound memory and reuse recent downloads when a URL scrolls back into view.
+    // Bound memory and reuse recent image and Markdown downloads when clicked again.
     function downloadCache() {
         const entries = new Map();
         const budget = 24 * 1024 * 1024;
@@ -20,7 +20,12 @@
             try {
                 const result = await item.promise;
                 if (entries.get(key) !== item) return result;
-                item.size = (result.image || result.markdown || result.video || '').length;
+                if (result.video) {
+                    // Video URLs refer to the host's most recent previews and can be evicted.
+                    remove(key);
+                    return result;
+                }
+                item.size = (result.image || result.markdown || '').length;
                 size += item.size;
                 if (item.size > budget) remove(key);
                 while (entries.size > 12 || size > budget) remove(entries.keys().next().value);
@@ -41,59 +46,22 @@
         return article;
     }
 
-    function video(data, controls) {
-        const comma = data.indexOf(',');
-        const encoded = data.slice(comma + 1);
-        const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(encoded) : Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+    function video(url) {
         const clip = document.createElement('video');
-        clip.controls = controls;
-        clip.muted = !controls;
+        clip.controls = true;
         clip.playsInline = true;
-        clip.preload = 'auto';
-        clip.src = URL.createObjectURL(new Blob([bytes], { type: data.slice(5, data.indexOf(';')) }));
+        clip.preload = 'metadata';
+        clip.src = url;
         return clip;
     }
 
     function release(clip) {
         clip.pause();
-        URL.revokeObjectURL(clip.src);
         clip.removeAttribute('src');
         clip.load();
     }
 
-    function frame(source, width, height) {
-        const canvas = document.createElement('canvas');
-        const scale = Math.min(1, 800 / width, 600 / height);
-        canvas.width = Math.max(1, Math.round(scale * width));
-        canvas.height = Math.max(1, Math.round(scale * height));
-        canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
-        return canvas;
-    }
-
-    async function thumbnail(result) {
-        if (result.markdown !== undefined) return markdown(result.markdown);
-        if (result.video) {
-            const clip = video(result.video, false);
-            let timer;
-            try {
-                await new Promise((resolve, reject) => {
-                    clip.onloadeddata = resolve;
-                    clip.onerror = reject;
-                    timer = setTimeout(reject, 6000);
-                });
-                return frame(clip, clip.videoWidth, clip.videoHeight);
-            } finally {
-                clearTimeout(timer);
-                release(clip);
-            }
-        }
-        const source = new Image();
-        source.src = result.image;
-        await source.decode();
-        return frame(source, source.naturalWidth, source.naturalHeight);
-    }
-
-    const previews = { downloadCache, markdown, video, release, thumbnail };
+    const previews = { downloadCache, markdown, video, release };
     if (typeof module !== 'undefined' && module.exports) module.exports = previews;
     else root.TerminalCanvasPreviews = previews;
 })(typeof window === 'undefined' ? globalThis : window);

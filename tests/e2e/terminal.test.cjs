@@ -291,7 +291,7 @@ test('native hyperlink clicks use the validated OS boundary and browser accelera
     await screenshot(h.page, 'links');
 });
 
-test('terminal image links preview inside the native canvas and Focus view', windows, async t => {
+test('terminal media opens on click inside the native canvas and Focus view', windows, async t => {
     const h = await launch({ clean: true }); t.after(() => h.dispose());
     const folder = await fs.mkdtemp(path.join(root, '.cache', 'terminal-image-'));
     t.after(() => fs.rm(folder, { recursive: true, force: true }));
@@ -299,11 +299,12 @@ test('terminal image links preview inside the native canvas and Focus view', win
     const image = path.join(folder, filename);
     // The relocated test kit has no src folder to take an image from.
     await h.page.screenshot({ path: image });
+    await fs.copyFile(path.join(__dirname, 'fixtures', 'terminal-preview.webm'), path.join(folder, 'sample.webm'));
     const card = await startTerminal(h.page, { title: 'Session images', cwd: folder, x: 0, y: 0 });
     await until(async () => !(await h.page.evaluate(card => invoke('duplicate-directory', card), card)).warning,
         'The source terminal did not become idle.');
     const claude = `\x1b]8;;${pathToFileURL(image).href}\x07[Image #1]\x1b]8;;\x07`;
-    const sample = `${claude}\r\nSaved \`${filename}\`\r\nmissing.png`;
+    const sample = `${claude}\r\nSaved \`${filename}\`\r\nmissing.png\r\nsample.webm`;
     // Entering Focus resizes the running shell, and ConPTY then repaints its own screen over text that
     // only xterm has. Write the sample again until it stays.
     const showSample = () => until(async () => {
@@ -312,7 +313,7 @@ test('terminal image links preview inside the native canvas and Focus view', win
         return h.page.evaluate(({ id, expected }) => {
             const buffer = sessions.get(id).terminal.buffer.active;
             return buffer.baseY === 0 && expected.every((text, row) => buffer.getLine(row).translateToString(true) === text);
-        }, { id: card.id, expected: ['[Image #1]', `Saved \`${filename}\``, 'missing.png'] });
+        }, { id: card.id, expected: ['[Image #1]', `Saved \`${filename}\``, 'missing.png', 'sample.webm'] });
     }, 'The sample output did not stay in the terminal.');
 
     const preview = h.page.locator('#terminal-image-preview');
@@ -321,9 +322,10 @@ test('terminal image links preview inside the native canvas and Focus view', win
     for (const [row, focus, col] of [[0, false, 3], [1, true, 10], [2, true, 3]]) {
         await placeSelectionFixture(h.page, card.id, { focus, x: 145, y: 65, z: .8 });
         await showSample();
-        const thumbnail = h.page.locator('.terminal-gallery-item canvas');
-        await thumbnail.waitFor({ state: 'visible' });
-        assert.ok(await thumbnail.evaluate(el => el.clientHeight > 0 && el.width > 0));
+        const shortcut = h.page.getByRole('button', { name: `Preview ${filename}`, exact: true });
+        await shortcut.waitFor({ state: 'visible' });
+        assert.equal(await preview.isVisible(), false);
+        assert.equal(await rendered.getAttribute('src'), null);
         assert.deepEqual((await h.state()).links, []);
         const point = await cellPoint(h.page, card.id, col, row);
         assert.ok(point.visible);
@@ -348,6 +350,19 @@ test('terminal image links preview inside the native canvas and Focus view', win
         await dialog.waitFor({ state: 'hidden' });
         await h.page.waitForFunction(id => sessions.get(id).terminal.element.contains(document.activeElement), card.id);
     }
+    await h.page.getByRole('button', { name: `Preview ${filename}`, exact: true }).click();
+    await dialog.waitFor({ state: 'visible' });
+    assert.ok(await rendered.evaluate(img => img.naturalWidth > 0));
+    await key(h.page, 'Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await h.page.getByRole('button', { name: 'Preview sample.webm', exact: true }).click();
+    await h.page.waitForFunction(() => {
+        const video = document.querySelector('#terminal-image-dialog video');
+        return video?.readyState >= HTMLMediaElement.HAVE_METADATA && video.videoWidth === 16;
+    });
+    assert.match(await dialog.locator('video').getAttribute('src'), /^\/terminal-preview-video\//);
+    await key(h.page, 'Escape');
+    await dialog.waitFor({ state: 'hidden' });
     await input(h.page, card.id, "Write-Output 'IMAGE_PREVIEW_ALIVE'\r");
     await until(async () => hasOutputLine(await h.output(card.id), 'IMAGE_PREVIEW_ALIVE'), 'The source terminal stopped accepting input.');
 });

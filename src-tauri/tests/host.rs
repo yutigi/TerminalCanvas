@@ -709,29 +709,25 @@ async fn terminal_images_are_read_in_place_with_local_path_type_and_size_checks(
         );
     }
 
-    let automatic = json!({ "id": card["id"], "imagePath": filename, "automatic": true });
-    assert_eq!(
-        h.host.command("open-link", Some(&automatic)).await.unwrap(),
-        preview(filename).await.unwrap()
-    );
-    let mut large = image.to_vec();
-    large[16..20].copy_from_slice(&100_000_u32.to_be_bytes());
-    std::fs::write(&file, large).unwrap();
-    assert!(
-        h.host
-            .command("open-link", Some(&automatic))
-            .await
-            .unwrap_err()
-            .contains("large image")
-    );
-    assert!(preview(filename).await.is_ok());
+    for (path, internet) in [(filename, false), ("https://example.com/chart.png", true)] {
+        let automatic = json!({ "id": card["id"], "imagePath": path, "automatic": true, "internet": internet });
+        assert_eq!(
+            h.host.command("open-link", Some(&automatic)).await.unwrap_err(),
+            "Click the terminal path or URL to preview the file."
+        );
+    }
 
     std::fs::write(project.join("notes.md"), "# Drawing notes\n\n**Scene**").unwrap();
     let notes = preview("notes.md").await.unwrap();
     assert!(notes["markdown"].as_str().unwrap().contains("<strong>Scene</strong>"));
     std::fs::write(project.join("clip.mp4"), b"\0\0\0\x18ftypisom").unwrap();
     let clip = preview("clip.mp4").await.unwrap();
-    assert!(clip["video"].as_str().unwrap().starts_with("data:video/mp4;base64,"));
+    let clip_id = clip["video"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("/terminal-preview-video/")
+        .unwrap();
+    assert!(uuid::Uuid::parse_str(clip_id).is_ok());
     let private = json!({ "id": card["id"], "imagePath": "http://127.0.0.1/file.jpg", "internet": true });
     assert!(h.host.command("open-link", Some(&private)).await.is_err());
 

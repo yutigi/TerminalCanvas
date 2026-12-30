@@ -5,7 +5,6 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use serde_json::{Value, json};
 use tauri::Url;
 use tc_core::assets::{IMAGE_BYTES, detect_image};
 
@@ -18,6 +17,13 @@ pub enum Kind {
     Image,
     Markdown,
     Video,
+}
+
+#[derive(Debug)]
+pub enum Preview {
+    Image(String),
+    Markdown(String),
+    Video { mime: &'static str, bytes: Vec<u8> },
 }
 
 impl Kind {
@@ -46,17 +52,17 @@ impl Kind {
         }
     }
 
-    pub fn preview(self, bytes: &[u8], automatic: bool) -> Result<Value, String> {
+    pub fn preview(self, bytes: Vec<u8>, from_web: bool) -> Result<Preview, String> {
         if bytes.is_empty() || bytes.len() > self.limit() {
             return Err(self.size_error().into());
         }
         match self {
             Self::Markdown => {
-                let text = std::str::from_utf8(bytes).map_err(|_| "Expected UTF-8 Markdown.")?;
+                let text = std::str::from_utf8(&bytes).map_err(|_| "Expected UTF-8 Markdown.")?;
                 if text.contains('\0') {
                     return Err("Expected UTF-8 Markdown.".into());
                 }
-                Ok(json!({ "markdown": markdown(text) }))
+                Ok(Preview::Markdown(markdown(text)))
             }
             Self::Video => {
                 let mime = if bytes.starts_with(b"\x1a\x45\xdf\xa3") {
@@ -70,17 +76,17 @@ impl Kind {
                 } else {
                     return Err("Expected an MP4, MOV or WebM clip.".into());
                 };
-                Ok(json!({ "video": data_uri(mime, bytes) }))
+                Ok(Preview::Video { mime, bytes })
             }
             Self::Image => {
-                let image = detect_image(bytes).map_err(|error| error.to_string())?;
-                if automatic {
-                    let size = imagesize::blob_size(bytes).map_err(|_| INVALID_TYPE)?;
+                let image = detect_image(&bytes).map_err(|error| error.to_string())?;
+                if from_web {
+                    let size = imagesize::blob_size(&bytes).map_err(|_| INVALID_TYPE)?;
                     if size.width.saturating_mul(size.height) > 24_000_000 {
-                        return Err("Click the path to preview this large image.".into());
+                        return Err("Web image previews must be no larger than 24 megapixels.".into());
                     }
                 }
-                Ok(json!({ "image": data_uri(image.mime(), bytes) }))
+                Ok(Preview::Image(data_uri(image.mime(), &bytes)))
             }
         }
     }
@@ -195,7 +201,7 @@ fn read_error(error: io::Error) -> String {
     }
 }
 
-pub fn read(reference: &str, cwd: &Path, home: &Path, automatic: bool) -> Result<Value, String> {
+pub fn read(reference: &str, cwd: &Path, home: &Path) -> Result<Preview, String> {
     let path = local_file(reference, cwd, home)?;
     let format = kind(&path)?;
     let path = fs::canonicalize(path).map_err(read_error)?;
@@ -217,7 +223,7 @@ pub fn read(reference: &str, cwd: &Path, home: &Path, automatic: bool) -> Result
     file.take(format.limit() as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(read_error)?;
-    format.preview(&bytes, automatic)
+    format.preview(bytes, false)
 }
 
 #[cfg(test)]
@@ -234,14 +240,15 @@ mod tests {
         assert!(html.contains("<table>"));
         assert!(html.contains("alt") && html.contains("text"));
         assert!(!html.contains("javascript:") && !html.contains("<img") && !html.contains("https:"));
-        assert!(Kind::Markdown.preview(b"text\0data", true).is_err());
-        assert!(Kind::Markdown.preview(&vec![b'a'; 512 * 1024 + 1], false).is_err());
+        assert!(Kind::Markdown.preview(b"text\0data".to_vec(), true).is_err());
+        assert!(Kind::Markdown.preview(vec![b'a'; 512 * 1024 + 1], false).is_err());
     }
 
     #[test]
     fn video_previews_require_a_matching_container() {
-        assert!(Kind::Video.preview(b"<html>", false).is_err());
-        let preview = Kind::Video.preview(b"\0\0\0\x18ftypisom", false).unwrap();
-        assert!(preview["video"].as_str().unwrap().starts_with("data:video/mp4;base64,"));
+        assert!(Kind::Video.preview(b"<html>".to_vec(), false).is_err());
+        let clip = b"\0\0\0\x18ftypisom";
+        assert!(matches!(Kind::Video.preview(clip.to_vec(), false),
+            Ok(Preview::Video { mime: "video/mp4", bytes }) if bytes == clip));
     }
 }
