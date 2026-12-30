@@ -1,18 +1,119 @@
-//! Local raster images explicitly opened from terminal links.
+//! Local files previewed inside desktop terminals.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
+use serde_json::{Value, json};
 use tauri::Url;
-use tc_core::assets::{IMAGE_BYTES, ImageType, detect_image};
+use tc_core::assets::{IMAGE_BYTES, detect_image};
 
-const INVALID_PATH: &str = "Only local image file paths can be previewed.";
-const INVALID_TYPE: &str = "Only PNG, JPEG, GIF, and WebP images are supported.";
+const INVALID_PATH: &str = "Only local file paths can be previewed.";
+const INVALID_TYPE: &str = "Only PNG, JPEG, GIF, WebP, Markdown and supported video files can be previewed.";
 const INVALID_SIZE: &str = "Images must be between 1 byte and 15 MB.";
 
-fn image_path(reference: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Image,
+    Markdown,
+    Video,
+}
+
+impl Kind {
+    pub fn extension(extension: &str) -> Result<Self, String> {
+        match extension.to_ascii_lowercase().as_str() {
+            "png" | "jpg" | "jpeg" | "webp" | "gif" => Ok(Self::Image),
+            "md" | "markdown" => Ok(Self::Markdown),
+            "mp4" | "m4v" | "mov" | "webm" => Ok(Self::Video),
+            _ => Err(INVALID_TYPE.into()),
+        }
+    }
+
+    pub fn limit(self) -> usize {
+        match self {
+            Self::Image => IMAGE_BYTES,
+            Self::Markdown => 512 * 1024,
+            Self::Video => 32 * 1024 * 1024,
+        }
+    }
+
+    pub fn size_error(self) -> &'static str {
+        match self {
+            Self::Image => INVALID_SIZE,
+            Self::Markdown => "Markdown files must be between 1 byte and 512 KB.",
+            Self::Video => "Video clips must be between 1 byte and 32 MB.",
+        }
+    }
+
+    pub fn preview(self, bytes: &[u8], automatic: bool) -> Result<Value, String> {
+        if bytes.is_empty() || bytes.len() > self.limit() {
+            return Err(self.size_error().into());
+        }
+        match self {
+            Self::Markdown => {
+                let text = std::str::from_utf8(bytes).map_err(|_| "Expected UTF-8 Markdown.")?;
+                if text.contains('\0') {
+                    return Err("Expected UTF-8 Markdown.".into());
+                }
+                Ok(json!({ "markdown": markdown(text) }))
+            }
+            Self::Video => {
+                let mime = if bytes.starts_with(b"\x1a\x45\xdf\xa3") {
+                    "video/webm"
+                } else if bytes.get(4..8) == Some(b"ftyp") {
+                    if bytes.get(8..12) == Some(b"qt  ") {
+                        "video/quicktime"
+                    } else {
+                        "video/mp4"
+                    }
+                } else {
+                    return Err("Expected an MP4, MOV or WebM clip.".into());
+                };
+                Ok(json!({ "video": data_uri(mime, bytes) }))
+            }
+            Self::Image => {
+                let image = detect_image(bytes).map_err(|error| error.to_string())?;
+                if automatic {
+                    let size = imagesize::blob_size(bytes).map_err(|_| INVALID_TYPE)?;
+                    if size.width.saturating_mul(size.height) > 24_000_000 {
+                        return Err("Click the path to preview this large image.".into());
+                    }
+                }
+                Ok(json!({ "image": data_uri(image.mime(), bytes) }))
+            }
+        }
+    }
+}
+
+fn data_uri(mime: &str, bytes: &[u8]) -> String {
+    format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+fn markdown(text: &str) -> String {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+
+    // Never pass through embedded HTML or destinations. Preserve labels and alt text
+    // without creating links, loading nested images or exposing navigation to the webview.
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let events = Parser::new_ext(text, options).filter_map(|event| match event {
+        Event::Html(raw) | Event::InlineHtml(raw) => Some(Event::Text(raw)),
+        Event::Start(Tag::Link { .. } | Tag::Image { .. }) | Event::End(TagEnd::Link | TagEnd::Image) => None,
+        other => Some(other),
+    });
+    let mut output = String::new();
+    html::push_html(&mut output, events);
+    output
+}
+
+fn kind(path: &Path) -> Result<Kind, String> {
+    Kind::extension(path.extension().and_then(|ext| ext.to_str()).unwrap_or_default())
+}
+
+fn local_file(reference: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
     if reference.is_empty() || reference.len() > 4096 || reference.chars().any(char::is_control) {
         return Err(INVALID_PATH.into());
     }
@@ -44,16 +145,6 @@ fn image_path(reference: &str, cwd: &Path, home: &Path) -> Result<PathBuf, Strin
     };
     if !local_path(&path, false) || path.to_string_lossy().chars().any(char::is_control) {
         return Err(INVALID_PATH.into());
-    }
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase);
-    if !extension
-        .as_deref()
-        .is_some_and(|ext| ext == "jpeg" || ImageType::parse(ext).is_some())
-    {
-        return Err(INVALID_TYPE.into());
     }
     Ok(path)
 }
@@ -104,31 +195,53 @@ fn read_error(error: io::Error) -> String {
     }
 }
 
-pub fn read(reference: &str, cwd: &Path, home: &Path) -> Result<String, String> {
-    let path = image_path(reference, cwd, home)?;
+pub fn read(reference: &str, cwd: &Path, home: &Path, automatic: bool) -> Result<Value, String> {
+    let path = local_file(reference, cwd, home)?;
+    let format = kind(&path)?;
     let path = fs::canonicalize(path).map_err(read_error)?;
-    if !local_path(&path, true) {
+    if !local_path(&path, true) || kind(&path)? != format {
         return Err(INVALID_PATH.into());
     }
     if !fs::metadata(&path).map_err(read_error)?.is_file() {
-        return Err("The image path must point to a regular file.".into());
+        return Err("The path must point to a regular file.".into());
     }
     let file = open(&path).map_err(read_error)?;
     let metadata = file.metadata().map_err(read_error)?;
     if !metadata.is_file() {
-        return Err("The image path must point to a regular file.".into());
+        return Err("The path must point to a regular file.".into());
     }
-    if metadata.len() == 0 || metadata.len() > IMAGE_BYTES as u64 {
-        return Err(INVALID_SIZE.into());
+    if metadata.len() == 0 || metadata.len() > format.limit() as u64 {
+        return Err(format.size_error().into());
     }
     let mut bytes = Vec::new();
-    file.take(IMAGE_BYTES as u64 + 1)
+    file.take(format.limit() as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(read_error)?;
-    let image = detect_image(&bytes).map_err(|error| error.to_string())?;
-    Ok(format!(
-        "data:{};base64,{}",
-        image.mime(),
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    format.preview(&bytes, automatic)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_formats_text_without_active_elements() {
+        let html = markdown(
+            "# Test\n\n**bold** and [text](javascript:bad) ![alt](https://example.org/i.png)\n\n<img src=x onerror=bad>\n\n| A | B |\n|---|---|\n| 1 | 2 |",
+        );
+        assert!(html.contains("<h1>Test</h1>"));
+        assert!(html.contains("<strong>bold</strong>"));
+        assert!(html.contains("<table>"));
+        assert!(html.contains("alt") && html.contains("text"));
+        assert!(!html.contains("javascript:") && !html.contains("<img") && !html.contains("https:"));
+        assert!(Kind::Markdown.preview(b"text\0data", true).is_err());
+        assert!(Kind::Markdown.preview(&vec![b'a'; 512 * 1024 + 1], false).is_err());
+    }
+
+    #[test]
+    fn video_previews_require_a_matching_container() {
+        assert!(Kind::Video.preview(b"<html>", false).is_err());
+        let preview = Kind::Video.preview(b"\0\0\0\x18ftypisom", false).unwrap();
+        assert!(preview["video"].as_str().unwrap().starts_with("data:video/mp4;base64,"));
+    }
 }

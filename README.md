@@ -350,18 +350,41 @@ card shows a placeholder and keeps its place and address.
   - Cookies and passwords are not imported, because browsers encrypt them against other apps. Sign in once in a card instead.
   - An import is a copy: later changes in the browser need another import. **Remove imported** in the same dialog undoes it.
 
-Terminal web links open in your default browser. See the [decision record](docs/decisions/website-cards.md) for
+Ordinary terminal web links open in your default browser. Direct media links open in the desktop preview. See the [decision record](docs/decisions/website-cards.md) for
 how this works and what has not been tested.
 
-### Preview images from a terminal
+### Preview files in a terminal
 
-Click a local image path printed by Claude Code, Codex, or another terminal program to preview it. Turn off
-**Settings › Single-click terminal image paths** to require **Cmd-click** on macOS or **Ctrl-click** on Windows and Linux.
-The preview appears inside the terminal near the path, on the canvas and in Focus view. Click the thumbnail to enlarge
-it, or press **Esc** to return to the terminal. The same gesture works on image references that link to a local file.
+The desktop app previews up to three files as their paths scroll into view. Click a thumbnail to enlarge an
+image, read Markdown, or open video controls. **Esc** returns to the terminal. The gallery floats over the
+terminal without changing the shell's rows or columns. Use **×** to hide it if it covers text.
 
-Previews support PNG, JPEG, GIF, and WebP files up to 15 MB. Relative paths use the terminal's latest reported working
-directory. If the program only prints an image placeholder with no path or link, ask it for the saved file path.
+![Two landscape thumbnails below their paths](docs/images/terminal-auto-preview.png)
+
+Try `echo docs/images/terminal-creation.png README.md docs/images/terminal-canvas.png` from the repository
+root. Relative paths use the terminal's current working directory. Linked file placeholders work on click.
+For automatic previews, ask the program to print paths.
+
+[Settings › Preview layout & web access](docs/images/terminal-preview-options.png) remembers your choice on this device.
+
+| Layout | Placement |
+| --- | --- |
+| Smart (default) | Finds space near the paths |
+| [Filmstrip](docs/images/terminal-preview-strip.png) | A compact horizontal row near the bottom or top |
+| [Side rail](docs/images/terminal-preview-rail.png) | A vertical stack along a side |
+| [Spotlight](docs/images/terminal-preview-spotlight.png) | One large preview of the latest file with smaller previews alongside |
+
+Direct public HTTP and HTTPS media URLs open inside the desktop app when clicked. **Auto-load Internet
+previews** is off by default. Enabling it contacts websites as URLs appear, revealing your IP address.
+Requests use standard ports, omit cookies, and check redirects. Recent downloads can be reused in memory
+for five minutes. Private addresses, authenticated sites and streaming pages are unsupported.
+
+Turn off **Settings › Auto-preview terminal files** for click-only previews of both local and web files.
+Turn off **Single-click terminal file paths** to require **Cmd-click** on macOS or **Ctrl-click** on Windows and Linux.
+
+- PNG, JPEG, GIF and WebP images up to 15 MB. Automatic and web previews have a 24 megapixel limit.
+- UTF-8 Markdown (`.md`, `.markdown`) up to 512 KB. HTML is escaped and embedded resources stay inactive.
+- MP4, M4V, MOV and WebM clips up to 32 MB. Playback depends on system codecs. Previews show a still frame until you choose to play.
 
 ### Snapping
 

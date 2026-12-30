@@ -3590,10 +3590,22 @@ test('Settings can require a modifier for image paths and remembers the gesture 
     assert.equal(values.get(key), 'click');
 });
 
+test('automatic terminal images default to on and remember the local opt-out', async () => {
+    const values = new Map();
+    const localStorage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+    const setting = async () => (await boot(createWorkspace(), { localStorage })).elements.get('#terminal-image-auto-setting');
+    const button = await setting();
+    assert.equal(button.hidden, false);
+    assert.equal(button.getAttribute('aria-checked'), 'true');
+    button.click();
+    assert.equal((await setting()).getAttribute('aria-checked'), 'false');
+});
+
 test('remote terminal output cannot activate a local image preview', async () => {
     const board = createWorkspace(), card = createCard();
     board.cards.push(card);
     const { calls, context, elements } = await boot(board, { terminals: true, remote: true });
+    assert.equal(elements.get('#terminal-image-auto-setting').hidden, true);
     assert.equal(elements.get('#terminal-image-click-setting').hidden, true);
     const terminal = vm.runInContext(`sessions.get(${JSON.stringify(card.id)}).terminal`, context);
     const { Terminal } = require('@xterm/xterm');
@@ -7355,4 +7367,34 @@ test('pinned websites are saved beside the dock older versions read, restored, a
     assert.equal(json(context, 'workspaceSnapshot().canvases[0].websiteDock ?? null'), null);
     vm.runInContext('undo()', context);
     assert.deepEqual([json(context, 'isPinned(id)'), vm.runInContext('itemViews.get(id).element.parentElement', context) === elements.get('#world')], [false, true]);
+});
+
+test('web preview is opt-in for auto-load, uses local viewer on click and remembers the layout', async () => {
+    const values = new Map();
+    const localStorage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+    const board = createWorkspace(), card = createCard();
+    board.cards.push(card);
+    const { calls, context, elements } = await boot(board, {
+        terminals: true, localStorage, respond: action => action === 'open-link' && { image: 'data:image/png;base64,AQID' }
+    });
+    assert.equal(elements.get('#preview-internet').checked, false);
+    const terminal = vm.runInContext('sessions.values().next().value.terminal', context);
+    const url = 'https://cdn.example.org/scene.webp?width=900';
+    const image = elements.get('#terminal-image');
+    image.decode = async () => {};
+    const event = { isTrusted: true, button: 0, clientX: 50, clientY: 20, preventDefault() {} };
+    terminal.options.linkHandler.activate(event, url);
+    await flush();
+    assert.equal(image.hidden, false);
+    assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(call => call.action === 'open-link'))), [
+        { action: 'open-link', payload: { id: card.id, imagePath: url, internet: true } }
+    ]);
+    elements.get('#preview-rail').click();
+    elements.get('#preview-internet').checked = true;
+    elements.get('#preview-internet').onchange();
+    const restored = await boot(board, { localStorage });
+    assert.equal(restored.elements.get('#preview-internet').checked, true);
+    assert.equal(restored.elements.get('#preview-rail').getAttribute('aria-pressed'), 'true');
+    const remote = await boot(board, { remote: true, localStorage });
+    assert.equal(remote.elements.get('#preview-settings').hidden, true);
 });

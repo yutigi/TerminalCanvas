@@ -20,6 +20,7 @@ mod remote_tls;
 mod ssh;
 mod ssh_pair;
 pub mod updates;
+mod web_preview;
 mod website_data;
 mod website_suggest;
 pub mod websites;

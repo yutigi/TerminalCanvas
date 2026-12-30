@@ -988,14 +988,17 @@ impl Host {
                         )
                     })
                     .await?;
+                let automatic = field(payload, "automatic").and_then(Value::as_bool).unwrap_or(false);
+                if field(payload, "internet").and_then(Value::as_bool) == Some(true) {
+                    return crate::web_preview::fetch(reference).await;
+                }
                 let reference = reference.to_owned();
                 let home = self.home.clone();
-                let image = tokio::task::spawn_blocking(move || {
-                    crate::image_preview::read(&reference, Path::new(&cwd), Path::new(&home))
+                tokio::task::spawn_blocking(move || {
+                    crate::image_preview::read(&reference, Path::new(&cwd), Path::new(&home), automatic)
                 })
                 .await
-                .map_err(message)??;
-                Ok(json!({ "image": image }))
+                .map_err(message)?
             }
             "open-link" => {
                 let url = validate_link(payload)?;

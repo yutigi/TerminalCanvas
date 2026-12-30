@@ -1867,6 +1867,210 @@ function recoveryInfo(card) {
     }
 }
 
+const previews = window.TerminalCanvasPreviews;
+const previewDownloads = previews.downloadCache();
+const previewLayouts = { smart: 'Smart', strip: 'Filmstrip', rail: 'Side rail', spotlight: 'Spotlight' };
+const PREVIEW_PREFS_KEY = 'terminal-canvas.previews.v1';
+let previewLayout = 'smart', previewInternet = false;
+try {
+    const prefs = JSON.parse(window.localStorage.getItem(PREVIEW_PREFS_KEY));
+    if (Object.hasOwn(previewLayouts, prefs?.layout)) previewLayout = prefs.layout;
+    previewInternet = prefs?.internet === true;
+} catch { /* Keep automatic network access disabled if preferences are unavailable. */ }
+
+function renderPreviewSettings() {
+    $('#preview-layout-state').textContent = previewLayouts[previewLayout];
+    $('#preview-internet').checked = previewInternet;
+    for (const layout of Object.keys(previewLayouts)) {
+        $('#preview-' + layout).setAttribute('aria-pressed', String(layout === previewLayout));
+    }
+}
+
+function savePreviewSettings() {
+    try { window.localStorage.setItem(PREVIEW_PREFS_KEY, JSON.stringify({ layout: previewLayout, internet: previewInternet })); }
+    catch { /* Apply for this window. */ }
+    renderPreviewSettings();
+}
+
+$('#preview-settings').onclick = () => {
+    setSettingsMenu(false);
+    $('#preview-options').showModal();
+    $('#preview-' + previewLayout).focus();
+};
+for (const layout of Object.keys(previewLayouts)) {
+    $('#preview-' + layout).onclick = () => {
+        previewLayout = layout;
+        savePreviewSettings();
+        for (const session of sessions.values()) session.gallery?.schedule();
+    };
+}
+$('#preview-internet').onchange = () => {
+    previewInternet = $('#preview-internet').checked;
+    if (!previewInternet) previewDownloads.clear();
+    savePreviewSettings();
+    for (const session of sessions.values()) session.gallery?.reset();
+};
+
+function readTerminalPreview(session, path, automatic = false) {
+    const payload = { id: session.card.id, imagePath: path };
+    if (automatic) payload.automatic = true;
+    if (!window.TerminalCanvasImageLinks.internetMedia(path)) return invoke('open-link', payload);
+    return previewDownloads.get(path, () => invoke('open-link', { ...payload, internet: true }));
+}
+
+const AUTO_IMAGE_KEY = 'terminal-canvas.auto-images.v1';
+let autoTerminalImages = true;
+try { autoTerminalImages = window.localStorage.getItem(AUTO_IMAGE_KEY) !== 'off'; }
+catch { /* Use the default when storage is unavailable. */ }
+
+function renderAutoImageSetting() {
+    $('#terminal-image-auto-setting').setAttribute('aria-checked', String(autoTerminalImages));
+    $('#terminal-image-auto-state').textContent = autoTerminalImages ? 'On' : 'Off';
+}
+
+$('#terminal-image-auto-setting').onclick = () => {
+    autoTerminalImages = !autoTerminalImages;
+    try { window.localStorage.setItem(AUTO_IMAGE_KEY, autoTerminalImages ? 'on' : 'off'); }
+    catch { /* Still apply the preference for this window. */ }
+    renderAutoImageSetting();
+    for (const session of sessions.values()) session.gallery?.reset();
+    setSettingsMenu(false); $('#settings').focus();
+};
+
+// Keep the preview outside the character buffer. Shell input, selection, scrollback, and
+// remote snapshots all retain their original text and coordinates.
+function terminalGallery(session) {
+    const { terminal, card } = session;
+    const { visibleImages, galleryBounds } = window.TerminalCanvasImageLinks;
+    const screen = terminal.element.querySelector('.xterm-screen');
+    const gallery = document.createElement('div');
+    gallery.className = 'terminal-gallery';
+    gallery.hidden = true;
+    const close = document.createElement('button');
+    close.className = 'terminal-gallery-close';
+    close.setAttribute('aria-label', 'Hide visible image previews');
+    close.innerHTML = icon('x');
+    screen.append(gallery);
+    for (const type of ['mousedown', 'mouseup', 'click', 'dblclick']) {
+        gallery.addEventListener(type, event => event.stopPropagation());
+    }
+    let visible = false, timer, loading = false, directory;
+    let entries = new Map();
+    function replaceEntries(next) {
+        for (const item of entries.values()) {
+            if (next.get(item.path) !== item) clearTimeout(item.retry);
+        }
+        entries = next;
+        paint();
+    }
+    close.onclick = () => {
+        for (const item of entries.values()) {
+            clearTimeout(item.retry);
+            item.dismissed = true;
+        }
+        paint();
+        terminal.focus();
+    };
+
+    function paint() {
+        const shown = [...entries.values()].filter(item => item.button && !item.dismissed).slice(-3);
+        gallery.hidden = !shown.length;
+        if (!shown.length) {
+            gallery.replaceChildren();
+            return;
+        }
+        const bounds = galleryBounds(terminal, screen.clientWidth, screen.clientHeight, shown.at(-1).row, shown.length, previewLayout);
+        gallery.dataset.layout = previewLayout;
+        gallery.dataset.count = String(shown.length);
+        for (const [key, value] of Object.entries(bounds)) gallery.style[key] = value + 'px';
+        if (gallery.childElementCount !== shown.length + 1 || shown.some((item, i) => gallery.children[i] !== item.button)) {
+            gallery.replaceChildren(...shown.map(item => item.button), close);
+        }
+    }
+
+    // Decode one preview at a time per visible terminal and discard full-sized frames.
+    async function load() {
+        if (loading) return;
+        const pending = [...entries.values()].reverse().filter(item => !item.dismissed && !item.failed);
+        const item = pending.slice(0, 3).find(item => !item.button);
+        if (!item) return;
+        loading = true;
+        const current = () => entries.get(item.path) === item && !item.dismissed;
+        try {
+            const result = await readTerminalPreview(session, item.path, true);
+            if (!current()) return;
+            const thumbnail = await previews.thumbnail(result);
+            if (!current()) return;
+            const button = document.createElement('button');
+            button.className = 'terminal-gallery-item';
+            button.title = item.path;
+            const label = document.createElement('span');
+            const name = item.path.split(/[?#]/)[0].split(/[\\/]/).at(-1);
+            const type = result.video ? 'video' : result.markdown !== undefined ? 'Markdown' : 'image';
+            label.textContent = name;
+            button.dataset.type = type;
+            button.setAttribute('aria-label', 'View full ' + type + ' ' + name);
+            button.append(thumbnail, label);
+            button.onclick = event => {
+                if (event.isTrusted && current()) void showTerminalImage(event, session, item.path, true);
+            };
+            item.button = button;
+            paint();
+        } catch (error) {
+            // A generator may print its target before writing the file. Retry missing or
+            // incomplete images briefly, without popups or continuous filesystem polling.
+            item.failed = true;
+            const delay = [1200, 5000, 15000][item.attempts++];
+            if (current() && delay && !/^https?:/i.test(item.path) && !/Permission denied|large image|Only local/.test(error?.message)) {
+                item.retry = setTimeout(() => {
+                    item.failed = false;
+                    schedule();
+                }, delay);
+            }
+        } finally {
+            loading = false;
+            void load();
+        }
+    }
+
+    function refreshGallery() {
+        timer = undefined;
+        if (!visible || !autoTerminalImages || !session.placeholder.hidden || !screen.clientWidth) return;
+        const cwd = session.cwd || card.cwd;
+        const next = new Map();
+        for (const { path, row } of visibleImages(terminal, previewInternet)) {
+            const item = (directory === cwd && entries.get(path)) || { path, attempts: 0 };
+            item.row = row;
+            next.set(path, item);
+        }
+        directory = cwd;
+        replaceEntries(next);
+        void load();
+    }
+    function schedule() {
+        if (visible && autoTerminalImages && !timer) timer = setTimeout(refreshGallery, 100);
+    }
+    function reset() {
+        clearTimeout(timer);
+        timer = undefined;
+        replaceEntries(new Map());
+        schedule();
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+        visible = entry.isIntersecting;
+        if (visible) schedule();
+        else reset();
+    });
+    observer.observe(screen);
+    terminal.onRender(schedule);
+    terminal.onScroll(schedule);
+    terminal.onResize(schedule);
+    return {
+        reset, schedule,
+        dispose() { visible = false; observer.disconnect(); reset(); }
+    };
+}
+
 const IMAGE_CLICK_PREFERENCE_KEY = 'terminal-canvas.image-click.v1';
 let singleClickTerminalImages = true;
 try { singleClickTerminalImages = window.localStorage.getItem(IMAGE_CLICK_PREFERENCE_KEY) !== 'modifier'; }
@@ -1882,6 +2086,9 @@ let terminalImageRequest;
 
 function dismissTerminalImage(restoreFocus) {
     const source = terminalImageRequest?.session;
+    const content = terminalImageRequest?.content;
+    if (content?.tagName === 'VIDEO') previews.release(content);
+    content?.remove();
     terminalImageRequest = undefined;
     terminalImagePreview.hidden = true;
     terminalImageEnlarge.hidden = true;
@@ -1891,11 +2098,12 @@ function dismissTerminalImage(restoreFocus) {
     if (restoreFocus && source?.element.isConnected && !source.element.hidden && !document.querySelector('dialog[open]')) source.terminal.focus();
 }
 terminalImageDialog.addEventListener('close', () => {
-    if (!terminalImageDialog.open && terminalImageDialog.contains(terminalImage)) dismissTerminalImage(true);
+    if (!terminalImageDialog.open && (terminalImageDialog.contains(terminalImage) || terminalImageRequest?.content)) dismissTerminalImage(true);
 });
 terminalImageClose.onclick = () => dismissTerminalImage(true);
 terminalImageEnlarge.onclick = () => {
     if (!terminalImageRequest || terminalImageEnlarge.hidden || document.querySelector('dialog[open]')) return;
+    $('#terminal-image-title').textContent = 'Image preview';
     $('#terminal-image-path').textContent = terminalImageRequest.path;
     terminalImageDialog.append(terminalImage);
     terminalImagePreview.hidden = true;
@@ -1928,10 +2136,14 @@ function renderTerminalImageClickSetting() {
     $('#terminal-image-click-description').textContent = `Use ${modifier} when this is off.`;
 }
 
-async function previewTerminalImage(event, session, path) {
+function previewTerminalImage(event, session, path) {
     const modified = hostPlatform === 'darwin' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     const gesture = singleClickTerminalImages ? !event.metaKey && !event.ctrlKey : modified;
     if (!event.isTrusted || event.button !== 0 || !gesture || event.altKey || event.shiftKey || session.terminal.hasSelection()) return;
+    return showTerminalImage(event, session, path, false);
+}
+
+async function showTerminalImage(event, session, path, enlarge) {
     if (!ready || document.querySelector('dialog[open]')) return;
     event.preventDefault();
     dismissTerminalImage(false);
@@ -1943,21 +2155,35 @@ async function previewTerminalImage(event, session, path) {
     const request = terminalImageRequest = { session, path };
     const current = () => terminalImageRequest === request && !terminalImagePreview.hidden;
     terminalImageStatus.hidden = false;
-    terminalImageStatus.textContent = 'Loading image…';
+    terminalImageStatus.textContent = 'Loading preview…';
     body.append(terminalImagePreview);
     terminalImagePreview.hidden = false;
     placeTerminalImage(body, x, y);
     terminalImageClose.focus({ preventScroll: true });
     try {
-        const { image } = await invoke('open-link', { id: session.card.id, imagePath: path });
+        const result = await readTerminalPreview(session, path);
         if (!current()) return;
-        terminalImage.src = image;
+        if (result.video || result.markdown !== undefined) {
+            const content = result.video ? previews.video(result.video, true) : previews.markdown(result.markdown);
+            request.content = content;
+            if (result.video) content.onerror = () => {
+                if (terminalImageRequest === request) $('#terminal-image-title').textContent = 'This video codec cannot be played here.';
+            };
+            $('#terminal-image-title').textContent = result.video ? 'Video preview' : 'Markdown preview';
+            $('#terminal-image-path').textContent = path;
+            terminalImageDialog.append(content);
+            terminalImagePreview.hidden = true;
+            terminalImageDialog.showModal();
+            return;
+        }
+        terminalImage.src = result.image;
         try { await terminalImage.decode(); }
         catch { throw new Error('Could not display this image. The file may be damaged.'); }
         if (!current()) return;
         terminalImage.hidden = false;
         terminalImageEnlarge.hidden = false;
         terminalImageStatus.hidden = true;
+        if (enlarge) return terminalImageEnlarge.click();
     } catch (error) {
         if (!current()) return;
         terminalImage.removeAttribute('src');
@@ -2002,6 +2228,10 @@ function mount(card, canvas = activeCanvas) {
             if (!event.isTrusted || event.button !== 0 || event.detail > 1 || !/^https?:\/\//i.test(uri)) return;
             const released = window.TerminalCanvasPointer.clientPoint(event);
             if (s.terminal.hasSelection?.() || (pressed && Math.hypot(released.x - pressed.x, released.y - pressed.y) > 4)) return;
+            if (desktopImageLinks && window.TerminalCanvasImageLinks.internetMedia(uri)) {
+                activateImage(event, uri);
+                return;
+            }
             event.preventDefault();
             if (bridge?.remote) {
                 if (URL.canParse(uri)) window.open(new URL(uri).href, '_blank', 'noopener,noreferrer');
@@ -2024,6 +2254,7 @@ function mount(card, canvas = activeCanvas) {
             theme: xtermTheme(terminalTheme(card))
         });
         s.fit = new window.FitAddon.FitAddon(); s.terminal.loadAddon(s.fit); s.terminal.open(el.querySelector('.terminal-body'));
+        if (desktopImageLinks && s.terminal.onRender) s.gallery = terminalGallery(s);
         const { linksForLine, references, webReferences } = window.TerminalCanvasImageLinks;
         const openTextUrl = (event, url) => {
             // Programs such as Claude Code open addresses on Ctrl+click themselves once they capture the mouse.
@@ -2266,10 +2497,12 @@ function dispose(id) {
         if (terminalImageDialog.open) terminalImageDialog.close();
         dismissTerminalImage(false);
     }
+    s.gallery?.dispose();
     s.observer?.disconnect(); s.terminal?.dispose(); s.element.remove(); sessions.delete(id);
 }
 function showDirectory(s, cwd) {
     s.cwd = cwd;
+    s.gallery?.schedule();
     const label = cwd || 'Current directory unavailable';
     s.element.querySelector('.card-directory span').textContent = label;
     s.element.querySelector('.card-directory').title = label;
@@ -2370,6 +2603,7 @@ async function start(card, mode = card.session ? 'resume' : 'start', launch, { t
     if (!s.terminal) throw new Error('Live terminals require the desktop app and installed xterm dependencies. Run npm install, then npm start.');
     s.generation++;
     s.startupCursorQueries = 0; s.startupQueryTail = ''; s.kept = false;
+    s.gallery?.reset();
     s.terminal.reset(); fitTerminal(s); showDirectory(s, null); setStatus(card, 'starting');
     try {
         clearTimeout(autosaveTimer);
@@ -4175,6 +4409,10 @@ if (bridge) {
         const initial = await invoke('initialize'); profiles = initial.profiles;
         pointerPlatform = hostPlatform = initial.platform;
         $('#hover-scroll-setting').hidden = $('#hover-scroll-delay-row').hidden = hostPlatform !== 'darwin';
+        $('#preview-settings').hidden = !!bridge.remote;
+        renderPreviewSettings();
+        $('#terminal-image-auto-setting').hidden = !!bridge.remote;
+        renderAutoImageSetting();
         $('#terminal-image-click-setting').hidden = !!bridge.remote;
         renderTerminalImageClickSetting();
         $('#browser-setup').hidden = $('#search-suggestions').hidden = $('#website-sign-out').hidden = !websitesLive();

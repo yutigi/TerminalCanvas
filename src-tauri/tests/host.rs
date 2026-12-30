@@ -709,6 +709,32 @@ async fn terminal_images_are_read_in_place_with_local_path_type_and_size_checks(
         );
     }
 
+    let automatic = json!({ "id": card["id"], "imagePath": filename, "automatic": true });
+    assert_eq!(
+        h.host.command("open-link", Some(&automatic)).await.unwrap(),
+        preview(filename).await.unwrap()
+    );
+    let mut large = image.to_vec();
+    large[16..20].copy_from_slice(&100_000_u32.to_be_bytes());
+    std::fs::write(&file, large).unwrap();
+    assert!(
+        h.host
+            .command("open-link", Some(&automatic))
+            .await
+            .unwrap_err()
+            .contains("large image")
+    );
+    assert!(preview(filename).await.is_ok());
+
+    std::fs::write(project.join("notes.md"), "# Drawing notes\n\n**Scene**").unwrap();
+    let notes = preview("notes.md").await.unwrap();
+    assert!(notes["markdown"].as_str().unwrap().contains("<strong>Scene</strong>"));
+    std::fs::write(project.join("clip.mp4"), b"\0\0\0\x18ftypisom").unwrap();
+    let clip = preview("clip.mp4").await.unwrap();
+    assert!(clip["video"].as_str().unwrap().starts_with("data:video/mp4;base64,"));
+    let private = json!({ "id": card["id"], "imagePath": "http://127.0.0.1/file.jpg", "internet": true });
+    assert!(h.host.command("open-link", Some(&private)).await.is_err());
+
     std::fs::write(project.join("unsafe.svg"), b"<svg/>").unwrap();
     std::fs::write(project.join("renamed.png"), b"<svg/>").unwrap();
     std::fs::create_dir(project.join("folder.png")).unwrap();

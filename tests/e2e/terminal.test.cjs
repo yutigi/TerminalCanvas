@@ -321,6 +321,10 @@ test('terminal image links preview inside the native canvas and Focus view', win
     for (const [row, focus, col] of [[0, false, 3], [1, true, 10], [2, true, 3]]) {
         await placeSelectionFixture(h.page, card.id, { focus, x: 145, y: 65, z: .8 });
         await showSample();
+        const thumbnail = h.page.locator('.terminal-gallery-item canvas');
+        await thumbnail.waitFor({ state: 'visible' });
+        assert.ok(await thumbnail.evaluate(el => el.clientHeight > 0 && el.width > 0));
+        assert.deepEqual((await h.state()).links, []);
         const point = await cellPoint(h.page, card.id, col, row);
         assert.ok(point.visible);
         await h.page.mouse.move(point.x, point.y); await new Promise(resolve => setTimeout(resolve, 150));
