@@ -2305,3 +2305,64 @@ fn keeping_terminals_running_is_off_until_saved_and_keeps_other_settings() {
     assert!(matches!(found.keeper(&paths, &env, Os::MacOs), Ok(Keeper::Tmux(found)) if found.program == tmux));
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[tokio::test]
+async fn explorer_cards_and_file_links_reach_only_what_the_user_opened() {
+    let h = Harness::new();
+    let folder = h.folder.join("project ไฟล์");
+    std::fs::create_dir_all(folder.join("src")).unwrap();
+    std::fs::write(folder.join("src").join("a.rs"), "code").unwrap();
+    let path = |file: &PathBuf| file.to_str().unwrap().to_owned();
+    let run = async |action: &str, payload: Value| h.host.command(action, Some(&payload)).await;
+    let list = json!({ "path": path(&folder), "folders": ["", "src"] });
+
+    // A workspace that names a folder does not open it.
+    assert_eq!(
+        run("explorer-open", json!({ "path": path(&folder) })).await.unwrap(),
+        json!({ "locked": true })
+    );
+    for (action, payload) in [
+        ("explorer-list", list.clone()),
+        (
+            "editor-link",
+            json!({ "folder": path(&folder), "reference": "src/a.rs" }),
+        ),
+    ] {
+        assert_eq!(
+            run(action, payload).await.unwrap_err(),
+            "Open this folder in its card first."
+        );
+    }
+
+    run("explorer-open", json!({ "path": path(&folder), "open": true }))
+        .await
+        .unwrap();
+    let listed = run("explorer-list", list).await.unwrap();
+    assert_eq!(listed["folders"]["src"]["entries"][0]["name"], "a.rs");
+    assert!(
+        run("explorer-list", json!({ "path": path(&folder), "folders": ["../"] }))
+            .await
+            .is_err()
+    );
+
+    // Clicking a file lets its card read it; clicking a folder lets a card list it.
+    let file = run(
+        "editor-link",
+        json!({ "folder": path(&folder), "reference": "src/a.rs" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        file,
+        json!({ "path": path(&folder.join("src").join("a.rs")), "folder": false })
+    );
+    let read = run("editor-open", json!({ "path": file["path"] })).await.unwrap();
+    assert_eq!(read["text"], "code");
+    let source = run("editor-link", json!({ "folder": path(&folder), "reference": "src" }))
+        .await
+        .unwrap();
+    assert_eq!(source["folder"], true);
+    run("explorer-list", json!({ "path": source["path"], "folders": [""] }))
+        .await
+        .unwrap();
+}

@@ -157,6 +157,11 @@
         return {
             dom: editor.dom,
             focus: () => editor.focus(),
+            goTo(line, column) {
+                const target = lineAt(editor.state.doc, line), at = Math.min(target.to, target.from + Math.max(0, (column || 1) - 1));
+                editor.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) });
+                editor.focus();
+            },
             hasFocus: () => editor.dom.contains(editor.dom.ownerDocument.activeElement),
             // What to write to the file. `mark` stands for this text in `setSaved`.
             content: () => ({ text: fileText(editor.state), mark: editor.state.doc }),

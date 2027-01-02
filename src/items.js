@@ -16,9 +16,10 @@ const ITEM_DEFAULTS = Object.freeze({
     frame: { w: 720, h: 460, min: [120, 80], max: 200000 },
     image: { w: 320, h: 240, min: [24, 24] },
     website: { w: 720, h: 520, min: [320, 200] },
-    file: { w: 720, h: 520, min: [320, 200] }
+    file: { w: 720, h: 520, min: [320, 200] },
+    explorer: { w: 320, h: 520, min: [220, 160] }
 });
-const itemKind = item => (item.type === 'shape' ? item.shape : isWebsite(item) ? 'website' : isEditor(item) ? 'file' : item.type);
+const itemKind = item => (item.type === 'shape' ? item.shape : isWebsite(item) ? 'website' : isEditor(item) ? 'file' : isExplorer(item) ? 'explorer' : item.type);
 const clampCoordinate = n => Math.max(-100000, Math.min(100000, n));
 const ITEM_SIZE_MAX = 8000;
 // Frames grow to hold what they contain, so one may span the whole board.
@@ -53,7 +54,7 @@ const zOf = id => Number(elementNode(id)?.style.zIndex) || 0;
 // A bundled terminal's connectors meet its own pane.
 function attachGeometry(e, board = workspace) {
     if (!e || e.type === 'line') return null;
-    const pane = e.type === 'terminal' ? bundlePane(e.id, board) : null;
+    const pane = e.type === 'terminal' || isExplorer(e) ? bundlePane(e.id, board) : null;
     return { bounds: pane ? pane.rect : { x: e.x, y: e.y, w: e.w, h: e.h }, ellipse: e.type === 'shape' && e.shape === 'ellipse' };
 }
 const attachTarget = (id, board = workspace) => attachGeometry(board.cards.find(card => card.id === id) || board.items.find(item => item.id === id), board);
@@ -197,6 +198,8 @@ function mountItem(item) {
         mountWebsite(item, el, view);
     } else if (isEditor(item)) {
         mountEditor(item, el, view);
+    } else if (isExplorer(item)) {
+        mountExplorer(item, el, view);
     } else {
         view.text = document.createElement('div'); view.text.className = 'item-body';
         el.append(view.text);
@@ -253,11 +256,17 @@ function renderItem(item) {
     if (!view) return;
     if (item.type === 'line') return renderLine(item);
     applyItemStyle(item, view.element);
-    Object.assign(view.element.style, { left: `${item.x}px`, top: `${item.y}px`, width: `${item.w}px`, height: `${item.h}px` });
+    // A folder card in a bundle shows in its pane of it.
+    const home = isExplorer(item) ? canvasStates.find(canvas => canvas.board.items.includes(item))?.board || workspace : null;
+    const pane = home && bundlePane(item.id, home), box = pane ? bundleCardBox(pane) : item;
+    Object.assign(view.element.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
+    if (home) view.element.classList.toggle('bundled', !!pane);
+    if (pane && home === workspace) placeBundleFrame(pane.bundle);
     // Larger frames sit further back so a frame drawn around smaller ones never hides them.
     if (item.type === 'frame') { view.element.style.zIndex = String(-1 - Math.round(item.w * item.h / 100)); view.title.textContent = item.title; }
     else if (view.site) renderWebsite(item);
     else if (view.file) renderEditor(item);
+    else if (view.tree) renderExplorer(item);
     else if (view.text && !view.editor) {
         // Moves and resizes render every frame, so long text is laid out again only when it changes.
         const text = itemText(item);
@@ -315,12 +324,16 @@ function removeItems(ids) {
     const targets = ids.filter(id => findItem(id));
     if (!targets.length) return;
     detachConnectors(targets);
+    const bundled = targets.filter(isBundled);
+    bundled.forEach(id => removeFromBundle(id));
     for (const id of targets) { disposeItem(id); selection.delete(id); }
     workspace.items = workspace.items.filter(item => !targets.includes(item.id));
     forgetClosedEditors();
+    forgetClosedExplorers();
     pruneGroups();
     if (targets.includes(selected)) selected = [...selection].at(-1) ?? null;
     pruneDock();
+    if (bundled.length) renderBundles();
     applySelection(); renderLines(); changed();
 }
 // Adds items as one undoable step and selects them. `edit` opens a single new item for typing.
@@ -587,7 +600,7 @@ async function cleanUpImages() {
 // The style toolbar edits the color of selected board items and the text size of those that hold text.
 // Terminals never bring it up: their color and theme open only from the Color & Theme button in their header.
 // A website card looks like the page it shows, so it has no style options.
-const selectedItems = types => [...selection].map(findElement).filter(item => item && types.includes(item.type) && !isWebsite(item) && !isEditor(item));
+const selectedItems = types => [...selection].map(findElement).filter(item => item && types.includes(item.type) && !isWebsite(item) && !isEditor(item) && !isExplorer(item));
 const TOOLBAR_TYPES = COLORED_TYPES.filter(type => type !== 'terminal');
 function renderStyleToolbar() {
     renderPointerControls();

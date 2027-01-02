@@ -123,7 +123,7 @@ fn kind(path: &Path) -> Result<Kind, String> {
     Kind::extension(path.extension().and_then(|ext| ext.to_str()).unwrap_or_default())
 }
 
-fn local_file(reference: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
+pub(crate) fn local_file(reference: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
     if reference.is_empty() || reference.len() > 4096 || reference.chars().any(char::is_control) {
         return Err(INVALID_PATH.into());
     }
@@ -160,7 +160,7 @@ fn local_file(reference: &str, cwd: &Path, home: &Path) -> Result<PathBuf, Strin
 }
 
 #[cfg(windows)]
-fn local_path(path: &Path, canonical: bool) -> bool {
+pub(crate) fn local_path(path: &Path, canonical: bool) -> bool {
     use std::path::{Component, Prefix};
 
     let mut parts = path.components();
@@ -175,7 +175,7 @@ fn local_path(path: &Path, canonical: bool) -> bool {
 }
 
 #[cfg(not(windows))]
-fn local_path(path: &Path, _: bool) -> bool {
+pub(crate) fn local_path(path: &Path, _: bool) -> bool {
     path.is_absolute() && !path.as_os_str().as_encoded_bytes().starts_with(b"//")
 }
 

@@ -22,6 +22,43 @@
         return found;
     }
 
+    // Source and text files an editor card opens. Media has its own preview.
+    const CODE_EXTENSIONS = 'astro|bat|c|cc|cfg|cjs|clj|cmake|cmd|conf|cpp|cs|css|csv|cts|cxx|dart|diff|env|erl|ex|exs|fish|go|gradle|graphql|groovy|h|hcl|hh|hpp|hs|htm|html|ini|java|js|json|json5|jsonc|jsx|kt|kts|less|lock|log|lua|m|mjs|mm|mts|nix|patch|php|pl|pm|properties|proto|ps1|psd1|psm1|py|pyw|r|rb|rs|sass|scala|scss|sh|sql|svelte|svg|swift|tf|toml|ts|tsx|txt|vue|xml|yaml|yml|zig|zsh';
+    const CODE_NAMES = /(?:^|[\\/])(?:Makefile|Dockerfile|Jenkinsfile|Rakefile|Gemfile|LICENSE|\.gitignore|\.gitattributes|\.dockerignore|\.editorconfig|\.env)$/;
+    const CODE_FILE = new RegExp(`\\.(?:${CODE_EXTENSIONS})$`, 'i');
+    // `file:12`, `file:12:5`, `file(12,5)`, and `file#L12-L20`.
+    const LOCATION = /(?::(\d+)(?::(\d+))?|\((\d+)(?:, ?(\d+))?\)|#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?)$/;
+    // A quoted path, an absolute path whose folders have spaces, or a plain word. Each may name a line.
+    const CODE_TOKENS = new RegExp('`[^`\\n]+`|"[^"\\n]+"|\'[^\'\\n]+\'|(?:(?:(?<![a-z])[a-z]:[\\\\/]|~[\\\\/]|(?<![\\w.~\\\\/-])\\/)(?![\\\\/])(?:[^\\\\/<>:"\'|?*&;=()`\\n]{1,80}[\\\\/])*[^\\\\/\\s<>:"\'|?*&;=()`[\\]{},]+'
+        + '|(?:\\\\ |[^\\s<>:"\'|?*&;=()`[\\]{},])+)(?::\\d+(?::\\d+)?|\\(\\d+(?:, ?\\d+)?\\)|#L\\d+(?:C\\d+)?(?:-L?\\d+(?:C\\d+)?)?)?', 'gi');
+
+    // The file a reference names, and the line and column in it.
+    function location(reference) {
+        const found = LOCATION.exec(reference);
+        if (!found) return { path: reference };
+        const [line, column] = [found[1] || found[3] || found[5], found[2] || found[4] || found[6]].map(value => (value ? Number(value) : undefined));
+        return { path: reference.slice(0, found.index), line, column };
+    }
+    const codeFile = path => CODE_FILE.test(path) || CODE_NAMES.test(path);
+
+    function codeReferences(text) {
+        const urls = webReferences(text);
+        const found = [];
+        for (const { 0: token, index } of text.matchAll(CODE_TOKENS)) {
+            const quoted = ['`', '"', "'"].includes(token[0]);
+            let reference = quoted ? token.slice(1, -1) : token.replace(/[.!]+$/, '');
+            const { path } = location(reference);
+            if (!codeFile(path)) continue;
+            if (SCHEME.test(path) && !DRIVE.test(path) && !/^file:/i.test(path)) continue;
+            if (/^(?:\/\/|\\\\)/.test(path)) continue;
+            const start = index + Number(quoted), end = start + reference.length;
+            if (urls.some(url => start < url.end && end > url.start)) continue;
+            if (!quoted) reference = reference.replaceAll('\\ ', ' ');
+            found.push({ path: reference, start, end });
+        }
+        return found;
+    }
+
     // Stops at quotes, table borders, and full-width punctuation, which end an address in prose.
     const WEB = /\bhttps?:\/\/[^\s<>"`{}|\\^\u2500-\u259f\u3000-\u303f\uff00-\uff0f\uff1a-\uff1f]+/gi;
 
@@ -236,7 +273,7 @@
         return { left: width - w, top, width: w, height: h };
     }
 
-    const imageLinks = { references, webReferences, linksForLine, visibleImages, galleryBounds, internetMedia, localImage, fileName };
+    const imageLinks = { references, webReferences, codeReferences, location, linksForLine, visibleImages, galleryBounds, internetMedia, localImage, fileName };
     if (typeof module !== 'undefined' && module.exports) module.exports = imageLinks;
     else root.TerminalCanvasImageLinks = imageLinks;
 })(typeof window === 'undefined' ? globalThis : window);

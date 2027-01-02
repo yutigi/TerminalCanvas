@@ -174,6 +174,9 @@ it replaces, and the host refuses it if the file on disk is another one. `src/ed
 changes, and conflicts, and `src/code-editor.js` wraps CodeMirror. Browsers get no file access.
 See [the decision](decisions/editor-cards.md).
 
+`src-tauri/src/explorer.rs` resolves file paths clicked in terminals and lists folders for explorer cards
+(`src/explorer.js`), with `git status` for change marks. See [the decision](decisions/explorer-cards.md).
+
 ## Validation and distribution
 
 Rust tests exercise core/process/host logic; golden fixtures replay a frozen dev-only Node oracle.

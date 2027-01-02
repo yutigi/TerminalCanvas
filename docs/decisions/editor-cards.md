@@ -55,7 +55,7 @@ Run in the real app on one Windows 11 machine with WebView2, and kept in `tests/
 - **Unsaved changes after a crash:** not kept. Storing them means writing file contents to the app's data folder,
   which the workspace rules avoid. The app asks before every normal way to lose them.
 - **Agents opening files through `tc-hook`:** no. It would let a program grant itself what the user should choose.
-- **Modifier-click on a path in a terminal:** not in this version. See [#84](https://github.com/yutigi/TerminalCanvas/issues/84).
+- **Click on a path in a terminal:** added later. See [file links and folder cards](explorer-cards.md).
 
 ## Consequences
 

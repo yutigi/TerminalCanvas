@@ -547,6 +547,7 @@ fn static_path(path: &str) -> Option<&str> {
         | "/websites.js"
         | "/code-editor.js"
         | "/editors.js"
+        | "/explorer.js"
         | "/history.js"
         | "/clipboard.js"
         | "/renderer.js"
@@ -1223,6 +1224,9 @@ mod tests {
             json!({"action":"editor-open", "path":"/file", "open":true}),
             json!({"action":"editor-save", "path":"/file", "text":"", "encoding":"UTF-8", "version":"missing"}),
             json!({"action":"editor-check", "files":[]}),
+            json!({"action":"editor-link", "folder":"/", "reference":"file"}),
+            json!({"action":"explorer-open", "path":"/", "open":true}),
+            json!({"action":"explorer-list", "path":"/", "folders":[""]}),
         ];
         for (request, body) in (20..).zip(refused) {
             controller.send(command(request, epoch, body.clone())).await.unwrap();

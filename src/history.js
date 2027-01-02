@@ -128,6 +128,7 @@ function restoreBoard(snapshot) {
         }
         // So do the file and view of an editor card.
         if (isEditor(item) && isEditor(saved)) Object.assign(saved, { text: item.text, editor: item.editor });
+        if (isExplorer(item) && isExplorer(saved)) Object.assign(saved, { text: item.text, explorer: item.explorer });
         if (!item) return saved;
         for (const key of Object.keys(item)) delete item[key];
         return Object.assign(item, saved);
@@ -153,9 +154,9 @@ function restoreBoard(snapshot) {
     // A step's bundles lose terminals closed or pinned since; a bundle left with one terminal ends.
     setBundles(boardBundles(cloneData(snapshot.bundles || []).map(bundle => {
         let layout = bundle.layout;
-        for (const id of Geometry.dockTerminals(layout)) if (!findCard(id) || isPinned(id)) layout = Geometry.dockRemove(layout, id);
+        for (const id of Geometry.dockTerminals(layout)) if (!bundleMember(id) || isPinned(id)) layout = Geometry.dockRemove(layout, id);
         return { ...bundle, layout };
-    }), workspace.cards, dock));
+    }), workspace.cards, dock, workspace.items));
     renderBundles();
     for (const canvas of canvasStates) for (const card of canvas.board.cards) renderTerminalAppearance(card);
     renderThemeControls();

@@ -3,7 +3,7 @@
 'use strict';
 let canvasStates = [], activeCanvas = null, canvasExtended = false, canvasMutation = false;
 const canvasNavigationControl = element => element?.closest?.('.canvas-manager') || element?.closest?.('.canvas-caption, .canvas-preview-activate');
-function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48, z: 1 }, cards = [], items = [], selected, focused, split = null, dock = null, websiteDock = null, bundles = [] } = {}) {
+function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48, z: 1 }, cards = [], items = [], selected, focused, split = null, dock = null, websiteDock = null, bundles = [], folderBundles = [] } = {}) {
     // Pinned terminals stay in the dock, out of Focus and the split view, which needs its Focus
     // terminal to be one of its panes.
     dock = canvasDock(websiteDock, dockable({ cards, items })) || canvasDock(dock, cards);
@@ -12,7 +12,7 @@ function canvasState({ id = newId(), name = 'Canvas 1', camera = { x: 48, y: 48,
     if (split?.cardIds.some(card => pinned.has(card))) split = null;
     if (pinned.has(focused)) focused = undefined;
     if (split && !split.cardIds.includes(focused)) focused = split.cardIds[0];
-    return { id, name, board: { version: 3, name: '', camera, cards, items }, selected, focused, split, dock, bundles: boardBundles(bundles, cards, dock),
+    return { id, name, board: { version: 3, name: '', camera, cards, items }, selected, focused, split, dock, bundles: boardBundles(bundlesFromFile(bundles, folderBundles), cards, dock, items),
         selection: new Set(selected ? [selected] : []), history: { undo: [], redo: [] },
         clearedRedo: { step: null, redo: [] }, sharedItemJson: new Map(), activity: '', typing: false, focusSidebarRevealed: false };
 }
@@ -36,7 +36,7 @@ function workspaceSnapshot() {
             ...(canvas.focused && canvas.board.cards.some(card => card.id === canvas.focused) ? { focused: canvas.focused } : {}),
             ...(canvas.focused && validSplit(canvas.split, canvas.board.cards) ? { split: validSplit(canvas.split, canvas.board.cards) } : {}),
             ...docksForFile(canvasDock(canvas.dock, dockable(canvas.board)), canvas.board.cards.map(card => card.id)),
-            ...(savedBundles(canvas).length ? { bundles: savedBundles(canvas) } : {}) }));
+            ...bundlesForFile(canvas.bundles, canvas.board.cards, canvas.board.items, canvasDock(canvas.dock, dockable(canvas.board))) }));
         snapshot.activeCanvas = activeCanvas.id;
         if (canvasPaneTree) snapshot.canvasLayout = canvasPaneTreeForFile(canvasPaneTree);
         const saved = savedLocations();
@@ -44,8 +44,6 @@ function workspaceSnapshot() {
     }
     return snapshot;
 }
-const savedBundles = canvas => Geometry.validBundles(canvas.bundles, canvas.board.cards.map(card => card.id),
-    Geometry.dockTerminals(canvasDock(canvas.dock, dockable(canvas.board))?.layout));
 function canvasForCard(id) { return canvasStates.find(canvas => canvas.board.cards.some(card => card.id === id)); }
 function anyCard(id) { return canvasForCard(id)?.board.cards.find(card => card.id === id); }
 function workspaceItemCount() { return canvasStates.reduce((count, canvas) => count + canvas.board.items.length, 0); }

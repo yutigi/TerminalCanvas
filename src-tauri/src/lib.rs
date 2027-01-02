@@ -7,6 +7,7 @@
 mod e2e;
 mod editors;
 mod endpoint_models;
+mod explorer;
 pub mod host;
 mod http;
 mod image_preview;
@@ -128,6 +129,9 @@ actions! {
     editor_open => "editor-open",
     editor_save => "editor-save",
     editor_check => "editor-check",
+    editor_link => "editor-link",
+    explorer_open => "explorer-open",
+    explorer_list => "explorer-list",
     unused_images => "unused-images",
     delete_unused_images => "delete-unused-images",
     open_link => "open-link",
@@ -573,6 +577,9 @@ pub fn run() {
             editor_open,
             editor_save,
             editor_check,
+            editor_link,
+            explorer_open,
+            explorer_list,
             unused_images,
             delete_unused_images,
             open_link,

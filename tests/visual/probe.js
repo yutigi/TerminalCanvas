@@ -83,8 +83,8 @@ window.captureLayout = async function (scene) {
         let index = 0;
         document.querySelectorAll(selector).forEach(element => {
             if (selector === '.icon-button' && (element.closest('.sidebar, .canvas-caption') || ['pin', 'style'].includes(element.dataset.action))) return;
-            // The toolbar's move and hide tab hangs outside its box and leaves the creation tools in place. Add website and Open file are measured on their own.
-            if (selector === '.create-toolbar button' && (element.closest('.toolbar-tab') || ['website-tool', 'file-tool'].includes(element.id))) return;
+            // The toolbar's move and hide tab hangs outside its box and leaves the creation tools in place. Add website, Open file, and Open folder are measured on their own.
+            if (selector === '.create-toolbar button' && (element.closest('.toolbar-tab') || ['website-tool', 'file-tool', 'explorer-tool'].includes(element.id))) return;
             const style = getComputedStyle(element);
             if (!element.getClientRects().length || style.visibility === 'hidden') return;
             const box = element.getBoundingClientRect();

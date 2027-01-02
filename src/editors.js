@@ -176,22 +176,33 @@ async function pickEditorFile(terminal) {
     try { return (await invoke('editor-pick', terminal ? { id: terminal.id } : {})).path || null; }
     finally { pickingFile = false; }
 }
+// Where a new card goes: beside the card it was opened from, else at `point` or mid-view.
+function cardSpot(size, beside, point) {
+    const center = point || viewportCenterWorld();
+    const parent = beside && (findCard(beside.id) || findItem(beside.id)) && !isPinned(beside.id) ? beside : null;
+    const taken = [...workspace.cards, ...workspace.items.filter(item => item.type !== 'line')].map(boundsOf);
+    const spot = parent ? Geometry.placeBeside(parent, size, taken) : { x: center.x - size.w / 2, y: center.y - size.h / 2 };
+    return { x: clampCoordinate(Math.round(spot.x)), y: clampCoordinate(Math.round(spot.y)) };
+}
 async function openEditorFile({ point = null, terminal = null } = {}) {
     const path = await pickEditorFile(terminal);
-    if (!path) return;
+    if (path) await openFilePath(path, { beside: terminal, point });
+}
+// Opens a file the host lets this run read, at `line` and `column` when given.
+async function openFilePath(path, { beside = null, point = null, line, column } = {}) {
     await whenBoardIdle();
     if (focused) setFocus(null);
     const shown = workspace.items.find(item => isEditor(item) && item.text === path);
     if (shown) {
         select(shown.id, { type: false }); revealBounds(boundsOf(shown));
         if (editorFiles.get(shown.id)?.code) enterEditor(shown); else await loadEditor(shown, { type: true });
+        if (line) editorFiles.get(shown.id)?.code?.goTo(line, column);
         return;
     }
-    const { w, h } = ITEM_DEFAULTS.file, center = point || viewportCenterWorld();
-    const parent = terminal && findCard(terminal.id) && !isPinned(terminal.id) ? terminal : null;
-    const taken = [...workspace.cards, ...workspace.items.filter(item => item.type !== 'line')].map(boundsOf);
-    const spot = parent ? Geometry.placeBeside(parent, { w, h }, taken) : { x: center.x - w / 2, y: center.y - h / 2 };
-    const item = { id: newId(), type: 'note', x: clampCoordinate(Math.round(spot.x)), y: clampCoordinate(Math.round(spot.y)), w, h, text: path, editor: {} };
+    const { w, h } = ITEM_DEFAULTS.file, spot = cardSpot({ w, h }, beside, point);
+    // A few lines above the one asked for stay in view.
+    const place = line ? { line, column: column || 1, top: Math.max(1, line - 5) } : {};
+    const item = { id: newId(), type: 'note', ...spot, w, h, text: path, editor: place };
     // Its own read starts here, so that the card mounts with its file already opening.
     editorFiles.set(item.id, { path, status: 'loading', notice: null });
     if (!addItem(item)) { forgetEditor(item.id); return; }

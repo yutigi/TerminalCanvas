@@ -5204,11 +5204,11 @@ test('toolbar preferences ignore invalid storage and survive blocked storage', a
     assert.equal(app.elements.get('#create-toolbar').hidden, true);
     assert.doesNotThrow(() => grip.dispatch('keydown', { key: 'ArrowRight' }));
 });
-test('the toolbar tab follows the ten creation tools and the View menu restores the toolbar', () => {
+test('the toolbar tab follows the eleven creation tools and the View menu restores the toolbar', () => {
     const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
     const toolbar = html.match(/<div id="create-toolbar"[\s\S]*?<div class="toolbar-tab">([\s\S]*?)<\/div><\/div>/);
     assert.ok(toolbar, 'the tab is the last child of the toolbar, so the tools keep their order');
-    assert.equal([...toolbar[0].split('<div class="toolbar-tab">')[0].matchAll(/<button/g)].length, 10);
+    assert.equal([...toolbar[0].split('<div class="toolbar-tab">')[0].matchAll(/<button/g)].length, 11);
     assert.match(toolbar[1], /id="create-toolbar-grip"[^>]*aria-label="Move toolbar"[\s\S]*?id="create-toolbar-hide"[^>]*aria-label="Hide toolbar"/);
     assert.match(html, /id="view-menu"[\s\S]*?id="create-toolbar-menu"[^>]*role="menuitemcheckbox"[^>]*aria-controls="create-toolbar"/);
 });
@@ -8121,4 +8121,69 @@ test('a duplicated editor card shows the same file and follows what the other on
     await h.run('saveEditor(workspace.items[0])'); await h.run('saveEditor(workspace.items[1])');
     assert.equal(h.disk.get('/a.js').text, 'four', 'the second save asks first');
     assert.match(noticeOf(h.view(copy.id))[0], /was not saved/);
+});
+
+test('an explorer card lists a folder, marks changes, and opens its files', async () => {
+    const root = 'C:\\code', opened = [];
+    const listing = entries => ({ entries, more: 0 }), entry = (name, dir = false, modified = 0) => ({ name, dir, modified });
+    const h = await bootEditors(createWorkspace(), { files: { 'C:\\code\\src\\a.js': 'x' }, respond(action, payload) {
+        if (action === 'explorer-open') return payload.pick || payload.open ? { path: root } : { locked: true };
+        if (action === 'explorer-list') {
+            const folders = { '': listing([entry('src', true), entry('new', true), entry('read.md', false, Date.now() + 60000)]) };
+            if (payload.folders.includes('src')) folders.src = listing([entry('a.js')]);
+            return { folders, git: { branch: 'main', files: [['src/a.js', 'M'], ['src/gone.js', 'D'], ['new/', 'U']] } };
+        }
+        if (action === 'editor-link') { opened.push(payload); return { path: payload.reference, folder: false }; }
+        if (action === 'editor-open') return { text: 'x', encoding: 'UTF-8', version: 'v1', readOnly: false };
+        return undefined;
+    } });
+    const rows = () => json(h.context, 'itemViews.get(workspace.items[0].id).tree.list.children.map(row => [row.dataset.path, row.className])');
+    const click = async path => { vm.runInContext('itemViews.get(workspace.items[0].id).tree.list.children', h.context).find(row => row.dataset.path === path).dispatch('click'); for (let i = 0; i < 12; i++) await flush(); };
+
+    await h.run('openExplorer()');
+    assert.deepEqual(rows(), [['src', 'explorer-row directory contains-changes'], ['new', 'explorer-row directory change-U'], ['read.md', 'explorer-row fresh']]);
+    await click('src');
+    assert.deepEqual(rows().slice(0, 3), [['src', 'explorer-row directory expanded contains-changes'], ['src/a.js', 'explorer-row change-M'], ['src/gone.js', 'explorer-row change-D deleted']]);
+    assert.deepEqual(json(h.context, 'workspace.items[0].explorer'), { open: ['src'] }, 'only the open folders are saved');
+    await click('src/a.js');
+    assert.deepEqual(structuredClone(opened), [{ folder: root, reference: 'C:\\code\\src\\a.js' }]);
+    assert.equal(json(h.context, 'workspace.items.length'), 2, 'the file opens in an editor card beside the folder');
+});
+
+test('a restored workspace reads a folder only when asked', async () => {
+    const board = createWorkspace();
+    board.items = [{ id: randomUUID(), type: 'note', x: 0, y: 0, w: 320, h: 520, text: '/p', explorer: {} }];
+    const h = await bootEditors(board, { respond: (action, payload) => (action === 'explorer-open' ? (payload.open ? { path: '/p' } : { locked: true }) : action === 'explorer-list' ? { folders: { '': { entries: [], more: 0 } }, git: null } : undefined) });
+    const tree = () => vm.runInContext('itemViews.get(workspace.items[0].id).tree', h.context);
+    assert.equal(h.calls.some(call => call.action === 'explorer-list'), false);
+    tree().message.children[2].children[0].dispatch('click');
+    for (let i = 0; i < 12; i++) await flush();
+    assert.equal(tree().message.hidden, true);
+    assert.equal(h.calls.filter(call => call.action === 'explorer-list').length, 1);
+});
+
+test('a folder card joins a terminal as a split, and leaves it again', async () => {
+    const board = createWorkspace(), card = createCard({ x: 0, y: 0, w: 660, h: 430 }); board.cards.push(card);
+    const folder = { id: randomUUID(), type: 'note', x: 900, y: 0, w: 320, h: 520, text: '/p', explorer: {} };
+    board.items = [folder];
+    const h = await bootEditors(board, { respond: action => (action === 'explorer-open' ? { path: '/p' } : action === 'explorer-list' ? { folders: { '': { entries: [], more: 0 } }, git: null } : undefined) });
+    h.context.ids = [card.id, folder.id];
+    assert.equal(vm.runInContext('bundleTerminal(ids[1], ids[0], "center")', h.context), false, 'a folder card has no tabs');
+    assert.equal(vm.runInContext('bundleTerminal(ids[1], ids[0], "left")', h.context), true);
+    assert.deepEqual(json(h.context, '[workspace.items[0].w, workspace.cards[0].w]'), [980, 980], 'both keep the bundle rectangle');
+    assert.equal(vm.runInContext('itemViews.get(ids[1]).element.classList.contains("bundled")', h.context), true);
+    assert.ok(vm.runInContext('parseFloat(itemViews.get(ids[1]).element.style.width) < parseFloat(sessions.get(ids[0]).element.style.width)', h.context), 'each shows in its pane');
+    const saved = json(h.context, 'workspaceSnapshot()');
+    assert.equal(saved.canvases[0].bundles, undefined, 'versions without folder bundles see none to reject');
+    assert.equal(saved.canvases[0].folderBundles.length, 1);
+    const reopened = await bootEditors(saved);
+    assert.equal(json(reopened.context, 'bundlesOf()').length, 1);
+    // Closing the folder ends the bundle, and undo brings both back together.
+    vm.runInContext('recordHistory(); removeItems([ids[1]])', h.context);
+    assert.equal(json(h.context, 'bundlesOf()').length, 0);
+    vm.runInContext('undo()', h.context);
+    assert.equal(json(h.context, 'bundlesOf()').length, 1);
+    vm.runInContext('unbundleTerminal(ids[1], { x: 2000, y: 100 })', h.context);
+    assert.equal(json(h.context, 'bundlesOf()').length, 0);
+    assert.ok(json(h.context, 'workspace.items[0].w') < 500, 'it leaves at the size of its pane');
 });

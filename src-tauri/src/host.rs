@@ -284,6 +284,8 @@ pub(crate) struct State {
     remote_terminal: Option<RemoteTerminalRequest>,
     /// The files editor cards may read and write (see [`crate::editors`]).
     pub(crate) opened_files: std::collections::HashSet<PathBuf>,
+    /// The folders explorer cards may list (see [`crate::explorer`]).
+    pub(crate) opened_folders: std::collections::HashSet<PathBuf>,
 }
 
 #[derive(Default)]
@@ -459,6 +461,7 @@ impl Host {
             remote_capture: None,
             remote_terminal: None,
             opened_files: std::collections::HashSet::new(),
+            opened_folders: std::collections::HashSet::new(),
         };
         let host = Arc::new(Host {
             state: sender,
@@ -985,11 +988,17 @@ impl Host {
                 let reference = field(payload, "imagePath")
                     .and_then(Value::as_str)
                     .ok_or("Missing image path.")?;
-                let id = field(payload, "id")
-                    .and_then(Value::as_str)
-                    .ok_or("Missing terminal ID.")?
-                    .to_owned();
-                let cwd = self.terminal_folder(id).await?;
+                // An explorer card previews from its folder, a terminal from where it is.
+                let cwd = match field(payload, "folder").and_then(Value::as_str) {
+                    Some(folder) => self.explorer_folder(folder).await?,
+                    None => {
+                        let id = field(payload, "id")
+                            .and_then(Value::as_str)
+                            .ok_or("Missing terminal ID.")?
+                            .to_owned();
+                        self.terminal_folder(id).await?
+                    }
+                };
                 let preview = if internet {
                     crate::web_preview::fetch(reference).await?
                 } else {
@@ -1644,6 +1653,9 @@ impl Host {
             "editor-open" => self.open_editor_file(payload).await,
             "editor-save" => self.save_editor_file(payload).await,
             "editor-check" => self.check_editor_files(payload).await,
+            "editor-link" => self.open_file_link(payload).await,
+            "explorer-open" => self.open_explorer(payload).await,
+            "explorer-list" => self.list_explorer(payload).await,
             // Cleanup is manual: the renderer confirms the count first, and the list is computed
             // again on delete.
             "unused-images" | "delete-unused-images" => {

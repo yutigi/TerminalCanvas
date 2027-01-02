@@ -240,7 +240,8 @@ one.
 
 ### Bundles
 
-A bundle is one card on the canvas that holds several terminals, in nested splits and tabs like the dock's. It is
+A bundle is one card on the canvas that holds several terminals, in nested splits and tabs like the dock's. [Folder
+cards](#folder-cards) can take a side of one too. It is
 separate from groups (**Ctrl + G**), which only select and move board elements together.
 
 - Drag a terminal by its header onto another terminal on the canvas. Near an edge, a highlight shows the half it
@@ -258,8 +259,8 @@ separate from groups (**Ctrl + G**), which only select and move board elements t
 - Each terminal keeps running, typing, and resizing its text as usual. Connectors meet each terminal's pane, and
   Ctrl + Alt + Shift + arrow keys move between panes. Focus and the split view show bundled terminals on their own.
 
-Each canvas saves its bundles in the workspace file. Every terminal of a bundle keeps the bundle's place and size,
-so older versions show them as overlapping cards. Bundling, unbundling, moving terminals between panes, and
+Each canvas saves its bundles in the workspace file. Everything in a bundle keeps the bundle's place and size,
+so older versions show overlapping cards. Bundling, unbundling, moving terminals between panes, and
 dividers are undo steps; undo never starts or stops a terminal. Bundles are shared layout, so the browser shows the
 desktop's bundles. Work tracked in [#98](https://github.com/yutigi/TerminalCanvas/issues/98).
 
@@ -322,6 +323,32 @@ terminal's header, which starts in that terminal's current folder. Opening a fil
 - Cards move, resize, copy, group, and join frames and canvases like other items. In a browser and over SSH, a card shows its
   path only. Files on an SSH host cannot be opened.
 - Unsaved changes are not kept if the app crashes or is ended by force, and Windows does not wait for an answer when you sign out.
+
+### File links in terminals
+
+Click a file path or file link printed in a terminal to open that file in an editor card beside the terminal. A line and
+column written as `file:12:5`, `file(12,5)`, or `file#L12` put the cursor there. Images, videos, and Markdown open in a
+preview, as before, and a link to a folder opens a folder card.
+
+- A relative path is looked for in the terminal's current folder, then in the folders above it up to the top of the Git
+  repository, where build tools often start their paths.
+- **Settings › Single-click terminal file paths** turns single clicks off; then use **Ctrl + click** (**Command + click** on macOS).
+- Paths are recognized for common source and text file types. Unquoted relative paths cannot contain spaces.
+
+### Folder cards
+
+A folder card shows one folder as a tree. Choose **Open folder** in the left toolbar, right-click empty canvas, or click
+**Browse this folder** in a terminal's header. Click a file to edit it in an editor card, or an image or video to preview it.
+
+- In a Git repository, files are marked **M** (modified), **A** (added), **D** (deleted), **R** (renamed), **U** (untracked),
+  or **C** (conflict), folders that contain changes get a dot, and the card shows the branch. This needs Git on your `PATH`.
+- Files written since you opened the card are highlighted, with or without Git.
+- The card updates every two seconds while its canvas is shown. A folder lists up to 2,000 entries.
+- Drag a folder card by its top bar onto a terminal's edge to split one card between them, as with
+  [bundled terminals](#bundles). Drag it out again, or choose **Unbundle**. A folder card cannot be a tab or join the dock.
+- The workspace saves the folder's path and which folders are open. After a restart, select **Open folder** in the card:
+  a workspace from someone else cannot read your folders by itself.
+- In a browser and over SSH, a card shows its path only.
 
 ### Website cards
 
