@@ -318,7 +318,8 @@ terminal's header, which starts in that terminal's current folder. Opening a fil
   have them, and words already in the file. **Enter** or **Tab** takes one, and **Escape** closes the list. Markdown and
   plain text files get no word suggestions.
 - **Ctrl + S** (**Command + S** on macOS) saves the file while the keyboard is in its card. A dot after the name marks
-  unsaved changes. Closing the card, its canvas, the workspace, or the app asks whether to save them first.
+  unsaved changes, or a file that was deleted on disk. Closing the card, its canvas, the workspace, or the app asks
+  whether to save them first.
 - If the file changes on disk, the card reloads it. If you have unsaved changes, it asks whether to keep your version
   or reload, and a save never replaces a version you have not seen. Undo brings back text that a reload you chose discarded.
 - Saving keeps the file's encoding, byte order mark, and line endings, mixed ones included, and replaces the file in one step.
@@ -348,9 +349,11 @@ A folder card shows one folder as a tree. Choose **Open folder** in the left too
 **Browse this folder** in a terminal's header. Click a file to edit it in an editor card, or an image or video to preview it.
 
 - In a Git repository, files are marked **M** (modified), **A** (added), **D** (deleted), **R** (renamed), **U** (untracked),
-  or **C** (conflict), folders that contain changes get a dot, and the card shows the branch. This needs Git on your `PATH`.
+  or **C** (conflict), folders that contain changes get a dot, and the card shows the branch. This needs Git 2.26 or later
+  on your `PATH`. Changes inside a submodule are not marked.
 - Files written since you opened the card are highlighted, with or without Git.
-- The card updates every two seconds while its canvas is shown. A folder lists up to 2,000 entries.
+- The card updates every two seconds while its canvas is shown. A folder lists up to 2,000 entries. Mapped network drives
+  work; `\\server\share` paths, and links to them, do not open.
 - Drag a folder card by its top bar onto a terminal's edge to split one card between them, as with
   [bundled terminals](#bundles). Drag it out again, or choose **Unbundle**. A folder card cannot be a tab.
 - **Pin** in the card's bar moves it into the [dock](#dock).

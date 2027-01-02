@@ -160,7 +160,7 @@ pub(crate) fn local_file(reference: &str, cwd: &Path, home: &Path) -> Result<Pat
 }
 
 #[cfg(windows)]
-pub(crate) fn local_path(path: &Path, canonical: bool) -> bool {
+fn local_path(path: &Path, canonical: bool) -> bool {
     use std::path::{Component, Prefix};
 
     let mut parts = path.components();
@@ -175,7 +175,7 @@ pub(crate) fn local_path(path: &Path, canonical: bool) -> bool {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn local_path(path: &Path, _: bool) -> bool {
+fn local_path(path: &Path, _: bool) -> bool {
     path.is_absolute() && !path.as_os_str().as_encoded_bytes().starts_with(b"//")
 }
 

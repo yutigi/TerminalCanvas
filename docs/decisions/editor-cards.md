@@ -61,7 +61,8 @@ Run in the real app on one Windows 11 machine with WebView2, and kept in `tests/
 
 - After a restart, each card needs one click on **Open file** before it shows its text.
 - In a browser and over SSH, a card shows its path. The remote server has no file commands.
-- Undo, and layout changes from a browser, are refused while they would remove a card with unsaved changes.
+- Undo, and layout changes from a browser, are refused while they would remove a card with unsaved changes. A card whose
+  file was deleted counts as unsaved, because it holds the only copy of the text.
 - Windows does not wait for the app's question when the user signs out, so unsaved changes are lost then.
 - A change that keeps both a file's size and its modification time is noticed only when the card saves.
 - Other encodings, such as Windows-1252 or UTF-16 without a byte order mark, are refused instead of guessed.

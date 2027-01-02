@@ -3978,7 +3978,7 @@ function remoteWorkspace(board, epoch) {
         const ids = new Set([...canvas.board.cards, ...canvas.board.items].map(item => item.id));
         canvas.selection = new Set([...canvas.selection].filter(id => ids.has(id)));
         if (!ids.has(canvas.selected)) canvas.selected = null;
-        if (![...canvas.board.cards, ...canvas.board.items.filter(isWebsite)].some(e => e.id === canvas.focused)) canvas.focused = null;
+        if (!dockable(canvas.board).some(e => e.id === canvas.focused)) canvas.focused = null;
         canvas.split = canvas.focused ? validSplit(canvas.split, canvas.board.cards) : null;
         // Bundles are shared layout, the dock this client's own view: a bundled terminal leaves the dock.
         const bundles = boardBundles(bundlesFromFile(definition.bundles, definition.folderBundles), canvas.board.cards, null, canvas.board.items);

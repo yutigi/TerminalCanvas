@@ -8107,6 +8107,46 @@ test('every language an editor card offers is in the vendored CodeMirror package
     }
 });
 
+test('closing asks about a file that was deleted on disk, because its card holds the only copy', async () => {
+    const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'only copy' } });
+    const item = await h.open('/a.js'), did = action => h.calls.some(call => call.action === action);
+    h.disk.delete('/a.js'); await h.run('checkEditors()');
+    assert.equal(h.view(item.id).name.textContent, 'a.js ●');
+    h.onEvent({ type: 'closing', running: 0 }); await h.run('0'); await h.answer('cancel');
+    assert.equal(did('close'), false);
+    await h.run('undo()');
+    assert.equal(json(h.context, 'workspace.items.length'), 1, 'undo does not drop it either');
+    h.onEvent({ type: 'closing', running: 0 }); await h.run('0'); await h.answer('ok');
+    assert.equal(h.disk.get('/a.js').text, 'only copy');
+    assert.equal(did('close'), true);
+});
+
+test('a deleted file that comes back is shown again without a question when nobody typed in its card', async () => {
+    const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'one' } });
+    const item = await h.open('/a.js'), view = h.view(item.id);
+    h.disk.delete('/a.js'); await h.run('checkEditors()');
+    h.write('/a.js', 'other branch'); await h.run('checkEditors()');
+    assert.equal(h.file(item.id).code.text, 'other branch');
+    assert.equal(noticeOf(view), null);
+    assert.equal(view.name.textContent, 'a.js');
+});
+
+test('Focus stays on an editor or folder card when a browser changes the layout', async () => {
+    const listing = { folders: { '': { entries: [], more: 0 } }, git: null };
+    const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'one' },
+        respond: action => (action === 'explorer-open' ? { path: '/p' } : action === 'explorer-list' ? listing : undefined) });
+    await h.open('/a.js'); await h.run('openExplorer()');
+    for (const index of [0, 1]) {
+        const id = json(h.context, `workspace.items[${index}].id`);
+        await h.run(`setFocus(workspace.items[${index}].id)`);
+        await h.run(`remoteWorkspace({ ...JSON.parse(JSON.stringify(workspaceSnapshot())), name: 'Renamed' }, titleEpoch)`);
+        assert.equal(json(h.context, 'focused'), id);
+        assert.equal(vm.runInContext(`itemViews.get(focused).element.classList.contains('focused')`, h.context), true);
+    }
+    await h.run(`(() => { const board = JSON.parse(JSON.stringify(workspaceSnapshot())); board.items = []; for (const canvas of board.canvases || []) canvas.itemIds = []; remoteWorkspace(board, titleEpoch); })()`);
+    assert.equal(json(h.context, 'focused'), null, 'a card that is gone leaves Focus');
+});
+
 test('a duplicated editor card shows the same file and follows what the other one saves', async () => {
     const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'one' } });
     const item = await h.open('/a.js');
@@ -8148,6 +8188,38 @@ test('an explorer card lists a folder, marks changes, and opens its files', asyn
     await click('src/a.js');
     assert.deepEqual(structuredClone(opened), [{ folder: root, reference: 'C:\\code\\src\\a.js' }]);
     assert.equal(json(h.context, 'workspace.items.length'), 2, 'the file opens in an editor card beside the folder');
+});
+
+test('explorer rows mark changes at any depth, and many changes stay quick to show', async () => {
+    const { context } = await bootEditors(createWorkspace());
+    const dir = name => ({ name, dir: true, modified: 0 }), file = name => ({ name, dir: false, modified: 0 });
+    const rows = (git, open, listings) => {
+        Object.assign(context, { item: { explorer: { open } }, listed: { since: 0, git, listings } });
+        return json(context, 'explorerRows(item, listed)').map(row => [row.path, row.change || (row.contains ? '•' : '')]);
+    };
+    const listings = { '': { entries: [dir('a'), dir('ab'), dir('new')], more: 0 }, a: { entries: [dir('b'), file('x.js')], more: 0 },
+        'a/b': { entries: [], more: 0 }, new: { entries: [dir('deep'), file('y.js')], more: 0 } };
+    const files = [['a/b/gone.js', 'D'], ['a/b/c/gone.js', 'D'], ['a/x.js', 'M'], ['new/', 'U'], ['top.js', 'D']];
+    assert.deepEqual(rows({ files }, ['a', 'a/b', 'new'], listings), [['a', '•'], ['a/b', '•'], ['a/b/gone.js', 'D'], ['a/x.js', 'M'], ['ab', ''],
+        ['new', 'U'], ['new/deep', 'U'], ['new/y.js', 'U'], ['top.js', 'D']]);
+    assert.deepEqual(rows({ files: [['', 'U']] }, [], { '': { entries: [dir('a'), file('b')], more: 0 } }), [['a', 'U'], ['b', 'U']], 'the folder is itself untracked');
+    // Comparing every row with every change would take tens of millions of steps here.
+    const many = Array.from({ length: 20000 }, (_, index) => [`other/deep/path/f${index}`, 'M']);
+    const started = performance.now();
+    rows({ files: many }, [], { '': { entries: Array.from({ length: 2000 }, (_, index) => dir(`d${index}`)), more: 0 } });
+    assert.ok(performance.now() - started < 250, `${Math.round(performance.now() - started)} ms`);
+});
+
+test('a folder card that is undone or deleted with its canvas is no longer tracked', async () => {
+    const h = await bootEditors(twoCanvases(), { respond: action => (action === 'explorer-open' ? { path: '/p' } : action === 'explorer-list' ? { folders: { '': { entries: [], more: 0 } }, git: null } : undefined) });
+    await h.run('openExplorer()');
+    assert.equal(json(h.context, 'explorers.size'), 1);
+    await h.run('undo()');
+    assert.equal(json(h.context, 'explorers.size'), 0);
+    await h.run('openExplorer()');
+    await h.run('void deleteCanvas(), 0'); await h.answer('ok');
+    assert.equal(json(h.context, 'canvasStates.length'), 1);
+    assert.equal(json(h.context, 'explorers.size'), 0);
 });
 
 test('a restored workspace reads a folder only when asked', async () => {

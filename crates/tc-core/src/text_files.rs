@@ -4,6 +4,7 @@
 //! field. Older versions drop the mark and show the note, so they still open the workspace (see
 //! `docs/decisions/editor-cards.md`). Only the path and the view position are saved, never the text.
 
+use std::collections::HashSet;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -124,6 +125,83 @@ pub fn is_local(path: &Path) -> bool {
     }
     #[cfg(not(windows))]
     path.is_absolute()
+}
+
+/// Whether `path` exists and reading it stays on this computer's drives, mapped network drives included.
+/// On Windows its links are followed by hand, because letting the system follow one to a network path
+/// would already sign in to the server it names.
+pub fn stays_local(path: &Path) -> bool {
+    stays_local_past(path, &mut HashSet::new())
+}
+
+/// [`stays_local`] for many paths at once. `plain` collects what was found to be no link, so that the
+/// folders they share are looked at once.
+pub(crate) fn stays_local_past(path: &Path, plain: &mut HashSet<PathBuf>) -> bool {
+    #[cfg(windows)]
+    {
+        is_local(path) && links_stay_local(path, plain)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = plain;
+        path.is_absolute() && path.exists()
+    }
+}
+
+#[cfg(windows)]
+fn links_stay_local(path: &Path, plain: &mut HashSet<PathBuf>) -> bool {
+    use std::path::{Component, Prefix};
+    /// As many links as Windows itself follows in one path.
+    const LINKS: usize = 63;
+    let on_a_drive = |path: &Path| {
+        path.is_absolute()
+            && matches!(path.components().next(), Some(Component::Prefix(prefix)) if match prefix.kind() {
+                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
+                // A drive mounted in a folder, which has no letter.
+                Prefix::Verbatim(name) => name.to_string_lossy().starts_with("Volume{"),
+                _ => false,
+            })
+    };
+    let mut path = path.to_owned();
+    'links: for _ in 0..=LINKS {
+        if !on_a_drive(&path) {
+            return false;
+        }
+        let mut reached = PathBuf::new();
+        let mut parts = path.components();
+        while let Some(part) = parts.next() {
+            match part {
+                Component::CurDir => continue,
+                Component::ParentDir => {
+                    reached.pop();
+                    continue;
+                }
+                Component::Prefix(_) | Component::RootDir => {
+                    reached.push(part);
+                    continue;
+                }
+                Component::Normal(_) => reached.push(part),
+            }
+            if plain.contains(&reached) {
+                continue;
+            }
+            let Ok(metadata) = fs::symlink_metadata(&reached) else {
+                return false;
+            };
+            if !metadata.is_symlink() {
+                plain.insert(reached.clone());
+            } else {
+                let Ok(target) = fs::read_link(&reached) else {
+                    return false;
+                };
+                reached.pop();
+                path = reached.join(target).join(parts.as_path());
+                continue 'links;
+            }
+        }
+        return true;
+    }
+    false
 }
 
 /// Reads a text file, refusing what an editor card could not save back unchanged.
@@ -488,6 +566,42 @@ mod tests {
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(fs::read(&script).unwrap(), b"#!/bin/sh\necho\n");
         assert_eq!(fs::metadata(&script).unwrap().permissions().mode() & 0o777, 0o750);
+    }
+
+    #[test]
+    fn links_are_followed_on_this_computer_only() {
+        let folder = Folder::new();
+        let inside = folder.0.join("inside");
+        fs::create_dir(&inside).unwrap();
+        fs::write(inside.join("a.txt"), b"x").unwrap();
+        assert!(stays_local(&inside.join("a.txt")));
+        assert!(!stays_local(&inside.join("gone.txt")));
+        assert!(!stays_local(Path::new("a.txt")));
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{symlink_dir, symlink_file};
+            // A junction needs no special rights, unlike the symbolic links below.
+            let junction = folder.0.join("junction");
+            let made = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .args([&junction, &inside])
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+            assert!(stays_local(&junction.join("a.txt")));
+            assert!(!stays_local(Path::new(r"\\server.invalid\share\a.txt")));
+            let remote = folder.0.join("remote.txt");
+            if symlink_file(r"\\server.invalid\share\a.txt", &remote).is_err() {
+                return;
+            }
+            assert!(!stays_local(&remote));
+            symlink_dir(r"\\server.invalid\share", folder.0.join("share")).unwrap();
+            assert!(!stays_local(&folder.0.join("share").join("a.txt")));
+            symlink_file(r"..\inside\a.txt", inside.join("relative.txt")).unwrap();
+            assert!(stays_local(&junction.join("relative.txt")));
+            symlink_file("loop.txt", folder.0.join("loop.txt")).unwrap();
+            assert!(!stays_local(&folder.0.join("loop.txt")));
+        }
     }
 
     #[test]

@@ -85,7 +85,7 @@
     function create(require, { text, path, label, place = {}, readOnly = false, ignoreKey, onChange, onPlace }) {
         const { EditorState, StateEffect, StateField, RangeSet, RangeValue, MapMode, Compartment, Transaction, Prec } = require('@codemirror/state');
         const view = require('@codemirror/view'), language = require('@codemirror/language');
-        const { defaultKeymap, history, historyKeymap, indentWithTab } = require('@codemirror/commands');
+        const { defaultKeymap, history, historyKeymap, indentWithTab, invertedEffects } = require('@codemirror/commands');
         const { search, searchKeymap, highlightSelectionMatches, openSearchPanel } = require('@codemirror/search');
         const { autocompletion, acceptCompletion, completeAnyWord } = require('@codemirror/autocomplete');
         const { classHighlighter } = require('@lezer/highlight');
@@ -100,15 +100,20 @@
         Ending.prototype.mapMode = MapMode.TrackAfter;
         const marks = {};
         const endings = ({ usual, others }) => ({ usual, others: RangeSet.of(others.map(([at, ending]) => (marks[ending] ??= new Ending(ending)).range(at))) });
-        const setEndings = StateEffect.define();
+        const setEndings = StateEffect.define({ map: (value, changes) => ({ ...value, others: value.others.map(changes) }) });
         const first = readLines(text);
         const lineEndings = StateField.define({
             create: () => endings(first),
             update(value, transaction) {
-                for (const effect of transaction.effects) if (effect.is(setEndings)) return effect.value;
+                // Undoing several steps at once lists the oldest one last.
+                const set = transaction.effects.findLast(effect => effect.is(setEndings));
+                if (set) return set.value;
                 return transaction.docChanged && value.others.size ? { ...value, others: value.others.map(transaction.changes) } : value;
             }
         });
+        // Undoing a reload brings back the line endings along with the text.
+        const undoEndings = invertedEffects.of(transaction => (transaction.effects.some(effect => effect.is(setEndings))
+            ? [setEndings.of(transaction.startState.field(lineEndings))] : []));
         function fileText(state) {
             const { usual, others } = state.field(lineEndings), { doc } = state;
             let result = '', from = 0;
@@ -138,7 +143,7 @@
                     // Files dropped on the board are images; CodeMirror would insert their contents.
                     drop: event => !!event.dataTransfer?.files?.length
                 })),
-                locked.of(EditorState.readOnly.of(readOnly)), lineEndings,
+                locked.of(EditorState.readOnly.of(readOnly)), lineEndings, undoEndings,
                 view.lineNumbers(), view.highlightActiveLineGutter(), view.highlightActiveLine(), view.highlightSpecialChars(),
                 view.drawSelection(), view.dropCursor(), EditorState.allowMultipleSelections.of(true),
                 EditorState.phrases.of(PHRASES), history(), search({ top: true }), highlightSelectionMatches(),

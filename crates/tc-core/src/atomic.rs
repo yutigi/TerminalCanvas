@@ -35,7 +35,8 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = PathBuf::from(temporary);
     // Nobody else may read it until it has the permissions of the file it replaces.
     let result = write_new(&temporary, bytes, Access::Private).and_then(|()| swap(&temporary, path));
-    if result.is_err() {
+    // Should the original be gone, the temporary file is the only copy left on disk.
+    if result.is_err() && path.exists() {
         let _ = fs::remove_file(&temporary);
     }
     result
@@ -75,12 +76,18 @@ fn swap(temporary: &Path, path: &Path) -> io::Result<()> {
     if replaced != 0 {
         return Ok(());
     }
-    let error = io::Error::last_os_error();
-    // Some network drives do not support it. Nothing has moved when the temporary file is still there.
-    if error.kind() != io::ErrorKind::PermissionDenied && temporary.exists() && path.exists() {
-        return fs::rename(temporary, path);
+    finish_swap(io::Error::last_os_error(), temporary, path)
+}
+
+/// Completes a replacement that `ReplaceFileW` gave up on. It can fail after it removed or renamed the
+/// original (errors 1176 and 1177), and then the temporary file has to take the free name. It also fails
+/// on network drives that do not support it, where a plain rename does the same without the access list.
+#[cfg(windows)]
+fn finish_swap(error: io::Error, temporary: &Path, path: &Path) -> io::Result<()> {
+    if path.exists() && error.kind() == io::ErrorKind::PermissionDenied {
+        return Err(error);
     }
-    Err(error)
+    fs::rename(temporary, path)
 }
 
 fn write_new(path: &Path, bytes: &[u8], access: Access) -> io::Result<()> {
@@ -116,6 +123,27 @@ mod tests {
         }
         assert!(write(&dir.join("missing").join("file"), b"x", Access::Default).is_err());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_replacement_that_fails_halfway_never_loses_both_files() {
+        let dir = std::env::temp_dir().join(format!("tc-swap-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let (file, temporary) = (dir.join("file.txt"), dir.join("file.txt.tmp"));
+        // ERROR_UNABLE_TO_MOVE_REPLACEMENT and its second form leave nothing under the file's name.
+        for code in [1176, 1177] {
+            let _ = fs::remove_file(&file);
+            fs::write(&temporary, b"new").unwrap();
+            finish_swap(io::Error::from_raw_os_error(code), &temporary, &file).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), b"new", "{code}");
+            assert!(!temporary.exists());
+        }
+        // ERROR_ACCESS_DENIED changed nothing, so the file stays as it was.
+        fs::write(&temporary, b"refused").unwrap();
+        assert!(finish_swap(io::Error::from_raw_os_error(5), &temporary, &file).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"new");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

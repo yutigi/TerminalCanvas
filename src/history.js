@@ -137,6 +137,7 @@ function restoreBoard(snapshot) {
     for (const id of current.keys()) if (!kept.has(id)) disposeItem(id);
     workspace.items = next;
     forgetClosedEditors();
+    forgetClosedExplorers();
     // A terminal closed since the snapshot leaves its other connectors with free ends where it was.
     const lookup = id => attachGeometry(findElement(id) || remembered.get(id));
     for (const line of next.filter(item => item.type === 'line')) {

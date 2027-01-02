@@ -294,7 +294,7 @@ async function deleteCanvas() {
         for (const item of canvas.board.items) disposeItem(item.id);
         next.board.name = workspace.name;
         canvasStates.splice(index, 1); canvasExtended = true;
-        forgetClosedEditors();
+        forgetClosedEditors(); forgetClosedExplorers();
         canvasPaneTree = remaining?.cardId ? null : remaining;
         revealCanvas(next); pruneLocations(); changed();
     } finally { canvasMutation = false; }

@@ -15,7 +15,11 @@ const MISSING_FILE = 'missing';
 //   version  what the card's text was read from or saved as; a save replaces only this version
 //   seen     a newer version on disk that the user was told about and has not chosen yet
 const editorFiles = new Map();
-const isUnsaved = item => !!editorFiles.get(item?.id)?.code?.changed();
+// The text of a file that is gone from the disk is unsaved too, even if nobody typed in its card.
+const isUnsaved = item => {
+    const file = editorFiles.get(item?.id);
+    return !!file?.code && (file.code.changed() || file.version === MISSING_FILE);
+};
 const allEditors = () => canvasStates.flatMap(canvas => canvas.board.items).filter(isEditor);
 
 let codeMirrorLoad = null;
@@ -108,7 +112,7 @@ function renderEditor(item) {
     view.name.setAttribute('aria-label', unsaved ? `${name}, unsaved changes` : name);
     setText(view.state, !code ? '' : file.saving ? 'Saving…' : file.readOnly ? 'Read-only' : `${file.encoding} · ${code.lineEndings()}`);
     view.find.disabled = !code;
-    view.save.disabled = !code || file.readOnly || !(unsaved || file.version === MISSING_FILE);
+    view.save.disabled = !code || file.readOnly || !unsaved;
     view.close.disabled = !!bridge?.remote && !remoteController();
     renderHeaderButtons(view, item, 'Focus file');
     if (view.shownNotice !== (file?.notice || null)) {

@@ -2365,4 +2365,17 @@ async fn explorer_cards_and_file_links_reach_only_what_the_user_opened() {
     run("explorer-list", json!({ "path": source["path"], "folders": [""] }))
         .await
         .unwrap();
+
+    // A folder on a network path says so, even one the user picked, instead of looking like a missing one.
+    #[cfg(windows)]
+    {
+        let share = r"\\server.invalid\share";
+        h.platform.chosen.lock().unwrap().push_back(Some(PathBuf::from(share)));
+        for payload in [json!({ "pick": true }), json!({ "path": share, "open": true })] {
+            assert_eq!(
+                run("explorer-open", payload).await.unwrap_err(),
+                "Folders on a network path cannot be opened here."
+            );
+        }
+    }
 }

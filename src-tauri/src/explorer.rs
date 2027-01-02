@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tc_core::explorer::{self, Status};
-use tc_core::text_files;
+use tc_core::text_files::{self, stays_local};
 
 use crate::host::Host;
-use crate::image_preview::{local_file, local_path};
+use crate::image_preview::local_file;
 
 const NOT_OPENED: &str = "Open this folder in its card first.";
 const NOT_FOUND: &str = "This file was not found from the terminal's folder.";
@@ -53,13 +53,14 @@ fn from_msys(reference: &str) -> Option<String> {
 }
 
 /// The file or folder a terminal's output names. Tools often print paths from the top of a project,
-/// so a relative one is also looked for above `cwd`, up to the repository's top.
+/// so a relative one is also looked for above `cwd`, up to the repository's top. Links that lead to
+/// another computer are not followed, as reading through one would sign in there.
 fn resolve(reference: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
     let converted = from_msys(reference);
     let reference = converted.as_deref().unwrap_or(reference);
     let found = |candidate: &Path| {
         let path = normalize(candidate);
-        path.exists().then_some(path)
+        stays_local(&path).then_some(path)
     };
     let path = local_file(reference, cwd, home)?;
     if let Some(path) = found(&path) {
@@ -69,62 +70,110 @@ fn resolve(reference: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> 
     if relative {
         // `git diff` names files `a/…` and `b/…`.
         let plain = reference.strip_prefix("a/").or_else(|| reference.strip_prefix("b/"));
-        for folder in cwd.ancestors() {
+        // Outside a repository nothing says where the project ends, so only `cwd` itself counts.
+        let top = cwd
+            .ancestors()
+            .find(|folder| folder.join(".git").exists())
+            .unwrap_or(cwd);
+        for folder in cwd.ancestors().take_while(|folder| folder.starts_with(top)) {
             for name in [Some(reference), plain].into_iter().flatten() {
                 if let Some(path) = found(&folder.join(name)) {
                     return Ok(path);
                 }
-            }
-            if folder.join(".git").exists() {
-                break;
             }
         }
     }
     Err(NOT_FOUND.into())
 }
 
-/// Refuses a link that leads to another computer, as reading through it would sign in there.
-fn stays_local(path: &Path) -> bool {
-    std::fs::canonicalize(path).is_ok_and(|target| local_path(&target, true))
-}
-
-async fn git(folder: &Path, arguments: &[&str]) -> Option<String> {
+/// Runs Git in `folder`, and returns its exit code and output.
+async fn git(folder: &Path, settings: &[String], arguments: &[&str]) -> Option<(i32, String)> {
     let mut command = tokio::process::Command::new("git");
     command
         // A repository's settings could otherwise name a program for Git to run.
-        .args(["-c", "core.fsmonitor=false", "--no-optional-locks", "-C"])
+        .args(["-c", "core.fsmonitor=false"])
+        .args(settings.iter().flat_map(|setting| ["-c", setting]))
+        .args(["--no-optional-locks", "-C"])
         .arg(folder)
         .args(arguments)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        // Fetching objects a partial clone left out would run what its remote names.
+        .env("GIT_NO_LAZY_FETCH", "1")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let output = tokio::time::timeout(GIT_TIMEOUT, command.output()).await.ok()?.ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    Some((
+        output.status.code()?,
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    ))
+}
+
+/// Settings that turn off the filters a repository defines itself. Git runs those programs to compare
+/// files, and a folder from someone else may bring its own. Filters from the user's own settings, such as
+/// Git LFS, keep working. `None` when a filter cannot be turned off this way.
+fn without_filters(output: &str) -> Option<Vec<String>> {
+    let mut settings = std::collections::BTreeSet::new();
+    let mut fields = output.split('\0');
+    while let (Some(scope), Some(key)) = (fields.next(), fields.next()) {
+        if matches!(scope, "system" | "global") {
+            continue;
+        }
+        // `-c` ends a name at its first `=`.
+        let (filter, _) = key.rsplit_once('.').filter(|_| !key.contains('='))?;
+        for setting in ["clean=", "process=", "required=false"] {
+            settings.insert(format!("{filter}.{setting}"));
+        }
+    }
+    Some(settings.into_iter().collect())
 }
 
 /// What Git says changed in `folder`, or `None` when it is not in a repository or Git is not here.
 async fn git_status(folder: &Path) -> Option<Status> {
-    let prefix = git(folder, &["rev-parse", "--show-prefix"]).await?;
-    let output = git(
+    let (prefix, filters) = tokio::join!(
+        git(folder, &[], &["rev-parse", "--show-prefix"]),
+        git(
+            folder,
+            &[],
+            &[
+                "config",
+                "-z",
+                "--show-scope",
+                "--name-only",
+                "--get-regexp",
+                r"^filter\."
+            ],
+        )
+    );
+    let (0, prefix) = prefix? else { return None };
+    // It ends with 1 when there are none, and with another code when this Git is too old to ask.
+    let settings = match filters? {
+        (0, output) => without_filters(&output)?,
+        (1, _) => Vec::new(),
+        _ => return None,
+    };
+    let (0, output) = git(
         folder,
+        &settings,
         &[
             "status",
             "--porcelain=v1",
             "-z",
             "--branch",
             "--untracked-files=normal",
+            // Looking for changes inside a submodule would use that one's own settings.
+            "--ignore-submodules=dirty",
             "--",
             ".",
         ],
     )
-    .await?;
+    .await?
+    else {
+        return None;
+    };
     Some(explorer::parse_status(&output, prefix.trim_end_matches(['\r', '\n'])))
 }
 
@@ -143,12 +192,9 @@ impl Host {
         let home = PathBuf::from(self.home());
         let (path, dir) = blocking(move || {
             let path = resolve(&reference, Path::new(&cwd), &home)?;
-            if !stays_local(&path) {
-                return Err(NOT_FOUND.to_owned());
-            }
             let dir = path.is_dir();
             if !dir && !path.is_file() {
-                return Err("Only files can be opened in an editor card.".into());
+                return Err("Only files can be opened in an editor card.".to_owned());
             }
             Ok((path, dir))
         })
@@ -196,23 +242,22 @@ impl Host {
             if !self
                 .with_state(move |_, state| state.opened_folders.contains(&known))
                 .await
+                && !flag("open")
             {
-                if !flag("open") {
-                    return Ok(json!({ "locked": true }));
-                }
-                if !text_files::is_local(&folder) {
-                    return Err(NETWORK.into());
-                }
+                return Ok(json!({ "locked": true }));
             }
             folder
         };
+        if !text_files::is_local(&folder) {
+            return Err(NETWORK.into());
+        }
         let name = folder
             .to_str()
             .filter(|name| text_files::is_path(name))
             .ok_or("This folder's path cannot be saved in a workspace.")?
             .to_owned();
         let checked = folder.clone();
-        if !blocking(move || checked.is_absolute() && checked.is_dir()).await? {
+        if !blocking(move || stays_local(&checked) && checked.is_dir()).await? {
             return Err("This folder was not found. It may have been moved or deleted.".into());
         }
         self.with_state(move |_, state| state.opened_folders.insert(folder))
@@ -267,7 +312,10 @@ impl Host {
                 .collect::<BTreeMap<_, _>>()
         })
         .await?;
-        let git = git_status(&root).await;
+        let git = match listings.get("") {
+            Some(None) => None,
+            _ => git_status(&root).await,
+        };
         Ok(json!({ "folders": listings, "git": git }))
     }
 }
@@ -301,8 +349,57 @@ mod tests {
             NOT_FOUND,
             "the search stops at the repository"
         );
+        // Without a repository, only the terminal's own folder is searched.
+        let loose = top.join("loose").join("deep");
+        std::fs::create_dir_all(&loose).unwrap();
+        std::fs::write(loose.join("here.rs"), "x").unwrap();
+        assert_eq!(resolve("b/here.rs", &loose, &home).unwrap(), loose.join("here.rs"));
+        assert_eq!(resolve("outside.rs", &loose, &home).unwrap_err(), NOT_FOUND);
         assert!(find("https://example.com/near.rs").is_err());
         assert!(find(r"\\server\share\near.rs").is_err());
+        std::fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn only_filters_a_repository_brings_are_turned_off() {
+        let output = "system\0filter.lfs.clean\0global\0filter.lfs.process\0local\0filter.My.Own.clean\0worktree\0filter.My.Own.smudge\0";
+        assert_eq!(
+            without_filters(output).unwrap(),
+            [
+                "filter.My.Own.clean=",
+                "filter.My.Own.process=",
+                "filter.My.Own.required=false"
+            ]
+        );
+        assert_eq!(without_filters("").unwrap(), [""; 0]);
+        assert_eq!(without_filters("local\0filter.a=b.clean\0"), None);
+    }
+
+    #[tokio::test]
+    async fn looking_at_a_folder_runs_no_program_its_repository_names() {
+        let top = std::env::temp_dir().join(format!("tc filter {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&top).unwrap();
+        let run = async |arguments: &[&str]| assert_eq!(git(&top, &[], arguments).await.unwrap().0, 0, "{arguments:?}");
+        run(&["init", "--quiet"]).await;
+        std::fs::write(top.join("a.txt"), "one").unwrap();
+        run(&["add", "a.txt"]).await;
+        // The same size as before, so that Git has to read the file through its filter to compare it.
+        std::fs::write(top.join("a.txt"), "two").unwrap();
+        std::fs::write(top.join(".gitattributes"), "* filter=theirs\n").unwrap();
+        run(&["config", "filter.theirs.clean", "echo ran > ran.log; cat"]).await;
+
+        let status = git_status(&top).await.unwrap();
+        assert!(!top.join("ran.log").exists(), "the repository's filter ran");
+        assert_eq!(
+            status.files,
+            [("a.txt".to_owned(), 'A'), (".gitattributes".to_owned(), 'U')]
+        );
+        // The same folder does run it when Git is asked without the settings above.
+        run(&["status", "--porcelain"]).await;
+        assert!(
+            top.join("ran.log").exists(),
+            "the check above would pass without a filter to run"
+        );
         std::fs::remove_dir_all(top).unwrap();
     }
 }

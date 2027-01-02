@@ -65,9 +65,27 @@ function explorerRows(item, explorer) {
     const open = new Set(item.explorer.open || []), files = explorer.git?.files || [];
     const changes = new Map(files.filter(([path]) => path && !path.endsWith('/')));
     // An untracked folder is reported once, for everything in it.
-    const covering = files.filter(([path]) => !path || path.endsWith('/'));
-    const inherited = path => covering.find(([folder]) => path.startsWith(folder))?.[1];
-    const touched = folder => files.some(([path]) => path.startsWith(`${folder}/`) && path !== `${folder}/`);
+    const covering = new Map(files.filter(([path]) => !path || path.endsWith('/')));
+    const inherited = path => {
+        for (let end = path.lastIndexOf('/'); end > 0; end = path.lastIndexOf('/', end - 1)) {
+            const change = covering.get(path.slice(0, end + 1));
+            if (change) return change;
+        }
+        return covering.get('');
+    };
+    // Found once for all rows: the folders that hold a change, and the deleted files of each folder.
+    const touched = new Set(), deleted = new Map();
+    for (const [path, change] of files) {
+        for (let end = path.lastIndexOf('/', path.length - 2); end > 0; end = path.lastIndexOf('/', end - 1)) {
+            const folder = path.slice(0, end);
+            if (touched.has(folder)) break;
+            touched.add(folder);
+        }
+        if (change !== 'D' || !changes.has(path)) continue;
+        const folder = path.slice(0, Math.max(0, path.lastIndexOf('/')));
+        if (!deleted.has(folder)) deleted.set(folder, []);
+        deleted.get(folder).push(path);
+    }
     const rows = [];
     const add = (folder, depth) => {
         const listing = explorer.listings?.[folder];
@@ -75,16 +93,15 @@ function explorerRows(item, explorer) {
         const entries = listing.entries.map(entry => ({ ...entry, path: joinPath(folder, entry.name) }));
         const present = new Set(entries.map(entry => entry.path));
         // Deleted files are gone from the disk, and still worth seeing.
-        for (const [path, change] of changes) {
-            const name = path.slice(folder ? folder.length + 1 : 0);
-            if (change === 'D' && !present.has(path) && path === joinPath(folder, name) && !name.includes('/')) entries.push({ name, path, dir: false, deleted: true });
+        for (const path of deleted.get(folder) || []) {
+            if (!present.has(path)) entries.push({ name: path.slice(folder ? folder.length + 1 : 0), path, dir: false, deleted: true });
         }
         for (const entry of entries) {
             const change = changes.get(entry.path) || inherited(entry.dir ? `${entry.path}/` : entry.path);
             const expanded = entry.dir && open.has(entry.path);
             rows.push({
                 path: entry.path, name: entry.name, dir: entry.dir, depth, expanded, deleted: !!entry.deleted, change,
-                contains: entry.dir && !change && touched(entry.path),
+                contains: entry.dir && !change && touched.has(entry.path),
                 fresh: !entry.dir && entry.modified > explorer.since
             });
             if (expanded) add(entry.path, depth + 1);

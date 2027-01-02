@@ -339,6 +339,20 @@ test('changes on disk reload a clean file, and never replace unsaved text withou
     await page.evaluate(id => enterEditor(findItem(id)), id); await key(page, 'Control+z');
     assert.notEqual(await text(page, id), 'theirs again', 'Undo brings the discarded text back');
     assert.equal(await title(page, id), 'shared.md ●');
+
+    // It brings back how each line ended as well, which the file on disk no longer says.
+    const mixed = 'one\r\ntwo\nthree\r\n';
+    await key(page, 'Control+s'); await until(async () => await fs.readFile(file, 'utf8') !== 'theirs again', 'The file was not saved.');
+    await fs.writeFile(file, mixed); await until(async () => await text(page, id) === mixed, 'The mixed file was not loaded.');
+    await page.evaluate(id => enterEditor(findItem(id)), id); await key(page, 'Control+Home'); await page.keyboard.type('my ');
+    await fs.writeFile(file, 'plain\n');
+    await until(async () => await notice(page, id), 'The third change was not noticed.');
+    await press(page, id, 'Reload from disk');
+    await until(async () => await text(page, id) === 'plain\n', 'The file was not reloaded.');
+    await page.evaluate(id => enterEditor(findItem(id)), id); await key(page, 'Control+z');
+    assert.equal(await text(page, id), `my ${mixed}`);
+    await key(page, 'Control+y');
+    assert.equal(await text(page, id), 'plain\n', 'Redo takes the file from disk again');
 });
 
 test('a terminal opens files from its current folder, and the app asks before it closes', windows, async t => {

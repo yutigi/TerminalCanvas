@@ -3,6 +3,7 @@
 //! An explorer card is stored like an editor card, as a sticky note whose text is the folder's path,
 //! marked with an `explorer` field. Only the path and the folders left open are saved.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -12,7 +13,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::js::utf16_len;
-use crate::text_files::{PATH_MAX, is_path};
+use crate::text_files::{PATH_MAX, is_path, stays_local_past};
 
 /// The most entries listed for one folder.
 pub const ENTRY_LIMIT: usize = 2000;
@@ -73,30 +74,48 @@ pub struct Listing {
 
 /// A folder's entries, folders first, without Git's own folder.
 pub fn list(folder: &Path) -> io::Result<Listing> {
-    let mut entries: Vec<(bool, String, Entry)> = fs::read_dir(folder)?
+    // Whether an entry is a folder comes with its name. The rest takes a read of each, so that waits
+    // until the entries past the limit are gone.
+    let mut plain = HashSet::new();
+    let mut found: Vec<(bool, String, String, bool)> = fs::read_dir(folder)?
         .filter_map(Result::ok)
         .filter_map(|found| {
             let name = found.file_name().into_string().ok()?;
             if name == ".git" {
                 return None;
             }
-            // A link shows as what it points to.
-            let metadata = fs::metadata(found.path()).or_else(|_| found.metadata()).ok()?;
-            let dir = metadata.is_dir();
-            let modified = metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .and_then(|time| u64::try_from(time.as_millis()).ok())
-                .unwrap_or(0);
-            Some((!dir, name.to_lowercase(), Entry { name, dir, modified }))
+            let kind = found.file_type().ok()?;
+            // A link shows as what it points to, unless that is on another computer or gone.
+            let link = kind.is_symlink();
+            let follow = link && stays_local_past(&found.path(), &mut plain);
+            let dir = if follow { found.path().is_dir() } else { kind.is_dir() };
+            Some((!dir, name.to_lowercase(), name, link && !follow))
         })
         .collect();
-    entries.sort_by(|a, b| (a.0, &a.1, &a.2.name).cmp(&(b.0, &b.1, &b.2.name)));
-    let more = entries.len().saturating_sub(ENTRY_LIMIT);
-    entries.truncate(ENTRY_LIMIT);
+    found.sort();
+    let more = found.len().saturating_sub(ENTRY_LIMIT);
+    found.truncate(ENTRY_LIMIT);
+    let entries = found.into_iter().map(|(file, _, name, unfollowed)| {
+        let path = folder.join(&name);
+        let metadata = if unfollowed {
+            fs::symlink_metadata(path)
+        } else {
+            fs::metadata(path)
+        };
+        let modified = metadata
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .and_then(|time| u64::try_from(time.as_millis()).ok())
+            .unwrap_or(0);
+        Entry {
+            name,
+            dir: !file,
+            modified,
+        }
+    });
     Ok(Listing {
-        entries: entries.into_iter().map(|(_, _, entry)| entry).collect(),
+        entries: entries.collect(),
         more,
     })
 }
@@ -188,6 +207,34 @@ mod tests {
         );
         assert!(listing.entries.iter().all(|entry| entry.modified > 0));
         assert!(list(&folder.join("missing")).is_err());
+
+        // A link to a folder here shows as a folder. One to another computer is listed, not followed.
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(folder.join("zeta"), folder.join("near")).is_ok()
+            && std::os::windows::fs::symlink_dir(r"\\server.invalid\share", folder.join("far")).is_ok();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(folder.join("zeta"), folder.join("near")).is_ok()
+            && std::os::unix::fs::symlink(folder.join("gone"), folder.join("far")).is_ok();
+        // Windows lets only some accounts make symbolic links.
+        if linked {
+            let listing = list(&folder).unwrap();
+            let dir = |name: &str| listing.entries.iter().find(|entry| entry.name == name).unwrap().dir;
+            assert!(dir("near") && !dir("far"));
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_large_folder_lists_its_first_entries_and_counts_the_rest() {
+        let folder = std::env::temp_dir().join(format!("tc explorer many {}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(folder.join("zz last folder")).unwrap();
+        for index in 0..ENTRY_LIMIT + 5 {
+            fs::write(folder.join(format!("f{index:05}")), "").unwrap();
+        }
+        let listing = list(&folder).unwrap();
+        assert_eq!((listing.entries.len(), listing.more), (ENTRY_LIMIT, 6));
+        assert!(listing.entries[0].dir, "folders come before the limit applies");
+        assert_eq!(listing.entries[1].name, "f00000");
         fs::remove_dir_all(folder).unwrap();
     }
 

@@ -9,11 +9,14 @@
   clicked path and adds that one file to the opened files. Terminal output alone opens nothing. Output can choose what a
   link points to, including a label over another address, so the editor card shows the whole path.
 - **Folders are granted the same way:** picked in the dialog, taken from a terminal's current folder, or opened with the
-  card's button. A workspace file that names a folder grants nothing. Only disk paths are accepted, and links that lead
-  to a network path are not followed.
+  card's button. A workspace file that names a folder grants nothing. Only paths on a drive letter are accepted, mapped
+  network drives included, and links that lead to a network path are listed but not followed. The host reads each link
+  itself to find out, because letting Windows follow one would already sign in to the server it names.
 - **Change marks come from `git status`,** run every two seconds for the cards on the current canvas, with
-  `--no-optional-locks` so it never holds the index lock an agent needs, and `core.fsmonitor=false` so a repository's
-  settings cannot name a program to run. Without Git, files newer than the card are still highlighted.
+  `--no-optional-locks` so it never holds the index lock an agent needs. A repository's settings can name programs for
+  Git to run, and an unpacked archive brings its own, so looking at a folder turns those off: `core.fsmonitor=false`,
+  empty commands for every filter set in the repository, and no fetching of objects a partial clone left out. Filters
+  from the user's own settings, such as Git LFS, still run. Without Git, files newer than the card are still highlighted.
 - **Polling, not file system notifications,** for the reason editor cards poll.
 - **It splits a card with terminals** by joining their bundle, on a side only. Versions without this reject a bundle
   with anything but terminals, so `bundles` keeps each bundle's terminals and `folderBundles` holds the whole of one
@@ -24,7 +27,10 @@
 
 ## Consequences
 
-- Other Git settings that run programs, such as a clean filter in `.git/config`, still apply, as they do in any Git tool.
-  Cloning a repository does not copy them, but unpacking an archive of one does.
-- A relative path printed by a program that changed folder without telling the shell may not be found.
+- A file that only a repository's own filter would make equal, such as one from `git lfs install --local`, can be marked
+  as modified. A repository whose filter has `=` in its name, and Git before 2.26, show no change marks.
+- Changes inside a submodule are not marked, only a submodule that is at another commit. Finding them would use the
+  submodule's own settings.
+- A relative path printed by a program that changed folder without telling the shell may not be found. Outside a Git
+  repository, only the terminal's own folder is searched.
 - Path detection is a list of extensions, so a word such as `Node.js` is underlined on hover and reports that no file was found.
