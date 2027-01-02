@@ -133,7 +133,6 @@ dialog{border:1px solid #3e4751;border-radius:13px;background:#1c2128;color:var(
 :is(.item-text,.item-note)>.item-body{overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,currentColor 45%,transparent) transparent}
 :is(.item-text,.item-note)>.item-editor{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,currentColor 45%,transparent) transparent}
 /* Rendered Markdown inside a note or label; the editor keeps showing the raw source. */
-.item-body.item-markdown{white-space:normal}
 .item-markdown :is(p,ul,ol,pre,hr){margin:0 0 .55em}
 .item-markdown :is(h1,h2,h3,h4,h5,h6){margin:.7em 0 .35em;line-height:1.25;font-size:1.15em}
 .item-markdown h1{font-size:1.5em}

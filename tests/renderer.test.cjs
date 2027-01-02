@@ -7764,3 +7764,24 @@ test('new updates announce demos once and can be reopened from the top bar', asy
     assert.equal(reopened.elements.get('#update-announcement').hidden, false);
     assert.equal(reopened.elements.get('#update-announcement-install').textContent, 'Get the update');
 });
+
+test('note images load as automatic previews, and a browser client never asks the host for them', async () => {
+    const note = () => {
+        const board = createWorkspace();
+        board.items = [{ id: 'n', type: 'note', x: 0, y: 0, w: 200, h: 200, text: '![Chart](C:\\a.png) ![Remote](https://x.dev/b.png)' }];
+        return board;
+    };
+    const nodes = context => vm.runInContext('itemViews.get("n").text.children[0].children', context);
+    const media = calls => JSON.parse(JSON.stringify(calls.filter(call => call.action === 'open-link').map(call => call.payload)));
+
+    const desktop = await boot(note(), { respond: action => action === 'open-link' && { image: 'data:image/png;base64,' } });
+    assert.deepEqual(media(desktop.calls), [{ imagePath: 'C:\\a.png', automatic: true }]);
+    assert.equal(nodes(desktop.context).at(-1).className, 'note-link', 'remote images wait for the web-media preference');
+
+    const browser = await boot(note(), { remote: true });
+    assert.deepEqual(media(browser.calls), []);
+    const shown = nodes(browser.context);
+    assert.equal(shown[0].className, 'note-media-missing');
+    assert.match(shown[0].textContent, /^Chart \(desktop app only\)$/);
+    assert.equal(shown.at(-1).className, 'note-link');
+});

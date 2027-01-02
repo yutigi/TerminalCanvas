@@ -329,7 +329,8 @@ test('notes render a safe Markdown subset with links and host-validated media', 
     // A real container: the preview dialog decodes it, so the happy-path title stays.
     const clip = path.join(dir, 'note-markdown-clip.webm');
     await fs.copyFile(path.join(__dirname, 'fixtures', 'terminal-preview.webm'), clip);
-    // Media lines sit high in the note so both stay inside the viewport.
+    // CI's window is 1008x681: the small note fits it whole, clear of the create toolbar, and its
+    // narrow image leaves room for the chip below.
     const note = [
         '# Heading', '',
         'A **bold** word, `code`, and [a link](https://example.com/docs).', '',
@@ -343,7 +344,7 @@ test('notes render a safe Markdown subset with links and host-validated media', 
     ].join('\n');
     await h.page.evaluate(text => {
         loadWorkspace({ version: 3, name: 'Md', camera: { x: 0, y: 0, z: 1 }, cards: [], items: [
-            { id: 'md', type: 'note', x: 40, y: 40, w: 420, h: 900, text }] });
+            { id: 'md', type: 'note', x: 120, y: 20, w: 240, h: 480, text }] });
     }, note);
     const body = () => h.page.evaluate(() => {
         const el = itemViews.get('md').text;
@@ -392,6 +393,7 @@ test('notes render a safe Markdown subset with links and host-validated media', 
     assert.equal(await h.page.evaluate(() => itemViews.get('md').editor.value), note);
     await key(h.page, 'Escape');
     await until(() => h.page.evaluate(() => editing === null), 'Editing did not finish.');
+    await h.page.evaluate(() => { itemViews.get('md').text.scrollTop = 0; });
     const center = selector => h.page.evaluate(sel => {
         const r = itemViews.get('md').text.querySelector(sel).getBoundingClientRect();
         return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
@@ -410,4 +412,96 @@ test('notes render a safe Markdown subset with links and host-validated media', 
     assert.equal(await h.page.evaluate(() => document.querySelector('#terminal-image-title').textContent), 'Video preview');
     await key(h.page, 'Escape');
     await until(() => h.page.evaluate(() => !document.querySelector('#terminal-image-dialog').open), 'the video preview did not close');
+});
+
+test('links and media in notes work with the mouse, the keyboard, and the web-media preference', windows, async t => {
+    const h = await launch({ clean: true }); t.after(() => h.dispose());
+    const dir = path.join(root, '.cache');
+    await fs.mkdir(dir, { recursive: true });
+    const imageFile = path.join(dir, 'note-controls-image.png');
+    await fs.copyFile(path.join(root, 'src', 'assets', 'icon.png'), imageFile);
+    const text = ['[docs](https://example.com/docs)', '', `![Chart](${imageFile})`, '', '```', 'x'.repeat(300), '```', '',
+        '![Remote](https://example.com/a.png) ![Clip](https://example.com/a.mp4)', '', 'Name    Age'].join('\n');
+    await h.page.evaluate(text => {
+        window.opened = []; window.fetched = [];
+        openNoteLink = (event, uri) => window.opened.push([event.type, uri]);
+        previewDownloads.get = async src => { window.fetched.push(src); throw new Error('offline'); };
+        loadWorkspace({ version: 3, name: 'Md', camera: { x: 0, y: 0, z: 1 }, cards: [], items: [
+            { id: 'md', type: 'note', x: 120, y: 20, w: 240, h: 480, text }] });
+    }, text);
+    const box = selector => h.page.evaluate(sel => {
+        const r = itemViews.get('md').text.querySelector(sel).getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+    }, selector);
+    const at = () => h.page.evaluate(() => { const { x, y } = findItem('md'); return [x, y]; });
+    const opened = () => h.page.evaluate(() => window.opened.splice(0));
+    await until(() => h.page.evaluate(() => itemViews.get('md').text.querySelector('img.note-image')?.naturalWidth > 0), 'the inline image did not load');
+
+    const link = await box('a.note-link');
+    await h.page.mouse.click(link.cx, link.cy);
+    assert.deepEqual(await opened(), [['click', 'https://example.com/docs']]);
+    await h.page.mouse.dblclick(link.cx, link.cy);
+    assert.equal((await opened()).length, 1, 'a double-click opens the page once');
+    assert.equal(await h.page.evaluate(() => editing), null, 'and does not edit the note');
+    await h.page.evaluate(() => itemViews.get('md').text.querySelector('a.note-link').focus());
+    await h.page.keyboard.press('Enter');
+    assert.deepEqual(await opened(), [['keydown', 'https://example.com/docs']]);
+
+    // Dragging by the image selects and moves the note, and opens nothing.
+    await h.page.evaluate(() => { setSelection([]); setSnapPreferences({ enabled: false }); });
+    const image = await box('img.note-image');
+    await h.page.mouse.move(image.cx, image.cy); await h.page.mouse.down();
+    await h.page.mouse.move(image.cx + 60, image.cy + 30, { steps: 4 }); await h.page.mouse.up();
+    assert.deepEqual(await at(), [180, 50]);
+    assert.ok(await h.page.evaluate(() => selection.has('md') && !document.querySelector('dialog[open]')));
+
+    // The scrollbar of a code block scrolls the code instead of moving the note.
+    const pre = await box('pre');
+    const bar = await h.page.evaluate(() => { const el = itemViews.get('md').text.querySelector('pre'); return el.offsetHeight - el.clientHeight; });
+    if (bar > 2) {
+        await h.page.mouse.move(pre.x + 20, pre.y + pre.h - bar / 2); await h.page.mouse.down();
+        await h.page.mouse.move(pre.x + 120, pre.y + pre.h - bar / 2, { steps: 4 }); await h.page.mouse.up();
+        assert.deepEqual(await at(), [180, 50]);
+    }
+
+    // Remote media waits for the preference, which applies to the notes already shown.
+    const remote = () => h.page.evaluate(() => {
+        const el = itemViews.get('md').text;
+        return { links: [...el.querySelectorAll('a.note-link')].map(a => a.textContent), chips: el.querySelectorAll('.note-video').length, fetched: window.fetched.length };
+    });
+    const prefer = on => h.page.evaluate(on => { $('#preview-internet').checked = on; $('#preview-internet').onchange(); }, on);
+    assert.deepEqual(await remote(), { links: ['docs', 'Remote', 'Clip'], chips: 0, fetched: 0 });
+    await prefer(true);
+    assert.deepEqual(await remote(), { links: ['docs'], chips: 1, fetched: 1 });
+    await prefer(false);
+    assert.deepEqual(await remote(), { links: ['docs', 'Remote', 'Clip'], chips: 0, fetched: 1 });
+    assert.equal(await h.page.evaluate(() => getComputedStyle(itemViews.get('md').text.querySelector('p:last-child')).whiteSpace), 'pre-wrap');
+
+    // A preview that loads while the user starts editing stays closed.
+    await h.page.evaluate(async () => {
+        const original = invoke; let release;
+        invoke = (action, payload) => action === 'open-link' ? new Promise(resolve => { release = () => resolve(original(action, payload)); }) : original(action, payload);
+        const loading = enlargeNoteImage({}, itemViews.get('md').text.querySelector('img.note-image') && findItem('md').text.match(/Chart\]\((.+)\)/)[1]);
+        startEditing('md'); release(); await loading;
+        invoke = original;
+    });
+    assert.deepEqual(await h.page.evaluate(() => [!!document.querySelector('dialog[open]'), editing]), [false, 'md']);
+    await key(h.page, 'Escape');
+
+    // A label is as tall as its rendered text, including an image that loads later.
+    const label = async value => {
+        await h.page.evaluate(value => {
+            const id = newId(); window.label = id;
+            addItem({ id, type: 'text', x: 600, y: 40, w: 300, h: 40, text: '' }, { edit: true });
+            itemViews.get(id).editor.value = value;
+        }, value);
+        await key(h.page, 'Escape');
+        return () => h.page.evaluate(() => { const el = itemViews.get(window.label).text; return { h: findItem(window.label).h, fits: el.scrollHeight <= el.clientHeight, text: el.textContent }; });
+    };
+    assert.equal((await (await label('# Title\n\ntext'))()).fits, true);
+    const pictured = await label(`![x](${imageFile})`);
+    await until(async () => { const state = await pictured(); return state.h > 60 && state.fits; }, 'the label did not grow with its image');
+    // A huge nested note still opens, as text where its nesting is too deep.
+    await (await label('['.repeat(5000) + 'x' + '](u)'.repeat(5000)))();
+    await screenshot(h.page, 'note-controls');
 });

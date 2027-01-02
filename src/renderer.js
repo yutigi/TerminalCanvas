@@ -1926,6 +1926,7 @@ $('#preview-internet').onchange = () => {
     showWebPreviewShortcuts = $('#preview-internet').checked;
     if (!showWebPreviewShortcuts) previewDownloads.clear();
     savePreviewSettings();
+    refreshNoteMedia();
     for (const session of sessions.values()) session.gallery?.reset();
 };
 $('#preview-thumbnails').onchange = () => {

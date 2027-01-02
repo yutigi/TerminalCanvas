@@ -37,8 +37,8 @@ test('bold, italic, strikethrough and escapes parse; words with underscores stay
     ]);
     assert.equal(plainText(parse('snake_case_word and A_B_C')), 'snake_case_word and A_B_C');
     assert.equal(plainText(parse('\\*literal\\* and \\_not em\\_')), '*literal* and _not em_');
-    // A run preceded by space cannot close, so the later run does.
-    assert.deepEqual(parse('*a *b*')[0].children, [{ kind: 'em', children: [{ kind: 'text', value: 'a *b' }] }]);
+    // A run preceded by space cannot close, and the nearest opener wins, as in CommonMark.
+    assert.deepEqual(parse('*a *b*')[0].children, [{ kind: 'text', value: '*a ' }, { kind: 'em', children: [{ kind: 'text', value: 'b' }] }]);
     assert.equal(plainText(parse('*a *')), '*a *');
     assert.equal(plainText(parse('a ** b')), 'a ** b');
     // A line starting with "* " is a bullet list, as in CommonMark.
@@ -209,4 +209,82 @@ test('empty and plain input parse to nothing or plain paragraphs', () => {
     // Long note text stays linear and whole.
     const many = Array.from({ length: 400 }, (_, n) => `## Step ${n}\n\n- item ${n}\n`).join('\n');
     assert.equal(pure(many).length, 800);
+});
+
+// A compact form of inline nodes, so nesting reads at a glance.
+const shape = nodes => nodes.map(node => node.kind === 'text' ? node.value : node.kind === 'break' ? '\n'
+    : node.kind === 'media' ? `<${node.media}:${node.src}>` : node.kind === 'code' ? `\`${node.value}\`` : `${node.kind}(${shape(node.children)})`).join('');
+const inline = text => shape(pure(text)[0].children);
+
+test('text around a refused link keeps its order', () => {
+    assert.equal(inline('See [me](mailto:a@b.c) now'), 'See me now');
+    assert.equal(inline('Read **the** [docs](./README.md) first'), 'Read strong(the) docs first');
+});
+
+test('nested and crossing emphasis follows CommonMark', () => {
+    assert.equal(inline('***both***'), 'em(strong(both))');
+    assert.equal(inline('**a *b***'), 'strong(a em(b))');
+    assert.equal(inline('*a **b***'), 'em(a strong(b))');
+    assert.equal(inline('***a** b*'), 'em(strong(a) b)');
+    assert.equal(inline('*foo**bar*'), 'em(foo**bar)');
+    assert.equal(inline('**https://x.dev/a**, ok'), 'strong(link(https://x.dev/a)), ok');
+    assert.equal(inline('**bold [l](https://x.dev)**'), 'strong(bold link(l))');
+});
+
+test('underscores in names stay', () => {
+    for (const text of ['run _build.sh or my_script', '_private_var', '__init__.py', 'src/__init__.py', 'a/_b_/c', 'MY_ENV_']) {
+        assert.equal(inline(text), text);
+    }
+    assert.equal(inline('(_it_), __so__.'), '(em(it)), strong(so).');
+});
+
+test('a link never holds another link or control', () => {
+    assert.equal(inline('[https://a.dev](https://a.dev)'), 'link(https://a.dev)');
+    assert.equal(inline('[a [b](https://b.dev) <https://c.dev>](https://a.dev)'), 'link(a b https://c.dev)');
+    assert.equal(inline('[![logo](a.png)](https://a.dev)'), 'link(<image:a.png>)');
+    assert.equal(inline('[![](a.mp4)](https://a.dev)'), 'link(a.mp4)');
+});
+
+test('headings, rules and fences end or join a list item by their indent', () => {
+    assert.deepEqual(pure('- a\n## Head').map(block => block.kind), ['list', 'heading']);
+    assert.deepEqual(pure('* a\n* * *\nb').map(block => block.kind), ['list', 'rule', 'paragraph']);
+    assert.deepEqual(pure('- a\n```\nx\n```').map(block => block.kind), ['list', 'code']);
+    const steps = pure('1. Install\n   ```sh\n   npm ci\n     # x\n   ```\n   then\n\n   ## More\n\n   last\n2. Run\n\nafter');
+    assert.deepEqual(steps.map(block => block.kind), ['list', 'paragraph']);
+    assert.equal(steps[0].items.length, 2);
+    const [first] = steps[0].items;
+    assert.equal(shape(first.children), 'Install');
+    assert.deepEqual(first.blocks.map(block => block.kind), ['code', 'paragraph', 'heading', 'paragraph']);
+    assert.deepEqual(first.blocks[0], { kind: 'code', lang: 'sh', text: 'npm ci\n  # x' });
+    assert.equal(shape(first.blocks[1].children), 'then');
+    // A blank line before the fence, and a fence right after the marker.
+    assert.equal(pure('- a\n\n  ```\n  x\n  ```\n- b')[0].items[0].blocks[0].text, 'x');
+    assert.deepEqual(pure('- ```\n  x\n  ```')[0].items[0], { children: [], blocks: [{ kind: 'code', lang: null, text: 'x' }] });
+});
+
+test('paths with # are classified by their real extension', () => {
+    assert.equal(mediaKind('C:\\C#\\chart.png'), 'image');
+    assert.equal(mediaKind('C:\\C#\\clip.mp4'), 'video');
+    assert.equal(mediaKind('a.png#x'), null);
+});
+
+test('spacing survives: runs of spaces, indentation and extra blank lines', () => {
+    assert.equal(inline('Name    Age\n  Ann   30'), 'Name    Age\n  Ann   30');
+    assert.deepEqual(pure('a\n\n\n\nb').map(block => block.lines ?? block.kind), ['paragraph', 2, 'paragraph']);
+    assert.deepEqual(pure('\na\n\n').map(block => block.lines ?? block.kind), [1, 'paragraph']);
+});
+
+test('hostile notes parse quickly, without deep trees or a stack overflow', () => {
+    const depth = nodes => nodes.reduce((max, node) => Math.max(max, 1 + depth(node.children ?? [])), 0);
+    const fill = (unit, tail = '') => unit.repeat(Math.floor(100000 / (unit.length + tail.length))) + tail.repeat(Math.floor(100000 / (unit.length + tail.length)));
+    for (const [unit, tail] of [['[', '](u)'], ['[', '](https://a.dev)'], ['![', '](a.png)'], ['['], ['[a]('], ['[a](<'], ['*a ', 'a* '], ['**a ', 'a** '],
+        ['*a '], ['_a ', 'a_ '], ['*a**b'], ['`'], ['` `` '], ['<a'], ['<'], ['~~a '], ['~'], ['*'], ['# ' + ' '.repeat(50000) + 'x'], ['# ' + '#'.repeat(50000) + 'x'],
+        ['https://a.dev/' + ')'.repeat(50000)], ['https://a.dev/' + '.'.repeat(50000) + 'x'], ['\n'], ['- '], ['- a\n\n\n']]) {
+        const started = performance.now(), tree = parse(fill(unit, tail));
+        const name = JSON.stringify(unit.slice(0, 20));
+        assert.ok(performance.now() - started < 1500, `${name} took ${Math.round(performance.now() - started)} ms`);
+        for (const block of tree) assert.ok(depth(block.children ?? []) < 300, name);
+    }
+    // Lists nested as deep as a note allows.
+    parse(Array.from({ length: 300 }, (_, n) => ' '.repeat(n * 2) + '- a').join('\n'));
 });
