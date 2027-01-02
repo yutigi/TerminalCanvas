@@ -1,0 +1,5 @@
+{
+    "title": "Sticky notes and text labels render Markdown",
+    "summary": "Notes and text labels now display formatted Markdown while you read them: headings, bold and italic, strikethrough, lists, inline code, fenced code blocks, links, images and video files. Double-click an item to edit its raw source. Links open in your browser, and images and clips load through the same preview rules terminals use. Remote images need Settings › Preview shortcuts › Include web media shortcuts.",
+    "caption": "A sticky note renders a Markdown heading, bold text, a link, an inline image, a video chip, a nested list and a fenced code block."
+}

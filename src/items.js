@@ -29,6 +29,10 @@ const newId = () => crypto.randomUUID();
 // The host's validation uses the same limits.
 const TEXT_LIMIT = 10000, LONG_TEXT_LIMIT = 100000;
 const LONG_TEXT_TYPES = ['text', 'note'];
+// Notes and text labels show a Markdown subset while they are not being edited; the
+// editor always shows the raw source. markdown.js loads before this file.
+const MARKDOWN_TYPES = ['text', 'note'];
+const Markdown = window.TerminalCanvasMarkdown;
 const itemText = item => (item.text ?? '') + (item.moreText ?? '');
 const itemTextLimit = item => (LONG_TEXT_TYPES.includes(item.type) ? LONG_TEXT_LIMIT : TEXT_LIMIT);
 function setItemText(item, text) {
@@ -209,7 +213,10 @@ function mountItem(item) {
     const grab = view.title || el;
     grab.addEventListener('pointerdown', event => {
         // Dragging the scrollbar of a long text scrolls it instead of moving the item.
-        if (view.text && event.target === view.text && view.text.offsetWidth > view.text.clientWidth && event.offsetX >= view.text.clientWidth) {
+        // So does the sideways scrollbar of a code block inside it.
+        const target = event.target, code = target?.tagName === 'PRE';
+        if (view.text && ((target === view.text && target.offsetWidth > target.clientWidth && event.offsetX >= target.clientWidth)
+            || (code && target.offsetHeight > target.clientHeight && event.offsetY >= target.clientHeight))) {
             event.stopPropagation();
             if (!focused && !selection.has(item.id)) select(item.id);
             return;
@@ -257,9 +264,136 @@ function renderItem(item) {
     else if (view.text && !view.editor) {
         // Moves and resizes render every frame, so long text is laid out again only when it changes.
         const text = itemText(item);
-        if (view.shownText !== text) view.text.textContent = view.shownText = text;
+        if (view.shownText !== text) showItemText(item, view, text);
     }
     placeDockGhost(item);
+}
+// markdown.js builds every element with createElement and textContent, so a note from
+// untrusted output can never inject HTML; links, images and video chips call back into
+// the host's link and preview rules.
+function showItemText(item, view, text) {
+    view.shownText = text;
+    view.refreshText = () => showItemText(item, view, text);
+    const markdown = !!Markdown && MARKDOWN_TYPES.includes(item.type) && !!text.trim();
+    view.text.classList.toggle('item-markdown', markdown);
+    if (!markdown) { view.text.textContent = text; return; }
+    try {
+        Markdown.render(view.text, text, {
+            link: openNoteLink, media: noteMediaMode, image: enlargeNoteImage, video: playNoteVideo,
+            load: (image, src, failed) => loadNoteMedia(image, src, failed, () => refitLabel(item.id, view))
+        });
+    } catch {
+        // Whatever goes wrong with one note's formatting, its text shows and the board opens.
+        view.text.classList.remove('item-markdown');
+        view.text.textContent = text;
+    }
+}
+// Applies a changed web-media preference to the notes already on the boards.
+function refreshNoteMedia() {
+    for (const view of itemViews.values()) {
+        if (!view.refreshText || !view.shownText.includes('![')) continue;
+        const scrolled = view.text.scrollTop;
+        view.refreshText();
+        if (scrolled) view.text.scrollTop = scrolled;
+    }
+}
+const remoteMedia = src => /^https?:\/\//i.test(src);
+// Remote media is fetched only while the web-media preference is on, which is the consent for
+// loading it without a click; otherwise a note offers its address as a link. A browser client
+// cannot read media through the host at all.
+function noteMediaMode(src) {
+    const remote = remoteMedia(src);
+    if (bridge?.remote) return remote ? 'link' : 'unavailable';
+    return remote && !showWebPreviewShortcuts ? 'link' : 'load';
+}
+// A note has no terminal, so media payloads carry no `id`: remote fetches ignore the
+// directory, and local paths resolve against the app folder beside absolute and ~
+// paths. The host validates every path and URL again before reading it.
+const noteMediaPayload = src => remoteMedia(src) ? { imagePath: src, internet: true } : { imagePath: src };
+// Note links open like terminal links: the system browser on desktop, a noopener
+// window in the remote webview. Markdown passes only trusted primary clicks and key presses.
+function openNoteLink(event, uri) {
+    if (!event.isTrusted) return;
+    if (bridge?.remote) { if (URL.canParse(uri)) window.open(new URL(uri).href, '_blank', 'noopener,noreferrer'); return; }
+    run(() => invoke('open-link', uri));
+}
+// Inline images load through the same preview rules the terminal gallery uses. Nobody clicked
+// for a local one, so the host holds it to the limits of an automatic preview.
+function loadNoteMedia(image, src, failed, loaded) {
+    const result = remoteMedia(src)
+        ? previewDownloads.get(src, () => invoke('open-link', noteMediaPayload(src)))
+        : invoke('open-link', { ...noteMediaPayload(src), automatic: true });
+    image.addEventListener('load', loaded);
+    result.then(data => {
+        if (!image.isConnected) return;
+        if (typeof data?.image !== 'string') throw new Error('This image could not be read.');
+        image.src = data.image;
+    }).catch(error => {
+        if (!image.isConnected) return;
+        failed(error); loaded();
+    });
+}
+// Clicking a note image or video chip opens the shared preview dialog, unless the user moved on
+// while it loaded: to another dialog, canvas, preview or text field.
+function beginNotePreview(src) {
+    if (!ready || editing || document.querySelector('dialog[open]')) return null;
+    dismissTerminalImage(false);
+    const request = terminalImageRequest = { session: undefined, path: src };
+    const canvas = activeCanvas, focus = document.activeElement;
+    return {
+        request,
+        current() {
+            if (terminalImageRequest !== request) return false;
+            const active = document.activeElement;
+            const typing = active !== focus && !!active?.closest?.('input,textarea,select,[contenteditable="true"]');
+            if (!editing && !typing && activeCanvas === canvas && !document.querySelector('dialog[open]')) return true;
+            dismissTerminalImage(false);
+            return false;
+        },
+        fail(error) {
+            if (terminalImageRequest !== request) return;
+            dismissTerminalImage(false);
+            toast(error.message);
+        }
+    };
+}
+async function enlargeNoteImage(event, src) {
+    const preview = beginNotePreview(src);
+    if (!preview) return;
+    try {
+        const result = await invoke('open-link', noteMediaPayload(src));
+        if (!preview.current()) return;
+        if (typeof result?.image !== 'string') throw new Error('This image could not be read.');
+        terminalImage.src = result.image;
+        try { await terminalImage.decode(); }
+        catch { throw new Error('Could not display this image. The file may be damaged.'); }
+        if (!preview.current()) return;
+        $('#terminal-image-title').textContent = 'Image preview';
+        $('#terminal-image-path').textContent = src;
+        terminalImageDialog.append(terminalImage);
+        terminalImagePreview.hidden = true;
+        terminalImage.hidden = false;
+        terminalImageStatus.hidden = true;
+        terminalImageDialog.showModal();
+    } catch (error) { preview.fail(error); }
+}
+async function playNoteVideo(event, src, chip) {
+    const preview = beginNotePreview(src);
+    if (!preview) return;
+    const { request } = preview;
+    if (chip) chip.disabled = true;
+    try {
+        const result = await invoke('open-link', noteMediaPayload(src));
+        if (!preview.current()) return;
+        const content = previews.video(result.video);
+        request.content = content;
+        content.onerror = () => { if (terminalImageRequest === request) $('#terminal-image-title').textContent = 'This video codec cannot be played here.'; };
+        $('#terminal-image-title').textContent = 'Video preview';
+        $('#terminal-image-path').textContent = src;
+        terminalImageDialog.append(content);
+        terminalImageDialog.showModal();
+    } catch (error) { preview.fail(error); }
+    finally { if (chip?.isConnected) chip.disabled = false; }
 }
 function renderLine(item) {
     const view = itemViews.get(item.id);
@@ -373,6 +507,8 @@ function resizeItem(event, item, handle) {
     if (!selection.has(item.id)) select(item.id);
     const { min, max = ITEM_SIZE_MAX } = ITEM_DEFAULTS[itemKind(item)], start = { w: item.w, h: item.h }, ratio = item.w / item.h, z = workspace.camera.z;
     const image = item.type === 'image', targets = snapTargets([item.id]), frames = frameFitter([item.id]);
+    // A label sized by hand keeps that size when its images finish loading.
+    itemViews.get(item.id).refit = false;
     beginDrag(handle, event, (dx, dy, e) => {
         const raw = { x: item.x, y: item.y, w: clampSize(start.w + dx / z, min[0], max), h: clampSize(start.h + dy / z, min[1], max) };
         // An image keeps its proportions, so only its width snaps.
@@ -443,6 +579,15 @@ function fitTextLabel(item) {
     if (height) item.h = clampSize(Math.ceil(height), ITEM_DEFAULTS.text.min[1]);
     renderItem(item);
 }
+// An edited label is measured again when an image in it loads or fails. Opening a workspace never resizes one.
+function refitLabel(id, view) {
+    const item = findItem(id);
+    if (!view.refit || !item || editing === id || itemViews.get(id) !== view) return;
+    const height = item.h;
+    fitTextLabel(item);
+    if (item.h === height) return;
+    renderLines(); renderSelectionBox(); renderMinimap(); changed();
+}
 // The height the editor's text needs at `width`, measured without the scrollbar, which would narrow it.
 function editedTextHeight(item, editor, width) {
     const element = itemViews.get(item.id).element, scrolled = editor.scrollTop;
@@ -494,6 +639,11 @@ function finishEditing(id) {
     }
     if (edited && session.before) commitHistory(session.before);
     renderItem(item);
+    if (edited && item.type === 'text') {
+        // The editor measured the raw source; headings, lists and images take a different height.
+        view.refit = true;
+        fitTextLabel(item); renderLines(); renderSelectionBox();
+    }
     if (scrolled) view.text.scrollTop = scrolled;
     changed();
 }

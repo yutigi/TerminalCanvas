@@ -543,6 +543,7 @@ fn static_path(path: &str) -> Option<&str> {
         | "/item-styles.js"
         | "/terminal-themes.js"
         | "/hook-pointers.js"
+        | "/markdown.js"
         | "/items.js"
         | "/websites.js"
         | "/history.js"

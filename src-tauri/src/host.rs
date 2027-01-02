@@ -974,30 +974,33 @@ impl Host {
                 let reference = field(payload, "imagePath")
                     .and_then(Value::as_str)
                     .ok_or("Missing image path.")?;
-                let id = field(payload, "id")
-                    .and_then(Value::as_str)
-                    .ok_or("Missing terminal ID.")?
-                    .to_owned();
-                let cwd = self
-                    .with_state(move |host, state| {
-                        let card = state
-                            .recovery
-                            .board()
-                            .cards
-                            .iter()
-                            .find(|card| card.id == id)
-                            .ok_or("Terminal not found.")?;
-                        Ok::<_, &str>(
-                            state
-                                .manager
-                                .live_directory(&id)
-                                .flatten()
-                                .filter(|path| !path.is_empty())
-                                .or_else(|| (!card.cwd.is_empty()).then(|| card.cwd.clone()))
-                                .unwrap_or_else(|| host.home.clone()),
-                        )
-                    })
-                    .await?;
+                // Notes and text labels have no terminal, so `id` is optional: remote fetches
+                // never use the directory, and local paths resolve against the app's home folder.
+                let id = field(payload, "id").and_then(Value::as_str).map(str::to_owned);
+                let cwd = match id {
+                    Some(id) => {
+                        self.with_state(move |host, state| {
+                            let card = state
+                                .recovery
+                                .board()
+                                .cards
+                                .iter()
+                                .find(|card| card.id == id)
+                                .ok_or("Terminal not found.")?;
+                            Ok::<_, &str>(
+                                state
+                                    .manager
+                                    .live_directory(&id)
+                                    .flatten()
+                                    .filter(|path| !path.is_empty())
+                                    .or_else(|| (!card.cwd.is_empty()).then(|| card.cwd.clone()))
+                                    .unwrap_or_else(|| host.home.clone()),
+                            )
+                        })
+                        .await?
+                    }
+                    None => self.home.clone(),
+                };
                 let preview = if internet {
                     crate::web_preview::fetch(reference).await?
                 } else {
