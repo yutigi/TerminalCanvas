@@ -27,14 +27,16 @@ function mountExplorer(item, el, view) {
         button,
         name: part('span', 'file-name'), branch: part('span', 'file-state'),
         refresh: button('Refresh', () => run(() => listExplorer(item)), 'refresh'),
+        pin: button('Pin beside the canvas', () => { if (isPinned(item.id)) unpinTerminal(item.id); else pinTerminal(item.id); }, 'pin'),
+        focus: button('Focus folder', () => setFocus(focused === item.id ? null : item.id), 'maximize'),
         close: button('Close folder', () => run(() => closeExplorer(item)), 'x'),
         list: part('div', 'explorer-tree'), message: part('div', 'file-message'), content: part('div', 'explorer-content')
     };
     const bar = part('div', 'file-bar'), symbol = part('span', 'file-icon');
     symbol.innerHTML = icon('folder');
-    bar.append(symbol, tree.name, tree.branch, tree.refresh, tree.close);
+    bar.append(symbol, tree.name, tree.branch, tree.refresh, tree.pin, tree.focus, tree.close);
     tree.content.append(tree.list, tree.message);
-    for (const control of [tree.refresh, tree.close, tree.content]) {
+    for (const control of [tree.refresh, tree.pin, tree.focus, tree.close, tree.content]) {
         control.addEventListener('pointerdown', event => {
             if (event.button === 1) return;
             event.stopPropagation();
@@ -117,6 +119,7 @@ function renderExplorer(item) {
     const view = itemViews.get(item.id)?.tree;
     if (!view) return;
     const explorer = explorers.get(item.id), status = explorer?.status || 'remote';
+    renderHeaderButtons(view, item, 'Focus folder');
     setText(view.name, editorName(item.text));
     view.name.title = item.text;
     setText(view.branch, explorer?.git?.branch || '');
@@ -197,7 +200,8 @@ async function showExplorer(folder, { beside = null, point = null } = {}) {
     if (focused) setFocus(null);
     const shown = workspace.items.find(item => isExplorer(item) && item.text === folder);
     if (shown) {
-        select(shown.id, { type: false }); revealBounds(boundsOf(shown));
+        select(shown.id, { type: false });
+        if (!isPinned(shown.id)) revealBounds(boundsOf(shown));
         if (explorers.get(shown.id)?.status !== 'open') await loadExplorer(shown, { open: true });
         return;
     }

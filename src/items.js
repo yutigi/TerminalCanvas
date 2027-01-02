@@ -54,7 +54,7 @@ const zOf = id => Number(elementNode(id)?.style.zIndex) || 0;
 // A bundled terminal's connectors meet its own pane.
 function attachGeometry(e, board = workspace) {
     if (!e || e.type === 'line') return null;
-    const pane = e.type === 'terminal' || isExplorer(e) ? bundlePane(e.id, board) : null;
+    const pane = e.type === 'terminal' || bundlesAsItem(e) ? bundlePane(e.id, board) : null;
     return { bounds: pane ? pane.rect : { x: e.x, y: e.y, w: e.w, h: e.h }, ellipse: e.type === 'shape' && e.shape === 'ellipse' };
 }
 const attachTarget = (id, board = workspace) => attachGeometry(board.cards.find(card => card.id === id) || board.items.find(item => item.id === id), board);
@@ -256,8 +256,8 @@ function renderItem(item) {
     if (!view) return;
     if (item.type === 'line') return renderLine(item);
     applyItemStyle(item, view.element);
-    // A folder card in a bundle shows in its pane of it.
-    const home = isExplorer(item) ? canvasStates.find(canvas => canvas.board.items.includes(item))?.board || workspace : null;
+    // A folder or editor card in a bundle shows in its pane of it.
+    const home = bundlesAsItem(item) ? canvasStates.find(canvas => canvas.board.items.includes(item))?.board || workspace : null;
     const pane = home && bundlePane(item.id, home), box = pane ? bundleCardBox(pane) : item;
     Object.assign(view.element.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
     if (home) view.element.classList.toggle('bundled', !!pane);
@@ -323,6 +323,7 @@ function attachedArrows(ids, board = workspace) {
 function removeItems(ids) {
     const targets = ids.filter(id => findItem(id));
     if (!targets.length) return;
+    if (targets.includes(focused)) setFocus(null);
     detachConnectors(targets);
     const bundled = targets.filter(isBundled);
     bundled.forEach(id => removeFromBundle(id));

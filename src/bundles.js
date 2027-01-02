@@ -1,4 +1,4 @@
-/* Bundles: several terminals, and folder cards, sharing one card on the canvas, in nested splits laid
+/* Bundles: several terminals, folder cards, and editor cards, sharing one card on the canvas, in nested splits laid
    out like the dock, where terminals can also share a pane as tabs. Each canvas keeps `bundles`, a list of `{ id, layout }` whose layout Geometry.dockLayout
    reads; functions take the canvas's board, as connectors do. Every terminal of a bundle keeps the bundle's rectangle as its own, so moving, frames,
    snapping, and readers without bundles treat the bundle as one card; connectors and keyboard
@@ -22,13 +22,14 @@ function bundleOf(id, board = workspace) {
 }
 const bundleMembers = bundle => Geometry.dockTerminals(bundle.layout);
 const isBundled = id => !!bundleOf(id);
-// What a bundle can hold: terminals and folder cards. Only terminals share a pane as tabs.
-const bundleMember = (id, board = workspace) => board.cards.find(card => card.id === id) || board.items.find(item => item.id === id && isExplorer(item));
-const isFolderMember = id => !!findItem(id) && isExplorer(findItem(id));
+// What a bundle can hold: terminals, folder cards, and editor cards. Only terminals share a pane as tabs.
+const bundlesAsItem = item => isExplorer(item) || isEditor(item);
+const bundleMember = (id, board = workspace) => board.cards.find(card => card.id === id) || board.items.find(item => item.id === id && bundlesAsItem(item));
+const isItemMember = id => !!findItem(id) && bundlesAsItem(findItem(id));
 // The size of a member on its own, from the size of its pane.
 function memberSize(member, box) {
-    if (!isExplorer(member)) return { w: clampCardSize(box.w, 'w'), h: clampCardSize(box.h, 'h') };
-    const [w, h] = ITEM_DEFAULTS.explorer.min;
+    if (!bundlesAsItem(member)) return { w: clampCardSize(box.w, 'w'), h: clampCardSize(box.h, 'h') };
+    const [w, h] = ITEM_DEFAULTS[itemKind(member)].min;
     return { w: clampSize(box.w, w), h: clampSize(box.h, h) };
 }
 function bundleRect(bundle, board = workspace) {
@@ -77,14 +78,15 @@ function expandSelection(ids, records = elementRecords()) {
     } while (result.size !== size);
     return result;
 }
-// The bundles that are valid for these terminals and folder cards, none of the terminals pinned.
+// The bundles that are valid for these terminals, folder cards, and editor cards, none of the terminals pinned.
 function validMemberBundles(bundles, cards, items, dock) {
-    const folders = new Set(items.filter(isExplorer).map(item => item.id));
-    return Geometry.validBundles(bundles, [...cards.map(card => card.id), ...folders], Geometry.dockTerminals(dock?.layout))
-        .filter(bundle => !bundleMembers(bundle).some(id => folders.has(id) && Geometry.dockPane(bundle.layout, id).tabs));
+    const others = new Set(items.filter(bundlesAsItem).map(item => item.id));
+    return Geometry.validBundles(bundles, [...cards.map(card => card.id), ...others], Geometry.dockTerminals(dock?.layout))
+        .filter(bundle => !bundleMembers(bundle).some(id => others.has(id) && Geometry.dockPane(bundle.layout, id).tabs));
 }
-// A workspace file keeps bundles in two fields, because versions without folder cards in bundles reject
-// one in `bundles`: that holds each bundle's terminals, and `folderBundles` the whole of one with folders.
+// A workspace file keeps bundles in two fields, because older versions reject anything but
+// terminals in `bundles`: that holds each bundle's terminals, and `folderBundles` the whole of one with folder
+// or editor cards.
 function bundlesForFile(bundles, cards, items, dock) {
     const terminals = new Set(cards.map(card => card.id));
     const valid = validMemberBundles(bundles, cards, items, dock);
@@ -144,7 +146,7 @@ function joinedRect(host, size, zone) {
 function bundleTerminal(id, target, zone) {
     const card = bundleMember(id), host = bundleMember(target);
     if (!ready || boardBusy() || !card || !host || id === target || isPinned(id) || isPinned(target)) return false;
-    if (zone === 'center' && (isExplorer(card) || isExplorer(host))) return false;
+    if (zone === 'center' && (bundlesAsItem(card) || bundlesAsItem(host))) return false;
     const from = bundleOf(id), into = bundleOf(target);
     const base = into ? into.layout : { cardId: target };
     let layout = zone === 'center' ? Geometry.dockAddTab(base, id, target) : Geometry.dockInsert(base, id, target, zone);
@@ -261,7 +263,7 @@ function bundleDropTarget(event, dragged) {
     const client = window.TerminalCanvasPointer?.clientPoint(event) ?? { x: event.clientX, y: event.clientY };
     const point = toWorld({ clientX: client.x, clientY: client.y });
     const hits = [];
-    for (const card of [...workspace.cards, ...workspace.items.filter(isExplorer)]) {
+    for (const card of [...workspace.cards, ...workspace.items.filter(bundlesAsItem)]) {
         if (isPinned(card.id)) continue;
         const pane = bundlePane(card.id);
         let id = card.id;
@@ -276,8 +278,8 @@ function bundleDropTarget(event, dragged) {
     }
     const hit = hits.sort((a, b) => b.z - a.z)[0];
     if (!hit) return null;
-    // A folder card has no tabs, so its drop is always on a side.
-    const sides = isFolderMember(dragged) || isFolderMember(hit.id);
+    // Folder and editor cards have no tabs, so their drop is always on a side.
+    const sides = isItemMember(dragged) || isItemMember(hit.id);
     return { target: hit.id, zone: (sides ? Geometry.dropSide : Geometry.dropZone)(hit.rect, point), rect: hit.rect };
 }
 // Shows where a drop would put the terminal: half of a pane, or all of it for a tab.
@@ -299,8 +301,7 @@ function dragBundled(event, id, handle, onMoved) {
     let drop = null;
     beginDrag(handle, event, (_dx, _dy, e) => {
         const dockDrop = dockDropTarget(e, id);
-        // Only terminals pin to the dock from a bundle.
-        drop = dockDrop && !dockDrop.canvas && findCard(id) ? { dock: dockDrop } : null;
+        drop = dockDrop && !dockDrop.canvas ? { dock: dockDrop } : null;
         if (dockDrop?.canvas) {
             const own = bundleOf(id), rect = own && bundleRect(own);
             drop = bundleDropTarget(e, id) || (rect && Geometry.containsPoint(rect, dockDrop.canvas) ? null : { canvas: dockDrop.canvas });
@@ -324,7 +325,7 @@ function renderBundles() {
     for (const [id, view] of bundleViews) if (!live.has(id)) { view.frame.remove(); bundleViews.delete(id); }
     for (const bundle of bundlesOf()) renderBundleView(bundle);
     for (const card of workspace.cards) renderCardGeometry(card);
-    for (const item of workspace.items.filter(isExplorer)) renderItem(item);
+    for (const item of workspace.items.filter(bundlesAsItem)) renderItem(item);
 }
 function renderBundle(bundle) {
     renderBundleView(bundle);
@@ -350,8 +351,8 @@ function renderBundleView(bundle) {
     if (!geometry) return;
     const { rect, panes, dividers } = geometry, members = bundleMembers(bundle);
     placeBundleFrame(bundle);
-    const titles = members.map(id => (isFolderMember(id) ? editorName(findItem(id).text) : findCard(id)?.title || 'Terminal'));
-    const kind = members.some(isFolderMember) ? 'panes' : 'terminals';
+    const titles = members.map(id => (isItemMember(id) ? editorName(findItem(id).text) : findCard(id)?.title || 'Terminal'));
+    const kind = members.some(isItemMember) ? 'panes' : 'terminals';
     view.label.textContent = `${members.length} ${kind}`;
     view.label.title = titles.join(' · ');
     view.frame.setAttribute('aria-label', `Bundle of ${members.length} ${kind}: ${titles.join(', ')}`);

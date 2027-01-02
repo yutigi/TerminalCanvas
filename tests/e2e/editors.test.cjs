@@ -109,6 +109,103 @@ test('files open, save with Ctrl+S, and keep their encoding and every line endin
     assert.deepEqual(await page.evaluate(() => __violations), []);
 });
 
+test('Focus shows an editor or folder card across the canvas area, and closing it returns', windows, async t => {
+    const dir = await folder(t), file = path.join(dir, 'focus.txt'), { page } = await start(t);
+    await fs.writeFile(file, 'focus me\n');
+    await fresh(page);
+    const id = await open(page, file);
+    await page.evaluate(dir => showExplorer(dir, { point: { x: 3000, y: 300 } }), dir);
+    const explorer = await page.evaluate(() => workspace.items.find(isExplorer).id);
+    const filled = id => page.evaluate(id => {
+        const box = itemViews.get(id).element.getBoundingClientRect(), area = viewport.getBoundingClientRect();
+        const others = workspace.items.filter(item => item.id !== id).every(item => !itemViews.get(item.id).element.getClientRects().length);
+        return focused === id && others && Math.abs(box.width - (area.width - 36)) <= 1 && Math.abs(box.height - (area.height - 80)) <= 1;
+    }, id);
+    for (const target of [id, explorer]) {
+        const card = page.locator(`.canvas-item[data-id="${target}"]`);
+        await show(page, target);
+        await card.getByRole('button', { name: /^Focus (file|folder)$/ }).click();
+        assert.ok(await filled(target), 'the card fills the canvas area');
+        await card.getByRole('button', { name: 'Back to canvas' }).click();
+        assert.equal(await page.evaluate(() => focused), null);
+    }
+    await show(page, id); await page.evaluate(id => select(id), id); await ensureFocus(page);
+    await page.evaluate(id => enterEditor(findItem(id)), id);
+    await key(page, 'Control+Shift+F');
+    assert.ok(await filled(id), 'the shortcut works while typing in the file');
+    await page.locator(`.canvas-item[data-id="${id}"]`).getByRole('button', { name: 'Close file' }).click();
+    await until(() => page.evaluate(() => !focused && !viewport.classList.contains('focus-mode')), 'Closing the focused card kept Focus.');
+    assert.deepEqual(await page.evaluate(() => __violations), []);
+});
+
+test('editor and folder cards pin beside the canvas and bundle with each other', windows, async t => {
+    const dir = await folder(t), file = path.join(dir, 'dock.txt'), { page } = await start(t);
+    await fs.writeFile(file, 'dock me\n');
+    await fresh(page);
+    const id = await open(page, file);
+    await page.evaluate(dir => showExplorer(dir, { point: { x: 3000, y: 300 } }), dir);
+    const explorer = await page.evaluate(() => workspace.items.find(isExplorer).id);
+    for (const target of [id, explorer]) {
+        const card = page.locator(`.canvas-item[data-id="${target}"]`);
+        await show(page, target);
+        await card.getByRole('button', { name: 'Pin beside the canvas' }).click();
+        assert.ok(await page.evaluate(id => isPinned(id) && itemViews.get(id).element.parentElement.id === 'dock', target));
+        assert.equal(await card.getByRole('button', { name: /^Focus/ }).count(), 0, 'a pinned card has no Focus button');
+    }
+    const snapshot = await page.evaluate(() => workspaceSnapshot().canvases[0]);
+    assert.deepEqual(await page.evaluate(() => Geometry.dockTerminals(dock.layout).length), 2);
+    assert.ok(snapshot.websiteDock);
+    for (const target of [id, explorer]) {
+        await page.locator(`.canvas-item[data-id="${target}"]`).getByRole('button', { name: 'Unpin from the dock' }).click();
+    }
+    assert.equal(await page.evaluate(() => dock), null);
+    assert.ok(await page.evaluate(({ id, explorer }) => bundleTerminal(id, explorer, 'right'), { id, explorer }));
+    const panes = await page.evaluate(({ id, explorer }) => {
+        const box = key => itemViews.get(key).element.getBoundingClientRect();
+        return { bundled: bundleOf(id) === bundleOf(explorer), beside: box(id).left >= box(explorer).right - 1,
+            saved: workspaceSnapshot().canvases[0].folderBundles.length, text: editorFiles.get(id).code.dom.isConnected };
+    }, { id, explorer });
+    assert.deepEqual(panes, { bundled: true, beside: true, saved: 1, text: true });
+    await page.locator('.bundle-unbundle').click();
+    assert.equal(await page.evaluate(() => bundlesOf().length), 0);
+    assert.deepEqual(await page.evaluate(() => __violations), []);
+});
+
+test('suggestions come from the language and the file, and are taken with Enter or Tab', windows, async t => {
+    const dir = await folder(t), file = path.join(dir, 'complete.js'), { page } = await start(t);
+    const source = 'const greetingText = 1;\n';
+    await fs.writeFile(file, source);
+    await fresh(page);
+    const id = await open(page, file);
+    const list = () => page.evaluate(id => {
+        const editor = editorFiles.get(id).code.dom, tooltip = editor.querySelector('.cm-tooltip-autocomplete');
+        if (!tooltip) return null;
+        const box = tooltip.getBoundingClientRect(), outer = editor.getBoundingClientRect();
+        return {
+            labels: [...tooltip.querySelectorAll('.cm-completionLabel')].map(label => label.textContent),
+            inside: box.left >= outer.left - 1 && box.top >= outer.top - 1 && box.right <= outer.right + 1 && box.bottom <= outer.bottom + 1
+        };
+    }, id);
+    for (const [z, accept] of [[.6, 'Enter'], [1.5, 'Tab']]) {
+        await show(page, id, z); await ensureFocus(page);
+        await key(page, 'Control+End');
+        await page.keyboard.type('gree');
+        const shown = await until(list, `No suggestions at ${z}.`);
+        assert.deepEqual(shown.labels, ['greetingText'], 'one entry, though the language and the file both know the name');
+        assert.ok(shown.inside, `the list is inside the editor at ${z}`);
+        await page.waitForTimeout(150); // CodeMirror ignores keys right after it opens the list.
+        await key(page, accept);
+        assert.equal(await text(page, id), `${source}greetingText`, accept);
+        await key(page, 'Control+z'); await key(page, 'Control+z');
+        assert.equal(await text(page, id), source);
+    }
+    await key(page, 'Control+End'); await key(page, 'Control+Space');
+    await until(list, 'Ctrl+Space showed nothing.');
+    await page.waitForTimeout(150); await key(page, 'Escape');
+    assert.equal(await list(), null);
+    assert.deepEqual(await page.evaluate(() => __violations), []);
+});
+
 test('the cursor, selection, and input methods land where the text is drawn at every zoom', windows, async t => {
     const dir = await folder(t), file = path.join(dir, 'zoom.ts'), { page } = await start(t);
     const source = Array.from({ length: 200 }, (_, line) => `    const ไทย${line} = "漢字 value ${line}"; // note`).join('\n');

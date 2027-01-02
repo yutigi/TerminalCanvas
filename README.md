@@ -233,7 +233,7 @@ or exit activity. Each tab keeps its shell and scrollback. Use the active termin
 rename, close, or unpin it. Drag any tab to a dock pane edge to give it its own pane, or onto
 the canvas to unpin it. Work tracked in [#69](https://github.com/yutigi/TerminalCanvas/issues/69).
 
-Websites can be pinned too, each in its own pane. Each canvas saves its dock in the workspace file, so opening the
+Websites, editor cards, and folder cards can be pinned too, each in its own pane. Each canvas saves its dock in the workspace file, so opening the
 workspace brings it back. Like the split view, it gives a single-canvas workspace canvas metadata, older versions ignore it, and in the browser every client keeps its
 own dock. Pinning and arranging are not undo steps; unpinning a terminal onto a spot of the canvas moves it there as
 one.
@@ -310,6 +310,13 @@ An editor card shows one text file, for reading and small edits beside the termi
 terminal's header, which starts in that terminal's current folder. Opening a file that is already open goes to its card.
 
 - The editor has syntax highlighting, line numbers, its own undo history, and find and replace (**Ctrl + F**).
+- **Focus** in the card's header, or **Ctrl + Shift + F**, shows the file across the canvas area; again returns to the
+  canvas. **Pin** moves it into the [dock](#dock). Folder cards have both buttons too.
+- Drag an editor card by its top bar onto an edge of a terminal, folder card, or another editor card to share one card
+  between them, as with [bundled terminals](#bundles). Drag it out again, or choose **Unbundle**. It cannot be a tab.
+- Suggestions appear as you type, or on **Ctrl + Space**: keywords, snippets, tags, or properties for the languages that
+  have them, and words already in the file. **Enter** or **Tab** takes one, and **Escape** closes the list. Markdown and
+  plain text files get no word suggestions.
 - **Ctrl + S** (**Command + S** on macOS) saves the file while the keyboard is in its card. A dot after the name marks
   unsaved changes. Closing the card, its canvas, the workspace, or the app asks whether to save them first.
 - If the file changes on disk, the card reloads it. If you have unsaved changes, it asks whether to keep your version
@@ -345,7 +352,8 @@ A folder card shows one folder as a tree. Choose **Open folder** in the left too
 - Files written since you opened the card are highlighted, with or without Git.
 - The card updates every two seconds while its canvas is shown. A folder lists up to 2,000 entries.
 - Drag a folder card by its top bar onto a terminal's edge to split one card between them, as with
-  [bundled terminals](#bundles). Drag it out again, or choose **Unbundle**. A folder card cannot be a tab or join the dock.
+  [bundled terminals](#bundles). Drag it out again, or choose **Unbundle**. A folder card cannot be a tab.
+- **Pin** in the card's bar moves it into the [dock](#dock).
 - The workspace saves the folder's path and which folders are open. After a restart, select **Open folder** in the card:
   a workspace from someone else cannot read your folders by itself.
 - In a browser and over SSH, a card shows its path only.

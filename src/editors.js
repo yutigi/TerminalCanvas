@@ -46,16 +46,18 @@ function mountEditor(item, el, view) {
         name: part('span', 'file-name'), state: part('span', 'file-state'),
         find: button('Find and replace (Ctrl+F)', () => editorFiles.get(item.id)?.code?.find(), 'search'),
         save: button('Save file (Ctrl+S)', () => run(() => saveEditor(item)), 'save'),
+        pin: button('Pin beside the canvas', () => { if (isPinned(item.id)) unpinTerminal(item.id); else pinTerminal(item.id); }, 'pin'),
+        focus: button('Focus file', () => setFocus(focused === item.id ? null : item.id), 'maximize'),
         close: button('Close file', () => run(() => closeEditor(item)), 'x'),
         notice: part('div', 'file-notice'), content: part('div', 'file-content'), message: part('div', 'file-message')
     };
     const bar = part('div', 'file-bar'), symbol = part('span', 'file-icon');
     symbol.innerHTML = icon('code');
     file.notice.setAttribute('role', 'status');
-    bar.append(symbol, file.name, file.state, file.find, file.save, file.close);
+    bar.append(symbol, file.name, file.state, file.find, file.save, file.pin, file.focus, file.close);
     file.content.append(file.message);
     // Using a control or the text neither drags the card nor pans the canvas, but still selects the card.
-    for (const control of [file.find, file.save, file.close, file.notice, file.content]) {
+    for (const control of [file.find, file.save, file.pin, file.focus, file.close, file.notice, file.content]) {
         control.addEventListener('pointerdown', event => {
             if (event.button === 1) return;
             event.stopPropagation();
@@ -85,6 +87,18 @@ function editorLeavesKey(event) {
     const key = event.key.toLowerCase();
     return event.shiftKey ? ['n', 'f', 'd', 'e', 'p', 'b', 'h', 't'].includes(key) : key === 'o';
 }
+// A pinned card stays in the dock, so it has no Focus button there.
+function renderHeaderButtons({ pin, focus }, item, label) {
+    const pinned = isPinned(item.id);
+    pin.title = pinned ? 'Unpin from the dock' : 'Pin beside the canvas';
+    pin.setAttribute('aria-label', pin.title); pin.setAttribute('aria-pressed', String(pinned));
+    focus.hidden = pinned;
+    renderFocusButton(focus, item, label);
+}
+function renderFocusButton(control, item, label) {
+    control.title = focused === item.id ? 'Back to canvas' : label;
+    control.setAttribute('aria-label', control.title);
+}
 function renderEditor(item) {
     const view = itemViews.get(item.id)?.file;
     if (!view) return;
@@ -96,6 +110,7 @@ function renderEditor(item) {
     view.find.disabled = !code;
     view.save.disabled = !code || file.readOnly || !(unsaved || file.version === MISSING_FILE);
     view.close.disabled = !!bridge?.remote && !remoteController();
+    renderHeaderButtons(view, item, 'Focus file');
     if (view.shownNotice !== (file?.notice || null)) {
         const notice = view.shownNotice = file?.notice || null;
         view.notice.hidden = !notice;
@@ -194,7 +209,8 @@ async function openFilePath(path, { beside = null, point = null, line, column } 
     if (focused) setFocus(null);
     const shown = workspace.items.find(item => isEditor(item) && item.text === path);
     if (shown) {
-        select(shown.id, { type: false }); revealBounds(boundsOf(shown));
+        select(shown.id, { type: false });
+        if (!isPinned(shown.id)) revealBounds(boundsOf(shown));
         if (editorFiles.get(shown.id)?.code) enterEditor(shown); else await loadEditor(shown, { type: true });
         if (line) editorFiles.get(shown.id)?.code?.goTo(line, column);
         return;

@@ -17,7 +17,8 @@
 - **Polling, not file system notifications,** for the reason editor cards poll.
 - **It splits a card with terminals** by joining their bundle, on a side only. Versions without this reject a bundle
   with anything but terminals, so `bundles` keeps each bundle's terminals and `folderBundles` holds the whole of one
-  with folder cards, as `websiteDock` does for the dock.
+  with folder cards, as `websiteDock` does for the dock. Editor cards bundle in the same way, and both kinds can be
+  pinned in the dock through `websiteDock`.
 - **The card is a marked note:** `{ "type": "note", "text": "<folder>", "explorer": { "open": [...] } }`.
   Older versions show the path as a note.
 

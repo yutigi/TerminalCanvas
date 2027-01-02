@@ -10,7 +10,11 @@
         const { StreamLanguage } = require('@codemirror/language');
         return StreamLanguage.define(require(LEGACY(mode))[name]);
     };
-    const javascript = options => require => require('@codemirror/lang-javascript').javascript(options);
+    // The package suggests keywords and snippets; names declared around the cursor are a separate source.
+    const javascript = options => require => {
+        const lang = require('@codemirror/lang-javascript');
+        return [lang.javascript(options), lang.javascriptLanguage.data.of({ autocomplete: lang.localCompletionSource })];
+    };
     const LANGUAGES = [
         [['js', 'mjs', 'cjs', 'jsx'], javascript({ jsx: true })],
         [['ts', 'mts', 'cts'], javascript({ typescript: true })],
@@ -83,6 +87,7 @@
         const view = require('@codemirror/view'), language = require('@codemirror/language');
         const { defaultKeymap, history, historyKeymap, indentWithTab } = require('@codemirror/commands');
         const { search, searchKeymap, highlightSelectionMatches, openSearchPanel } = require('@codemirror/search');
+        const { autocompletion, acceptCompletion, completeAnyWord } = require('@codemirror/autocomplete');
         const { classHighlighter } = require('@lezer/highlight');
         const { EditorView, keymap } = view;
 
@@ -116,6 +121,13 @@
         }
 
         const type = fileType(path), mode = languageFor(type), locked = new Compartment();
+        // Words already in the file, for any kind of code. In prose, Enter would take one by surprise.
+        // Without a type of their own, they merge with the same word from the language.
+        const words = context => {
+            const found = completeAnyWord(context);
+            return found && { ...found, options: found.options.map(({ label }) => ({ label })) };
+        };
+        const wordData = [{ autocomplete: words }];
         const lock = value => locked.reconfigure(EditorState.readOnly.of(value));
         const lineAt = (doc, line) => doc.line(Math.max(1, Math.min(doc.lines, line || 1)));
         const state = EditorState.create({
@@ -133,7 +145,10 @@
                 language.indentOnInput(), language.bracketMatching(), language.indentUnit.of(indentation(first.text)), EditorState.tabSize.of(4),
                 language.syntaxHighlighting(classHighlighter),
                 mode ? mode(require) : [], WRAPPED.has(type) ? EditorView.lineWrapping : [],
-                keymap.of([...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
+                autocompletion(), WRAPPED.has(type) ? [] : EditorState.languageData.of(() => wordData),
+                // The list stays inside the editor, so it zooms with the card and is not cut off by it.
+                view.tooltips({ position: 'absolute', tooltipSpace: shown => shown.dom.getBoundingClientRect() }),
+                keymap.of([{ key: 'Tab', run: acceptCompletion }, ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
                 EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false' }),
                 EditorView.theme(THEME),
                 EditorView.updateListener.of(update => {
@@ -217,7 +232,10 @@
         '.cm-textfield': { height: '26px', margin: '2px 6px 2px 0', padding: '0 7px', fontSize: '12px', color: 'var(--code-text)', backgroundColor: 'var(--code-background)', border: '1px solid var(--code-faint)', borderRadius: '5px' },
         '.cm-button': { height: '26px', margin: '2px 4px 2px 0', padding: '0 9px', fontSize: '12px', color: 'var(--code-text)', backgroundImage: 'none', backgroundColor: 'var(--code-background)', border: '1px solid var(--code-line)', borderRadius: '5px' },
         '.cm-button:active': { backgroundImage: 'none', backgroundColor: 'var(--code-active)' },
-        '.cm-panel.cm-gotoLine': { padding: '6px 8px' }
+        '.cm-panel.cm-gotoLine': { padding: '6px 8px' },
+        '.cm-tooltip': { color: 'var(--code-text)', backgroundColor: 'var(--code-panel)', border: '1px solid var(--code-line)', borderRadius: '5px' },
+        '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: 'inherit', fontSize: '12px', maxHeight: '11em' },
+        '.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': { color: 'var(--code-text)', backgroundColor: 'var(--code-selection)' }
     };
 
     const api = { create, fileType, languageFor, readLines, indentation, difference };

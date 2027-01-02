@@ -624,7 +624,7 @@ function refresh() {
     $('#terminal-stack').hidden = terminals < 2;
     const canvasTerminals = [...selection].filter(id => findCard(id) && !isPinned(id)), bundle = bundleOf(canvasTerminals[0]);
     $('#terminal-bundle').hidden = canvasTerminals.length < 2 || (!!bundle && canvasTerminals.every(id => bundleOf(id) === bundle));
-    $('#focus-toggle').disabled = !findCard(selected) && !terminals && !(websitesLive() && isWebsite(findItem(selected)) && !isPinned(selected));
+    $('#focus-toggle').disabled = !findCard(selected) && !terminals && !(canFocus(findItem(selected)) && !isPinned(selected));
     $('#focus-toggle').title = terminals > 1 ? 'Show the selected terminals in a split view (Ctrl+Shift+F)' : 'Focus the selected terminal (Ctrl+Shift+F)';
     renderWorkspaceName();
     renderTerminalSwitcher();
@@ -701,8 +701,8 @@ function pointerOnElement(event, id, handle) {
     if (isPinned(id) && !event.shiftKey) return dragPinned(event, id, handle);
     if (focused) return;
     if (event.shiftKey) { event.preventDefault(); select(id, { additive: true }); return; }
-    // A bundled folder card moves like a bundled terminal: within its bundle or out of it.
-    if (isBundled(id) && isExplorer(findItem(id))) return dragBundled(event, id, handle);
+    // A bundled folder or editor card moves like a bundled terminal: within its bundle or out of it.
+    if (isBundled(id) && bundlesAsItem(findItem(id))) return dragBundled(event, id, handle);
     startMove(event, id, handle);
 }
 // What moves with the selection: grouped elements, everything inside a moved frame, and free line ends.
@@ -728,10 +728,10 @@ function startMove(event, id, handle, onMoved) {
     const bounds = Geometry.unionBounds(rects.map(boundsOf)), targets = bounds ? snapTargets([...rects, ...lines].map(e => e.id)) : [];
     // A lone terminal or website dropped on the dock is pinned there instead of moved.
     const lone = rects.length === 1 && !lines.length ? rects[0] : null;
-    const docking = lone && (lone.type === 'terminal' || isWebsite(lone)) ? lone.id : null;
-    const joining = lone && (lone.type === 'terminal' || isExplorer(lone)) ? lone.id : null;
+    const docking = lone && (lone.type === 'terminal' || pinsAsItem(lone)) ? lone.id : null;
+    const joining = lone && (lone.type === 'terminal' || bundlesAsItem(lone)) ? lone.id : null;
     const frames = frameFitter(rects.map(e => e.id));
-    // A terminal or folder card dropped on another joins that one's bundle, or starts one with it.
+    // A terminal, folder card, or editor card dropped on another joins that one's bundle, or starts one with it.
     let drop = null, join = null;
     beginDrag(handle, event, (dx, dy, e) => {
         const snap = bounds ? snapMoveOffset({ ...bounds, x: bounds.x + dx / z, y: bounds.y + dy / z }, targets, e) : { x: 0, y: 0 };
@@ -1009,6 +1009,8 @@ function zoom(factor, point = { x: viewport.clientWidth / 2, y: viewport.clientH
     cam.y = Math.max(-100000, Math.min(100000, point.y - (point.y - cam.y) * z / cam.z));
     cam.z = z; renderCamera(); changed();
 }
+// Items that Focus shows as well as terminals.
+const canFocus = item => isEditor(item) || isExplorer(item) || (websitesLive() && isWebsite(item));
 // Focus shows one terminal across the canvas area, or a split view of several. `panes` starts a split
 // view of those terminals, in that order, with `id` the one to type in; fewer than two ends it. Without
 // `panes`, a split view stays while `id` is one of its terminals.
@@ -1028,7 +1030,10 @@ function setFocus(id, { type = true, panes = null } = {}) {
     renderCamera(); renderStyleToolbar();
     if (id) {
         select(id, { type });
-        if (type && isWebsite(findItem(id))) enterWebsite(findItem(id));
+        const item = type && findItem(id);
+        if (isWebsite(item)) enterWebsite(item);
+        else if (isEditor(item)) enterEditor(item);
+        else if (isExplorer(item)) enterExplorer(item);
     } else if (revealOnReturn) {
         const card = findCard(revealOnReturn);
         revealOnReturn = null;
@@ -1046,7 +1051,7 @@ function toggleFocus() {
     // Pinned terminals stay in the dock; Focus and the split view show canvas terminals.
     const terminals = [...selection].map(findCard).filter(card => card && !isPinned(card.id));
     if (terminals.length < 2) {
-        if (!isPinned(selected) && (findCard(selected) || (websitesLive() && isWebsite(findItem(selected))))) setFocus(selected);
+        if (!isPinned(selected) && (findCard(selected) || canFocus(findItem(selected)))) setFocus(selected);
         return;
     }
     if (terminals.length > SPLIT_LIMIT) return toast('A split view shows up to four terminals. Select fewer, then try again.');
@@ -1070,9 +1075,9 @@ function renderFocus() {
     $('#exit-focus').hidden = !focused;
     $('#split-layout').hidden = !layout;
     for (const item of workspace.items) {
-        if (!isWebsite(item)) continue;
+        if (!isWebsite(item) && !isEditor(item) && !isExplorer(item)) continue;
         itemViews.get(item.id)?.element.classList.toggle('focused', item.id === focused);
-        renderWebsite(item);
+        renderItem(item);
     }
     for (const { id } of workspace.cards) {
         const s = sessions.get(id);
@@ -1171,8 +1176,10 @@ let dockDividers = [], dockGhosts = new Map(), dockShown = 0;
 let draggedDockTab = null;
 const dockTabs = new Map();
 // What a board can pin. Only terminals share a pane as tabs.
-const dockable = board => [...board.cards, ...board.items.filter(isWebsite)];
-const dockTitle = e => (isWebsite(e) ? websiteLabel(e.text) : e.title);
+// Items that can be pinned beside the canvas, as terminals can.
+const pinsAsItem = item => isWebsite(item) || isEditor(item) || isExplorer(item);
+const dockable = board => [...board.cards, ...board.items.filter(pinsAsItem)];
+const dockTitle = e => (isWebsite(e) ? websiteLabel(e.text) : isEditor(e) || isExplorer(e) ? editorName(e.text) : e.title);
 const isPinned = id => !!id && !!Geometry.dockPane(dock?.layout, id);
 // The dock's width in pixels: its share of the board area, leaving room for both the dock and the canvas.
 function dockPixels(state = dock, total = $('#board-area').clientWidth) {
@@ -1212,14 +1219,14 @@ function renderDock({ keep = false } = {}) {
         // Moving an element blurs it; typing continues in the terminal it was in.
         if (moved && !s.element.hidden && focusInside === s.element && s.status === 'running') s.terminal?.focus();
     }
-    for (const item of workspace.items.filter(isWebsite)) {
+    for (const item of workspace.items.filter(pinsAsItem)) {
         const element = itemViews.get(item.id)?.element, pane = layout?.panes.get(item.id);
         if (!element) continue;
         const home = pane ? panel : world;
-        if (element.parentElement !== home) home.append(element);
+        if (element.parentElement !== home) moveItemElement(item, element, home);
         element.classList.toggle('pinned', !!pane);
         if (pane) placeDockCard(element, pane, false);
-        renderWebsite(item);
+        renderItem(item);
     }
     renderDockTabs(layout);
     // Dividers are replaced only when their number changes, so one being dragged stays in place.
@@ -1240,6 +1247,15 @@ function renderDock({ keep = false } = {}) {
     dockShown = width;
     if (ready) { renderCamera(); renderFocus(); }
     requestAnimationFrame(() => { for (const card of workspace.cards) fitTerminal(sessions.get(card.id)); });
+}
+// Moving an element loses how far it was scrolled and blurs it.
+function moveItemElement(item, element, home) {
+    const held = element.contains(document.activeElement) ? document.activeElement : null;
+    const tree = element.querySelector('.explorer-tree'), top = tree?.scrollTop;
+    home.append(element);
+    if (tree) tree.scrollTop = top;
+    settleEditor(item.id);
+    held?.focus({ preventScroll: true });
 }
 function dockTabKeyboard(event, ids, id, activate) {
     const index = ids.indexOf(id), delta = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
@@ -1404,10 +1420,10 @@ function dockDivider() {
     });
     return divider;
 }
-// Pins terminal or website `id` on `side` of pinned card `target`, or below the whole dock. One in
+// Pins terminal or item `id` on `side` of pinned card `target`, or below the whole dock. One in
 // Focus or the split view leaves it first, since those views show only what is on the canvas.
 function pinTerminal(id, target = null, side = 'bottom') {
-    if (!ready || boardBusy() || !(findCard(id) || isWebsite(findItem(id)))) return false;
+    if (!ready || boardBusy() || !(findCard(id) || pinsAsItem(findItem(id)))) return false;
     const layout = Geometry.dockInsert(dock?.layout || null, id, target, side);
     if (Geometry.dockDepth(layout) > Geometry.DOCK_DEPTH) { toast('The dock cannot be split any further there.'); return false; }
     if (focused === id || split?.cardIds.includes(id)) setFocus(null);
@@ -1534,15 +1550,15 @@ function pruneCanvasDock(dock, cardIds) {
     for (const id of Geometry.dockTerminals(layout)) if (!available.has(id)) layout = Geometry.dockRemove(layout, id);
     return layout ? { ...dock, layout } : null;
 }
-// Takes websites that are gone out of the dock.
+// Takes items that are gone out of the dock.
 function pruneDock() {
     const next = pruneCanvasDock(dock, dockable(workspace).map(card => card.id));
     if (next?.layout === dock?.layout) return;
     dock = next;
     renderDock({ keep: true });
 }
-// How a dock is saved. Versions without website cards reject a dock with anything but terminals, so
-// `dock` holds only those, and `websiteDock` the whole dock when a website is pinned.
+// How a dock is saved. Older versions reject a dock with anything but terminals, so `dock` holds only
+// those, and `websiteDock` the whole dock when a website, editor, or folder card is pinned.
 function docksForFile(whole, cardIds) {
     const terminals = pruneCanvasDock(whole, cardIds);
     return { ...(terminals ? { dock: terminals } : {}), ...(whole && terminals?.layout !== whole.layout ? { websiteDock: whole } : {}) };
@@ -3866,8 +3882,8 @@ async function applyBrowserLayout(command, epoch) {
             // Bundles are shared layout; a terminal the browser bundled leaves this desktop's dock.
             const bundled = new Set(Geometry.validBundles(canvas.bundles, canvas.cardIds || []).concat(canvas.folderBundles || []).flatMap(bundleMembers));
             const cardIds = (canvas.cardIds || []).filter(id => !bundled.has(id));
-            const websites = (board.items || []).filter(item => isWebsite(item) && canvas.itemIds?.includes(item.id)).map(item => item.id);
-            const whole = pruneCanvasDock(previous?.websiteDock || previous?.dock, [...cardIds, ...websites]);
+            const items = (board.items || []).filter(item => pinsAsItem(item) && canvas.itemIds?.includes(item.id) && !bundled.has(item.id)).map(item => item.id);
+            const whole = pruneCanvasDock(previous?.websiteDock || previous?.dock, [...cardIds, ...items]);
             Object.assign(canvas, { dock: null, websiteDock: null }, docksForFile(whole, cardIds));
         }
         board.activeCanvas = board.canvases.some(canvas => canvas.id === current.activeCanvas) ? current.activeCanvas : board.canvases[0].id;
