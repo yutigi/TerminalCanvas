@@ -24,17 +24,16 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// for `<os>-<arch>-<bundle type>` first, then `<os>-<arch>`. `windows-x86_64` stays on the
 /// installer for copies that predate the portable target; the portable folder asks for
 /// `windows-x86_64-portable` by name.
-const UPDATABLE: [(&str, &str, &[&str]); 6] = [
+const UPDATABLE: [(&str, &str, &[&str]); 5] = [
     ("x64", "-setup.exe", &["windows-x86_64-nsis", "windows-x86_64"]),
     ("x64", "_portable.zip", &["windows-x86_64-portable"]),
     ("aarch64", ".app.tar.gz", &["darwin-aarch64-app", "darwin-aarch64"]),
-    ("x64", ".app.tar.gz", &["darwin-x86_64-app", "darwin-x86_64"]),
     ("amd64", ".AppImage", &["linux-x86_64-appimage", "linux-x86_64"]),
     ("amd64", ".deb", &["linux-x86_64-deb"]),
 ];
 
 /// Downloads for a first install, which the updater doesn't use.
-const DOWNLOADS: [(&str, &str); 2] = [("aarch64", ".dmg"), ("x64", ".dmg")];
+const DOWNLOADS: [(&str, &str); 1] = [("aarch64", ".dmg")];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
@@ -300,20 +299,20 @@ mod tests {
     #[test]
     fn a_release_needs_every_package_and_its_signature() {
         let fixture = Fixture::new("missing-image");
-        std::fs::remove_file(fixture.0.join(package_name("9.9.9", "x64", ".dmg"))).unwrap();
+        std::fs::remove_file(fixture.0.join(package_name("9.9.9", "aarch64", ".dmg"))).unwrap();
         let error = assemble(&key(TEST_KEY), &fixture.options(), "9.9.9").unwrap_err();
-        assert!(error.contains("_x64.dmg is missing"), "{error}");
+        assert!(error.contains("_aarch64.dmg is missing"), "{error}");
 
         let fixture = Fixture::new("missing-signature");
-        let name = package_name("9.9.9", "amd64", ".deb");
-        std::fs::remove_file(fixture.0.join("platform-5").join(format!("{name}.sig"))).unwrap();
+        let name = package_name("9.9.9", "amd64", ".deb.sig");
+        std::fs::remove_file(find(&fixture.0, &name).unwrap()).unwrap();
         let error = assemble(&key(TEST_KEY), &fixture.options(), "9.9.9").unwrap_err();
         assert!(error.contains(".deb.sig is missing"), "{error}");
 
         // The portable zip is an updater package now, so it needs its signature too.
         let fixture = Fixture::new("missing-portable-signature");
-        let name = package_name("9.9.9", "x64", "_portable.zip");
-        std::fs::remove_file(fixture.0.join("platform-1").join(format!("{name}.sig"))).unwrap();
+        let name = package_name("9.9.9", "x64", "_portable.zip.sig");
+        std::fs::remove_file(find(&fixture.0, &name).unwrap()).unwrap();
         let error = assemble(&key(TEST_KEY), &fixture.options(), "9.9.9").unwrap_err();
         assert!(error.contains("_portable.zip.sig is missing"), "{error}");
 
@@ -336,6 +335,12 @@ mod tests {
         assert_eq!(manifest, expected);
         assert_eq!(files.len(), UPDATABLE.len() * 2 + DOWNLOADS.len());
         assert!(files.iter().all(|(name, _)| !name.contains(' ')));
+        let disk_images: Vec<_> = files
+            .iter()
+            .map(|(name, _)| name)
+            .filter(|name| name.ends_with(".dmg"))
+            .collect();
+        assert_eq!(disk_images, ["Terminal-Canvas_9.9.9_aarch64.dmg"]);
         for name in [
             "Terminal-Canvas_9.9.9_x64_portable.zip",
             "Terminal-Canvas_9.9.9_x64_portable.zip.sig",

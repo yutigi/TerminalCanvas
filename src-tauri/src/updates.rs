@@ -1078,7 +1078,7 @@ mod tests {
             tc_core::portable::UPDATER_TARGET,
             "windows-x86_64",
             "darwin-aarch64-app",
-            "darwin-x86_64-app",
+            "darwin-aarch64",
             "linux-x86_64-appimage",
             "linux-x86_64-deb",
             "linux-x86_64",

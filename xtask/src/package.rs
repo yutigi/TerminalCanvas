@@ -29,10 +29,9 @@ enum Os {
 }
 
 /// The targets we ship, and the name each one's packages use for the architecture.
-const TARGETS: [(&str, Os, &str); 4] = [
+const TARGETS: [(&str, Os, &str); 3] = [
     ("x86_64-pc-windows-msvc", Os::Windows, "x64"),
     ("aarch64-apple-darwin", Os::Mac, "aarch64"),
-    ("x86_64-apple-darwin", Os::Mac, "x64"),
     ("x86_64-unknown-linux-gnu", Os::Linux, "amd64"),
 ];
 
@@ -80,8 +79,6 @@ fn host_target() -> Option<&'static str> {
         Some("x86_64-pc-windows-msvc")
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("aarch64-apple-darwin")
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        Some("x86_64-apple-darwin")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some("x86_64-unknown-linux-gnu")
     } else {
@@ -435,10 +432,11 @@ mod tests {
 
     #[test]
     fn options_name_a_shipped_target_and_whether_to_sign_for_the_updater() {
-        let options = Options::parse(&args(&["--target", "x86_64-apple-darwin", "--updater"])).unwrap();
-        assert_eq!((options.os, options.arch, options.updater), (Os::Mac, "x64", true));
+        let options = Options::parse(&args(&["--target", "aarch64-apple-darwin", "--updater"])).unwrap();
+        assert_eq!((options.os, options.arch, options.updater), (Os::Mac, "aarch64", true));
         assert_eq!(Options::windows().target, "x86_64-pc-windows-msvc");
         assert!(!Options::windows().updater);
+        assert!(Options::parse(&args(&["--target", "x86_64-apple-darwin"])).is_err());
         assert!(Options::parse(&args(&["--target", "aarch64-unknown-linux-gnu"])).is_err());
         assert!(Options::parse(&args(&["--target"])).is_err());
         assert!(Options::parse(&args(&["--sign"])).is_err());

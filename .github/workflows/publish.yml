@@ -114,10 +114,8 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          - os: macos-latest
+          - os: macos-15
             target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
           # The oldest supported runner, so the AppImage runs on older glibc versions too.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -176,12 +174,14 @@ jobs:
           ref: ${{ needs.verify.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Read release metadata tooling from the workflow revision
+      - name: Read release tooling from the workflow revision
         env:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/publish-workflow/scripts"
           git show "$WORKFLOW_SHA:scripts/release-metadata.py" > "$RUNNER_TEMP/publish-workflow/scripts/release-metadata.py"
+          # Keep the required packages in sync with this workflow when retrying older tags.
+          git show "$WORKFLOW_SHA:xtask/src/release.rs" > xtask/src/release.rs
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
