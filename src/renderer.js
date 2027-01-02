@@ -1871,23 +1871,26 @@ const previews = window.TerminalCanvasPreviews;
 const previewDownloads = previews.downloadCache();
 const previewLayouts = { smart: 'Smart', strip: 'Filmstrip', rail: 'Side rail', spotlight: 'Spotlight' };
 const PREVIEW_PREFS_KEY = 'terminal-canvas.previews.v1';
-let previewLayout = 'smart', showWebPreviewShortcuts = false;
+let previewLayout = 'smart', showWebPreviewShortcuts = false, showThumbnails = true;
 try {
     const prefs = JSON.parse(window.localStorage.getItem(PREVIEW_PREFS_KEY));
     if (Object.hasOwn(previewLayouts, prefs?.layout)) previewLayout = prefs.layout;
     showWebPreviewShortcuts = prefs?.internet === true;
+    showThumbnails = prefs?.thumbnails !== false;
 } catch { /* Keep web links out of the preview gallery if preferences are unavailable. */ }
 
 function renderPreviewSettings() {
     $('#preview-layout-state').textContent = previewLayouts[previewLayout];
     $('#preview-internet').checked = showWebPreviewShortcuts;
+    $('#preview-thumbnails').checked = showThumbnails;
     for (const layout of Object.keys(previewLayouts)) {
         $('#preview-' + layout).setAttribute('aria-pressed', String(layout === previewLayout));
     }
 }
 
 function savePreviewSettings() {
-    try { window.localStorage.setItem(PREVIEW_PREFS_KEY, JSON.stringify({ layout: previewLayout, internet: showWebPreviewShortcuts })); }
+    const prefs = { layout: previewLayout, internet: showWebPreviewShortcuts, thumbnails: showThumbnails };
+    try { window.localStorage.setItem(PREVIEW_PREFS_KEY, JSON.stringify(prefs)); }
     catch { /* Apply for this window. */ }
     renderPreviewSettings();
 }
@@ -1907,6 +1910,11 @@ for (const layout of Object.keys(previewLayouts)) {
 $('#preview-internet').onchange = () => {
     showWebPreviewShortcuts = $('#preview-internet').checked;
     if (!showWebPreviewShortcuts) previewDownloads.clear();
+    savePreviewSettings();
+    for (const session of sessions.values()) session.gallery?.reset();
+};
+$('#preview-thumbnails').onchange = () => {
+    showThumbnails = $('#preview-thumbnails').checked;
     savePreviewSettings();
     for (const session of sessions.values()) session.gallery?.reset();
 };
@@ -1940,7 +1948,7 @@ $('#terminal-image-auto-setting').onclick = () => {
 // remote snapshots all retain their original text and coordinates.
 function terminalGallery(session) {
     const { terminal, card } = session;
-    const { visibleImages, galleryBounds } = window.TerminalCanvasImageLinks;
+    const { visibleImages, galleryBounds, localImage, fileName } = window.TerminalCanvasImageLinks;
     const screen = terminal.element.querySelector('.xterm-screen');
     const gallery = document.createElement('div');
     gallery.className = 'terminal-gallery';
@@ -1953,7 +1961,7 @@ function terminalGallery(session) {
     for (const type of ['mousedown', 'mouseup', 'click', 'dblclick']) {
         gallery.addEventListener(type, event => event.stopPropagation());
     }
-    let visible = false, timer, directory;
+    let visible = false, timer, directory, loading = false;
     let entries = new Map();
     close.onclick = () => {
         for (const item of entries.values()) item.dismissed = true;
@@ -1961,8 +1969,10 @@ function terminalGallery(session) {
         terminal.focus();
     };
 
+    const shownItems = () => [...entries.values()].filter(item => !item.dismissed).slice(-3);
+
     function paint() {
-        const shown = [...entries.values()].filter(item => !item.dismissed).slice(-3);
+        const shown = shownItems();
         gallery.hidden = !shown.length;
         if (!shown.length) {
             gallery.replaceChildren();
@@ -1977,17 +1987,39 @@ function terminalGallery(session) {
         }
     }
 
+    // Read one local image at a time. Every other file, and anything on the web, still needs a click.
+    async function loadThumbnails() {
+        if (loading || !visible || !showThumbnails) return;
+        const item = shownItems().reverse().find(item => item.wanted);
+        if (!item) return;
+        loading = true;
+        item.wanted = false;
+        const current = () => showThumbnails && !item.dismissed && entries.get(item.path) === item;
+        try {
+            const { image } = await invoke('open-link', { id: card.id, imagePath: item.path, automatic: true });
+            const thumbnail = current() && await previews.thumbnail(image);
+            if (thumbnail && current()) item.button.replaceChildren(thumbnail, item.label);
+        } catch {
+            // The icon stays. A program can print a path before it finishes writing the file, so try
+            // again a few times; a click still explains what is wrong.
+            const delay = [1200, 5000, 15000][item.attempts++];
+            if (delay && current()) setTimeout(() => { item.wanted = true; void loadThumbnails(); }, delay);
+        } finally {
+            loading = false;
+            void loadThumbnails();
+        }
+    }
+
     function shortcut(path) {
-        // Visible terminal output only provides labels. File and network access starts on click.
         const button = document.createElement('button');
         button.className = 'terminal-gallery-item';
         button.title = path;
         button.innerHTML = icon('image');
         const label = document.createElement('span');
-        label.textContent = path.split(/[?#]/)[0].split(/[\\/]/).at(-1);
+        label.textContent = fileName(path);
         button.setAttribute('aria-label', 'Preview ' + label.textContent);
         button.append(label);
-        const item = { button };
+        const item = { path, button, label, wanted: localImage(path), attempts: 0 };
         button.onclick = event => {
             if (event.isTrusted && entries.get(path) === item && !item.dismissed) {
                 void showTerminalImage(event, session, path, true);
@@ -2001,7 +2033,7 @@ function terminalGallery(session) {
         if (!visible || !showPreviewGallery || !session.placeholder.hidden || !screen.clientWidth) return;
         const cwd = session.cwd || card.cwd;
         const next = new Map();
-        for (const { path, row } of visibleImages(terminal, showWebPreviewShortcuts)) {
+        for (const { path, row } of visibleImages(terminal, showWebPreviewShortcuts, cwd)) {
             const item = (directory === cwd && entries.get(path)) || shortcut(path);
             item.row = row;
             next.set(path, item);
@@ -2009,6 +2041,7 @@ function terminalGallery(session) {
         directory = cwd;
         entries = next;
         paint();
+        void loadThumbnails();
     }
     function schedule() {
         if (visible && showPreviewGallery && !timer) timer = setTimeout(refreshGallery, 100);

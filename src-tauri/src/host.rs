@@ -965,8 +965,11 @@ impl Host {
             "open-link" if payload.is_some_and(Value::is_object) => {
                 use crate::image_preview::Preview;
 
-                if field(payload, "automatic").and_then(Value::as_bool) == Some(true) {
-                    return Err("Click the terminal path or URL to preview the file.".into());
+                // A thumbnail the renderer asks for without a click. Only local images qualify.
+                let automatic = field(payload, "automatic").and_then(Value::as_bool) == Some(true);
+                let internet = field(payload, "internet").and_then(Value::as_bool) == Some(true);
+                if automatic && internet {
+                    return Err(crate::image_preview::NEEDS_CLICK.into());
                 }
                 let reference = field(payload, "imagePath")
                     .and_then(Value::as_str)
@@ -995,13 +998,13 @@ impl Host {
                         )
                     })
                     .await?;
-                let preview = if field(payload, "internet").and_then(Value::as_bool) == Some(true) {
+                let preview = if internet {
                     crate::web_preview::fetch(reference).await?
                 } else {
                     let reference = reference.to_owned();
                     let home = self.home.clone();
                     tokio::task::spawn_blocking(move || {
-                        crate::image_preview::read(&reference, Path::new(&cwd), Path::new(&home))
+                        crate::image_preview::read(&reference, Path::new(&cwd), Path::new(&home), automatic)
                     })
                     .await
                     .map_err(message)??

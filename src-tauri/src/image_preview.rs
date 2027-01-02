@@ -10,6 +10,7 @@ use tc_core::assets::{IMAGE_BYTES, detect_image};
 
 const INVALID_PATH: &str = "Only local file paths can be previewed.";
 const INVALID_TYPE: &str = "Only PNG, JPEG, GIF, WebP, Markdown and supported video files can be previewed.";
+pub const NEEDS_CLICK: &str = "Click the terminal path or URL to preview the file.";
 const INVALID_SIZE: &str = "Images must be between 1 byte and 15 MB.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,16 +81,19 @@ impl Kind {
             }
             Self::Image => {
                 let image = detect_image(&bytes).map_err(|error| error.to_string())?;
-                if from_web {
-                    let size = imagesize::blob_size(&bytes).map_err(|_| INVALID_TYPE)?;
-                    if size.width.saturating_mul(size.height) > 24_000_000 {
-                        return Err("Web image previews must be no larger than 24 megapixels.".into());
-                    }
+                if from_web && !decodes_cheaply(&bytes)? {
+                    return Err("Web image previews must be no larger than 24 megapixels.".into());
                 }
                 Ok(Preview::Image(data_uri(image.mime(), &bytes)))
             }
         }
     }
+}
+
+/// Limits what the webview decodes from the web, and from local files nobody clicked.
+fn decodes_cheaply(bytes: &[u8]) -> Result<bool, String> {
+    let size = imagesize::blob_size(bytes).map_err(|_| INVALID_TYPE)?;
+    Ok(size.width.saturating_mul(size.height) <= 24_000_000)
 }
 
 fn data_uri(mime: &str, bytes: &[u8]) -> String {
@@ -201,9 +205,14 @@ fn read_error(error: io::Error) -> String {
     }
 }
 
-pub fn read(reference: &str, cwd: &Path, home: &Path) -> Result<Preview, String> {
+/// Reads a local file to preview. Terminal output alone can ask for an `automatic` preview, so those
+/// are limited to images small enough to decode as a thumbnail; everything else needs a click.
+pub fn read(reference: &str, cwd: &Path, home: &Path, automatic: bool) -> Result<Preview, String> {
     let path = local_file(reference, cwd, home)?;
     let format = kind(&path)?;
+    if automatic && format != Kind::Image {
+        return Err(NEEDS_CLICK.into());
+    }
     let path = fs::canonicalize(path).map_err(read_error)?;
     if !local_path(&path, true) || kind(&path)? != format {
         return Err(INVALID_PATH.into());
@@ -223,6 +232,9 @@ pub fn read(reference: &str, cwd: &Path, home: &Path) -> Result<Preview, String>
     file.take(format.limit() as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(read_error)?;
+    if automatic && !decodes_cheaply(&bytes)? {
+        return Err("Click the path to preview this large image.".into());
+    }
     format.preview(bytes, false)
 }
 

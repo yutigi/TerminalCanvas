@@ -291,7 +291,7 @@ test('native hyperlink clicks use the validated OS boundary and browser accelera
     await screenshot(h.page, 'links');
 });
 
-test('terminal media opens on click inside the native canvas and Focus view', windows, async t => {
+test('terminal images show thumbnails, and media opens on click inside the native canvas and Focus view', windows, async t => {
     const h = await launch({ clean: true }); t.after(() => h.dispose());
     const folder = await fs.mkdtemp(path.join(root, '.cache', 'terminal-image-'));
     t.after(() => fs.rm(folder, { recursive: true, force: true }));
@@ -324,6 +324,12 @@ test('terminal media opens on click inside the native canvas and Focus view', wi
         await showSample();
         const shortcut = h.page.getByRole('button', { name: `Preview ${filename}`, exact: true });
         await shortcut.waitFor({ state: 'visible' });
+        const thumbnail = shortcut.locator('canvas');
+        await thumbnail.waitFor({ state: 'visible' });
+        assert.ok(await thumbnail.evaluate(el => el.clientHeight > 0 && el.width > 1 && el.getContext('2d').getImageData(el.width / 2, el.height / 2, 1, 1).data[3] === 255));
+        for (const name of ['missing.png', 'sample.webm']) {
+            assert.equal(await h.page.getByRole('button', { name: `Preview ${name}`, exact: true }).locator('canvas').count(), 0);
+        }
         assert.equal(await preview.isVisible(), false);
         assert.equal(await rendered.getAttribute('src'), null);
         assert.deepEqual((await h.state()).links, []);
@@ -363,6 +369,20 @@ test('terminal media opens on click inside the native canvas and Focus view', wi
     assert.match(await dialog.locator('video').getAttribute('src'), /^\/terminal-preview-video\//);
     await key(h.page, 'Escape');
     await dialog.waitFor({ state: 'hidden' });
+
+    // Codex prints only a label over the link. Send one from a real program, through ConPTY.
+    await input(h.page, card.id, `Clear-Host; $e = [char]27; "$e]8;;${pathToFileURL(image).href}$e\\Generated image$e]8;;$e\\"\r`);
+    await until(() => h.page.evaluate(id => {
+        const { terminal } = sessions.get(id), buffer = terminal.buffer.active;
+        return Array.from({ length: terminal.rows }, (_, row) => buffer.getLine(buffer.viewportY + row)?.translateToString(true)).includes('Generated image');
+    }, card.id), 'The linked label was not printed.');
+    await h.page.waitForFunction(uri => {
+        const tiles = [...document.querySelectorAll('.terminal-gallery-item')];
+        return tiles.length === 1 && tiles[0].title === uri && tiles[0].querySelector('canvas')?.clientHeight > 0;
+    }, pathToFileURL(image).href);
+    await screenshot(h.page, 'terminal-image-linked-label');
+    await h.page.evaluate(() => { $('#preview-thumbnails').checked = false; $('#preview-thumbnails').onchange(); });
+    await h.page.waitForFunction(() => document.querySelector('.terminal-gallery-item') && !document.querySelector('.terminal-gallery-item canvas'));
     await input(h.page, card.id, "Write-Output 'IMAGE_PREVIEW_ALIVE'\r");
     await until(async () => hasOutputLine(await h.output(card.id), 'IMAGE_PREVIEW_ALIVE'), 'The source terminal stopped accepting input.');
 });
