@@ -783,6 +783,36 @@ async fn terminal_images_are_read_in_place_with_local_path_type_and_size_checks(
 }
 
 #[tokio::test]
+async fn note_media_previews_do_not_require_a_terminal_id() {
+    let h = Harness::new();
+    // Notes and text labels have no terminal, so their previews omit `id` and
+    // relative paths resolve against the app's home folder.
+    let image = include_bytes!("../../src/assets/icon.png");
+    std::fs::write(h.folder.join("note.png"), image).unwrap();
+    let note = json!({ "imagePath": "note.png" });
+    let result = h.host.command("open-link", Some(&note)).await.unwrap();
+    use base64::Engine;
+    let encoded = result["image"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("data:image/png;base64,")
+        .unwrap();
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.decode(encoded).unwrap(),
+        image
+    );
+
+    // An `id` is still validated when present, and internet fetches never need a directory.
+    let unknown = json!({ "id": "missing-card", "imagePath": "note.png" });
+    assert_eq!(
+        h.host.command("open-link", Some(&unknown)).await.unwrap_err(),
+        "Terminal not found."
+    );
+    let remote = json!({ "imagePath": "https://127.0.0.1/note.png", "internet": true });
+    assert!(h.host.command("open-link", Some(&remote)).await.is_err());
+}
+
+#[tokio::test]
 async fn startup_reports_a_missing_hook_so_users_know_why_nothing_can_open_terminals() {
     let h = Harness::with_hook(true);
     let initial = h.host.command("initialize", None).await.unwrap();
