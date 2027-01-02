@@ -224,7 +224,7 @@ function revealCanvas(canvas, { restoreKeyboard = true } = {}) {
         const item = visibleItems.get(id);
         if (item) {
             const home = item.type === 'line' ? $('#line-layer') : world;
-            if (view.element.parentElement !== home) home.append(view.element);
+            if (view.element.parentElement !== home) { home.append(view.element); settleEditor(id); }
         }
         view.element.style.display = item ? '' : 'none';
     }
@@ -281,6 +281,7 @@ async function deleteCanvas() {
     const running = canvas.board.cards.filter(card => ['running', 'starting'].includes(sessions.get(card.id)?.status)).length;
     if (!await confirmAction(`Delete “${canvas.name}”?`,
         `Its terminals and board items will be removed. ${running ? `${running} running terminal${running === 1 ? '' : 's'} and their child processes will stop. ` : ''}This cannot be undone.`, 'Delete canvas')) return;
+    if (!await releaseEditors(canvas.board.items)) return;
     if (activeCanvas !== canvas || boardBusy() || imageImports || formBusy || duplicateBusy) return;
     canvasMutation = true;
     try {
@@ -295,6 +296,7 @@ async function deleteCanvas() {
         for (const item of canvas.board.items) disposeItem(item.id);
         next.board.name = workspace.name;
         canvasStates.splice(index, 1); canvasExtended = true;
+        forgetClosedEditors();
         canvasPaneTree = remaining?.cardId ? null : remaining;
         revealCanvas(next); pruneLocations(); changed();
     } finally { canvasMutation = false; }

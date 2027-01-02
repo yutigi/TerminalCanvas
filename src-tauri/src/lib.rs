@@ -5,6 +5,7 @@
 
 #[cfg(feature = "e2e")]
 mod e2e;
+mod editors;
 mod endpoint_models;
 pub mod host;
 mod http;
@@ -123,6 +124,10 @@ actions! {
     stop => "stop",
     pick_folder => "pick-folder",
     pick_image => "pick-image",
+    editor_pick => "editor-pick",
+    editor_open => "editor-open",
+    editor_save => "editor-save",
+    editor_check => "editor-check",
     unused_images => "unused-images",
     delete_unused_images => "delete-unused-images",
     open_link => "open-link",
@@ -564,6 +569,10 @@ pub fn run() {
             pick_folder,
             import_image,
             pick_image,
+            editor_pick,
+            editor_open,
+            editor_save,
+            editor_check,
             unused_images,
             delete_unused_images,
             open_link,

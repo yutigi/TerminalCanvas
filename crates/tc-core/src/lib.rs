@@ -55,6 +55,7 @@ pub mod session;
 pub mod skills;
 pub mod ssh_pair;
 pub mod styles;
+pub mod text_files;
 pub mod titles;
 pub mod websites;
 pub mod workspace;

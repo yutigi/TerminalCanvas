@@ -117,13 +117,13 @@ impl Platform for TauriPlatform {
         result
     }
 
-    fn open_file(&self, title: &'static str, kind: FileKind) -> BoxFuture<Option<PathBuf>> {
+    fn open_file(&self, title: &'static str, kind: FileKind, folder: Option<PathBuf>) -> BoxFuture<Option<PathBuf>> {
         #[cfg(feature = "e2e")]
         if let Some(run) = self.app.try_state::<crate::e2e::TestRun>() {
             run.dialogs
                 .lock()
                 .unwrap()
-                .push(serde_json::json!({"kind":format!("{kind:?}"), "title":title}));
+                .push(serde_json::json!({"kind":format!("{kind:?}"), "title":title, "default":folder}));
             // An explicit queued null cancels; with no queued choice, keep the real dialog
             // available for manual checks in an isolated profile.
             if let Some(chosen) = run.choices.lock().unwrap().pop_front() {
@@ -131,14 +131,18 @@ impl Platform for TauriPlatform {
             }
         }
         let (callback, result) = chosen();
-        let dialog = match kind {
+        let mut dialog = match kind {
             FileKind::Workspace => self
                 .dialog(title)
                 .add_filter("Terminal Canvas workspace", &["terminalcanvas", "json"]),
             FileKind::Image => self
                 .dialog(title)
                 .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]),
+            FileKind::Text => self.dialog(title),
         };
+        if let Some(folder) = folder {
+            dialog = dialog.set_directory(folder);
+        }
         dialog.pick_file(callback);
         result
     }

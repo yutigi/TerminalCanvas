@@ -27,7 +27,7 @@ cargo run -p terminal-canvas
 
 `npm start` also launches the Rust application. Build the hook before the first launch so shell
 integration can capture sessions. `build.rs` copies the pinned xterm files from `node_modules`
-into ignored `src/vendor/`; if dependencies are missing, it asks you to run `npm ci`.
+and the CodeMirror editor into ignored `src/vendor/`; if dependencies are missing, it asks you to run `npm ci`.
 No Tauri CLI or browser preview server is needed for the development loop. AI tools must already
 be installed on PATH and authenticated; Terminal Canvas does not install or sign in to them.
 On Windows, a tool installed while the app is open is found by terminals started afterwards; stop
@@ -301,6 +301,27 @@ The left canvas toolbar adds items around your terminals. Click to place an item
 - **Delete** or **Backspace** removes selected board items. Terminals are only removed with their close button, which stops running shells safely.
 
 Line styles and fonts other than the size choices are not configurable.
+
+### Editor cards
+
+An editor card shows one text file, for reading and small edits beside the terminal or agent that works on it. Choose
+**Open file** in the left toolbar, right-click empty canvas, or click the **Open file** button beside the folder in a
+terminal's header, which starts in that terminal's current folder. Opening a file that is already open goes to its card.
+
+- The editor has syntax highlighting, line numbers, its own undo history, and find and replace (**Ctrl + F**).
+- **Ctrl + S** (**Command + S** on macOS) saves the file while the keyboard is in its card. A dot after the name marks
+  unsaved changes. Closing the card, its canvas, the workspace, or the app asks whether to save them first.
+- If the file changes on disk, the card reloads it. If you have unsaved changes, it asks whether to keep your version
+  or reload, and a save never replaces a version you have not seen. Undo brings back text that a reload you chose discarded.
+- Saving keeps the file's encoding, byte order mark, and line endings, mixed ones included, and replaces the file in one step.
+  UTF-8 files, and UTF-16 files with a byte order mark, up to 5 MB can be opened. Other files are refused with a message.
+- The workspace saves the file's path and your place in it, never its text. After you open a workspace or restart the app, select **Open file**
+  in the card to read the file again: a workspace from someone else cannot open files by itself.
+- Keys typed in a file stay there, apart from the app's Ctrl + Shift shortcuts and Ctrl + O. **Ctrl + Shift + E** returns to the canvas,
+  and **Enter** goes into the selected file.
+- Cards move, resize, copy, group, and join frames and canvases like other items. In a browser and over SSH, a card shows its
+  path only. Files on an SSH host cannot be opened.
+- Unsaved changes are not kept if the app crashes or is ended by force, and Windows does not wait for an answer when you sign out.
 
 ### Website cards
 
@@ -625,6 +646,8 @@ Before the first report, after a failed lookup, or in a PowerShell non-filesyste
 | Ctrl + Shift + N | New terminal |
 | Ctrl + Shift + D | Duplicate selected terminal into a fresh shell |
 | Ctrl + O, outside a terminal | Open workspace |
+| Ctrl/Cmd + S, in an editor card | Save the file |
+| Ctrl/Cmd + F, in an editor card | Find and replace |
 | F12, with a website selected or in use | Inspect the page |
 | Ctrl + T / Ctrl + W, with a website selected or in use | New tab / close the tab |
 | Ctrl + Tab / Ctrl + Shift + Tab, with a website selected or in use | Next / previous tab |
@@ -632,8 +655,8 @@ Before the first report, after a failed lookup, or in a PowerShell non-filesyste
 | Ctrl + Shift + P / Command + Shift + P | Open the terminal switcher, including while typing in a terminal |
 | Ctrl/Cmd + Shift + B | Hide / show sidebar, including inside terminals |
 | Ctrl + Alt + Shift + arrow keys | Move to the nearest terminal in that direction; from a terminal, type in it |
-| Enter, outside a terminal | Type in the selected terminal (a stopped one gets its Start button) |
-| Ctrl + Shift + E | Leave the terminal you are typing in, keeping it selected |
+| Enter, outside a terminal | Type in the selected terminal (a stopped one gets its Start button) or file |
+| Ctrl + Shift + E | Leave the terminal or file you are typing in, keeping it selected |
 | Scroll / two-finger scroll over empty canvas | Zoom at the pointer |
 | Ctrl + scroll (Command on macOS), outside the selected terminal | Zoom at the pointer outside Focus view |
 | Ctrl + scroll over the selected terminal, or in Focus | Change that terminal's text size |
@@ -660,7 +683,7 @@ The keyboard is either on the canvas or typing in one terminal. A terminal you t
 every key except the app's Ctrl + Shift shortcuts, Ctrl + Alt + Shift + arrow keys among them, so
 shells and full-screen programs keep Alt + arrow keys and Ctrl + Shift + arrow keys.
 
-Ctrl + S and Ctrl + O go to the terminal you type in. Ctrl + S never saves the workspace, so use the **Save workspace** button to save a file. In Claude Code,
+Ctrl + S and Ctrl + O go to the terminal you type in. In an editor card, Ctrl + S saves that card's file. Ctrl + S never saves the workspace: use the **Save workspace** button. In Claude Code,
 **Ctrl + X** then **Ctrl + S** sends your message now instead of leaving it in the queue, and
 **Ctrl + O** shows the transcript.
 
@@ -728,7 +751,7 @@ Images are copied into `%APPDATA%/terminal-canvas/assets/` under a SHA-256 conte
 
 Images stay in the assets folder after you remove them from the board. Choose **Clean up images** in the same menu to delete the ones that the current workspace, its undo history, and copied items no longer use; it shows how many and how much space first, and asks before deleting. Workspace files you saved earlier that are not portable copies show deleted images as *Image unavailable*, so export portable copies of layouts you want to keep before cleaning up.
 
-Workspace format version 3 stores nested groups, item colors, and text sizes. Files in format 1 (version 0.1) and format 2 open unchanged and are saved as format 3. Earlier versions of Terminal Canvas cannot open format 3 files. Website cards are stored as sticky notes with a `website` mark, so format 3 versions without website cards show the address as a note, and drop the mark if they save the workspace. The part of a note or label past 10,000 characters is stored in a separate `moreText` field. Versions without it open the workspace and show the first 10,000 characters, and drop the rest if they save the workspace.
+Workspace format version 3 stores nested groups, item colors, and text sizes. Files in format 1 (version 0.1) and format 2 open unchanged and are saved as format 3. Earlier versions of Terminal Canvas cannot open format 3 files. Website cards are stored as sticky notes with a `website` mark, so format 3 versions without website cards show the address as a note, and drop the mark if they save the workspace. Editor cards are stored the same way, with an `editor` mark and the file's path as the text. The part of a note or label past 10,000 characters is stored in a separate `moreText` field. Versions without it open the workspace and show the first 10,000 characters, and drop the rest if they save the workspace.
 
 Restored cards are stopped until explicitly started, both on reopening the app and when importing a workspace. Cards with a captured AI session ID offer **Resume session**, which starts a new shell in the session folder and runs `codex resume <UUID>` or `claude --resume <UUID>`. **Start fresh shell** opens a plain shell without running the saved command, retaining the last captured AI ID for a later retry. For a new AI conversation, launch the tool in that shell. Without an ID, **Start terminal** runs the configured launch command. The header also offers a fresh-shell button after a process exits; stop a running shell before using it.
 

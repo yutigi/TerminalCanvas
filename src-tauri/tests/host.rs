@@ -25,6 +25,7 @@ struct FakePlatform {
     closed: AtomicUsize,
     chosen: Mutex<VecDeque<Option<PathBuf>>>,
     defaults: Mutex<Vec<Option<PathBuf>>>,
+    open_folders: Mutex<Vec<Option<PathBuf>>>,
     save_names: Mutex<Vec<String>>,
 }
 impl Platform for FakePlatform {
@@ -38,7 +39,8 @@ impl Platform for FakePlatform {
         let chosen = self.chosen.lock().unwrap().pop_front().flatten();
         Box::pin(async move { chosen })
     }
-    fn open_file(&self, _: &'static str, _: FileKind) -> BoxFuture<Option<PathBuf>> {
+    fn open_file(&self, _: &'static str, _: FileKind, folder: Option<PathBuf>) -> BoxFuture<Option<PathBuf>> {
+        self.open_folders.lock().unwrap().push(folder);
         let chosen = self.chosen.lock().unwrap().pop_front().flatten();
         Box::pin(async move { chosen })
     }
@@ -1125,6 +1127,136 @@ async fn new_workspace_discards_late_events_from_old_processes() {
     h.host.command("autosave", None).await.unwrap();
     assert_eq!(h.read_saved()["cards"], json!([]));
     assert_eq!(h.host.running().await, 0);
+}
+
+#[tokio::test]
+async fn an_editor_card_reads_and_writes_only_files_the_user_opened() {
+    let h = Harness::new();
+    let folder = h.folder.join("source ไฟล์");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (picked, listed) = (folder.join("one two.rs"), folder.join("from workspace.txt"));
+    std::fs::write(&picked, "first\r\n").unwrap();
+    std::fs::write(&listed, "private").unwrap();
+    let path = |file: &PathBuf| file.to_str().unwrap().to_owned();
+    let run = async |action: &str, payload: Value| h.host.command(action, Some(&payload)).await;
+    let save = |file: &PathBuf, text: &str, version: &Value| json!({ "path": path(file), "text": text, "encoding": "UTF-8", "version": version });
+
+    // A workspace that lists a file does not open it, whether the app or a browser saved it.
+    let mut board = create_workspace().to_value();
+    board["items"] = json!([{ "id": "file", "type": "note", "x": 0, "y": 0, "w": 720, "h": 520, "text": path(&listed), "editor": {} }]);
+    run("autosave", board.clone()).await.unwrap();
+    assert_eq!(h.read_saved()["items"][0]["editor"], json!({}));
+    let epoch = h.host.command("initialize", None).await.unwrap()["titleEpoch"].clone();
+    run("remote-layout-save", json!({ "workspace": board, "epoch": epoch }))
+        .await
+        .unwrap();
+    assert_eq!(
+        run("editor-open", json!({ "path": path(&listed) })).await.unwrap(),
+        json!({ "locked": true })
+    );
+    assert_eq!(
+        run("editor-save", save(&listed, "overwritten", &json!("missing")))
+            .await
+            .unwrap_err(),
+        "Open this file in its card first."
+    );
+    assert_eq!(
+        run(
+            "editor-check",
+            json!({ "files": [{ "path": path(&listed), "version": "old" }] })
+        )
+        .await
+        .unwrap(),
+        json!({ "changes": ["same"] }),
+        "nothing is learned about a file that was not opened"
+    );
+    assert_eq!(std::fs::read(&listed).unwrap(), b"private");
+
+    // The picker starts in the terminal's folder, and the file it returns can be read and saved.
+    let card = h.start().await;
+    h.platform.chosen.lock().unwrap().push_back(Some(picked.clone()));
+    let chosen = run("editor-pick", json!({ "id": card["id"] })).await.unwrap();
+    assert_eq!(chosen, json!({ "path": path(&picked) }));
+    assert_eq!(*h.platform.open_folders.lock().unwrap(), [Some(h.folder.clone())]);
+    let file = run("editor-open", chosen).await.unwrap();
+    assert_eq!(
+        (&file["text"], &file["encoding"], &file["readOnly"]),
+        (&json!("first\r\n"), &json!("UTF-8"), &json!(false))
+    );
+    let saved = run("editor-save", save(&picked, "second\r\n", &file["version"]))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&picked).unwrap(), b"second\r\n");
+
+    // A change by another program is reported, and is not overwritten until its version is named.
+    let check = |version: &Value| json!({ "files": [{ "path": path(&picked), "version": version }] });
+    assert_eq!(
+        run("editor-check", check(&saved["version"])).await.unwrap(),
+        json!({ "changes": ["same"] })
+    );
+    std::fs::write(&picked, "theirs").unwrap();
+    assert_eq!(
+        run("editor-check", check(&saved["version"])).await.unwrap(),
+        json!({ "changes": ["changed"] })
+    );
+    let conflict = run("editor-save", save(&picked, "mine", &saved["version"]))
+        .await
+        .unwrap();
+    assert_eq!(conflict["conflict"], true);
+    assert_eq!(std::fs::read(&picked).unwrap(), b"theirs");
+    run("editor-save", save(&picked, "mine", &conflict["version"]))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&picked).unwrap(), b"mine");
+
+    // Opening a listed file from its card is the user's own action.
+    let opened = run("editor-open", json!({ "path": path(&listed), "open": true }))
+        .await
+        .unwrap();
+    assert_eq!(opened["text"], "private");
+    assert_eq!(
+        run("editor-open", json!({ "path": path(&listed) })).await.unwrap()["text"],
+        "private"
+    );
+
+    // Malformed requests, and paths a card may not open by itself.
+    for path in [json!(null), json!("relative.txt"), json!("C:\\a\nb"), json!(1)] {
+        assert_eq!(
+            run("editor-open", json!({ "path": path, "open": true }))
+                .await
+                .unwrap_err(),
+            "Invalid file path."
+        );
+    }
+    #[cfg(windows)]
+    {
+        let share = r"\\server.invalid\share\a.txt";
+        assert_eq!(
+            run("editor-open", json!({ "path": share })).await.unwrap(),
+            json!({ "locked": true })
+        );
+        let refused = run("editor-open", json!({ "path": share, "open": true }))
+            .await
+            .unwrap_err();
+        assert!(refused.starts_with("Files on a network path"), "{refused}");
+    }
+    #[cfg(unix)]
+    assert_eq!(
+        run("editor-open", json!({ "path": r"C:\code\a.txt", "open": true }))
+            .await
+            .unwrap_err(),
+        "This file's path is from another operating system."
+    );
+    h.platform.chosen.lock().unwrap().push_back(None);
+    assert_eq!(
+        run("editor-pick", json!({})).await.unwrap(),
+        json!({ "canceled": true })
+    );
+    assert_eq!(
+        run("editor-pick", json!({ "id": "gone" })).await.unwrap_err(),
+        "Terminal not found."
+    );
+    h.host.command("close", Some(&board)).await.unwrap();
 }
 
 #[tokio::test]

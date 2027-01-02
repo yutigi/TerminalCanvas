@@ -5204,11 +5204,11 @@ test('toolbar preferences ignore invalid storage and survive blocked storage', a
     assert.equal(app.elements.get('#create-toolbar').hidden, true);
     assert.doesNotThrow(() => grip.dispatch('keydown', { key: 'ArrowRight' }));
 });
-test('the toolbar tab follows the nine creation tools and the View menu restores the toolbar', () => {
+test('the toolbar tab follows the ten creation tools and the View menu restores the toolbar', () => {
     const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
     const toolbar = html.match(/<div id="create-toolbar"[\s\S]*?<div class="toolbar-tab">([\s\S]*?)<\/div><\/div>/);
     assert.ok(toolbar, 'the tab is the last child of the toolbar, so the tools keep their order');
-    assert.equal([...toolbar[0].split('<div class="toolbar-tab">')[0].matchAll(/<button/g)].length, 9);
+    assert.equal([...toolbar[0].split('<div class="toolbar-tab">')[0].matchAll(/<button/g)].length, 10);
     assert.match(toolbar[1], /id="create-toolbar-grip"[^>]*aria-label="Move toolbar"[\s\S]*?id="create-toolbar-hide"[^>]*aria-label="Hide toolbar"/);
     assert.match(html, /id="view-menu"[\s\S]*?id="create-toolbar-menu"[^>]*role="menuitemcheckbox"[^>]*aria-controls="create-toolbar"/);
 });
@@ -7762,4 +7762,363 @@ test('new updates announce demos once and can be reopened from the top bar', asy
     reopened.onEvent({ ...update, update: { ...update.update, version: '0.2.4', installable: false } });
     assert.equal(reopened.elements.get('#update-announcement').hidden, false);
     assert.equal(reopened.elements.get('#update-announcement-install').textContent, 'Get the update');
+});
+
+const editorCard = (text, extra = {}) => ({ id: randomUUID(), type: 'note', x: 100, y: 100, w: 720, h: 520, text, editor: {}, ...extra });
+// Boots a board beside a small disk that keeps the host's rules: a path is read only once the user opened
+// it, and a save replaces only the version it names. CodeMirror needs a real browser, so a plain text
+// holder stands in for it; tests/e2e/editors.test.cjs covers the real one.
+async function bootEditors(board, { files = {}, ...options } = {}) {
+    const disk = new Map(), opened = new Set(), picks = [];
+    let versions = 0;
+    const write = (file, text, extra = {}) => disk.set(file, { text, encoding: 'UTF-8', readOnly: false, version: `v${++versions}`, ...extra });
+    for (const [file, text] of Object.entries(files)) write(file, text);
+    const booted = await boot(board, { CodeMirrorModules: {}, ...options, respond(action, payload) {
+        const answer = options.respond?.(action, payload);
+        if (answer) return answer;
+        if (action === 'editor-pick') { const file = picks.shift(); if (file) opened.add(file); return file ? { path: file } : { canceled: true }; }
+        if (action === 'editor-open') {
+            if (payload.open) opened.add(payload.path);
+            if (!opened.has(payload.path)) return { locked: true };
+            return disk.has(payload.path) ? { ...disk.get(payload.path) } : { error: 'This file was not found. It may have been moved or deleted.' };
+        }
+        if (action === 'editor-save') {
+            const current = disk.get(payload.path)?.version || 'missing';
+            if (!opened.has(payload.path)) return { error: 'Open this file in its card first.' };
+            if (current !== payload.version) return { conflict: true, version: current };
+            write(payload.path, payload.text, { encoding: payload.encoding });
+            return { version: disk.get(payload.path).version };
+        }
+        if (action === 'editor-check') return { changes: payload.files.map(file => (!disk.has(file.path) ? file.version === 'missing' ? 'same' : 'missing' : disk.get(file.path).version === file.version ? 'same' : 'changed')) };
+        return undefined;
+    } });
+    const { context } = booted;
+    context.__create = (_modules, { text, readOnly, onChange }) => {
+        const code = { dom: new Element(), text, saved: text, readOnly, undone: null, focused: 0,
+            type(value) { code.text = value; onChange(); }, content: () => ({ text: code.text, mark: code.text }), setSaved(mark) { code.saved = mark; },
+            changed: () => code.text !== code.saved, reload(value, { undoable } = {}) { if (undoable) code.undone = code.text; code.text = code.saved = value; },
+            setReadOnly(value) { code.readOnly = value; }, lineEndings: () => 'LF', place: () => ({ top: 1, line: 1, column: 1 }), settle() {}, find() {},
+            focus() { code.focused++; }, hasFocus: () => false, destroy() { code.destroyed = true; } };
+        return code;
+    };
+    vm.runInContext('window.TerminalCanvasCodeEditor = { create: __create }', context);
+    const run = async code => { const result = await vm.runInContext(code, context); for (let i = 0; i < 6; i++) await flush(); return result; };
+    return {
+        ...booted, disk, write, picks, run,
+        open: async file => { picks.push(file); await run('openEditorFile()'); return vm.runInContext('workspace.items.at(-1)', context); },
+        file: id => vm.runInContext(`editorFiles.get(${JSON.stringify(id)})`, context),
+        view: id => vm.runInContext(`itemViews.get(${JSON.stringify(id)}).file`, context),
+        saves: () => booted.calls.filter(call => call.action === 'editor-save').map(call => call.payload),
+        answer: async button => { assert.equal(booted.elements.get('#confirm-dialog').open, true, 'asks first'); booted.elements.get(`#confirm-${button}`).click(); for (let i = 0; i < 6; i++) await flush(); }
+    };
+}
+const noticeOf = view => (view.notice.hidden ? null : view.notice.children.map(child => child.textContent));
+const press = async (view, label) => { view.notice.children.find(child => child.textContent === label || child.title === label).dispatch('click'); for (let i = 0; i < 6; i++) await flush(); };
+const saveKey = { key: 's', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false };
+
+test('a file opens in an editor card, marks unsaved changes in its title, and saves with Ctrl+S', async () => {
+    const file = 'C:\\code\\ไฟล์ one.js', h = await bootEditors(createWorkspace(), { files: { [file]: 'one\r\n' } });
+    const item = await h.open(file), view = h.view(item.id), code = h.file(item.id).code;
+    assert.deepEqual({ ...item, id: 0, x: 0, y: 0, editor: {} }, { id: 0, type: 'note', x: 0, y: 0, w: 720, h: 520, text: file, editor: {} }, 'only the path and the view are saved');
+    assert.equal(view.name.textContent, 'ไฟล์ one.js');
+    assert.equal(view.state.textContent, 'UTF-8 · LF');
+    assert.equal(code.focused, 1, 'the keyboard moves into a file that was just opened');
+    assert.equal(view.save.disabled, true);
+    code.type('two\r\n');
+    assert.equal(view.name.textContent, 'ไฟล์ one.js ●');
+    assert.equal(view.name.getAttribute('aria-label'), 'ไฟล์ one.js, unsaved changes');
+    const element = vm.runInContext(`itemViews.get(${JSON.stringify(item.id)}).element`, h.context);
+    let prevented = 0;
+    element.dispatch('keydown', { ...saveKey, preventDefault() { prevented++; } });
+    for (let i = 0; i < 6; i++) await flush();
+    assert.equal(prevented, 1);
+    assert.equal(h.disk.get(file).text, 'two\r\n');
+    assert.equal(view.name.textContent, 'ไฟล์ one.js');
+    assert.equal(h.calls.some(call => call.action === 'save'), false, 'the file is saved, not the workspace');
+    assert.equal(h.elements.get('#toast').hidden, true);
+    // Opening the same file again goes to its card.
+    h.picks.push(file); await h.run('openEditorFile()');
+    assert.equal(json(h.context, 'workspace.items.length'), 1);
+    // Outside an editor the shortcut still saves nothing.
+    h.documentListeners.get('keydown')({ ...saveKey, target: new Element(), preventDefault() { prevented++; } });
+    assert.equal(prevented, 1);
+    assert.equal(h.saves().length, 1);
+});
+
+test('a terminal card opens files from its own folder and places the card beside itself', async () => {
+    const board = createWorkspace(), card = createCard({ x: 0, y: 0, w: 660, h: 430 }); board.cards.push(card);
+    const h = await bootEditors(board, { files: { '/p/a.py': 'x' } });
+    h.picks.push('/p/a.py');
+    await h.run(`openEditorFile({ terminal: workspace.cards[0] })`);
+    assert.deepEqual(structuredClone(h.calls.find(call => call.action === 'editor-pick').payload), { id: card.id });
+    const item = json(h.context, 'workspace.items[0]');
+    assert.ok(item.x >= 660 && item.y === 0, JSON.stringify(item));
+    await h.run('openEditorFile()');
+    assert.equal(json(h.context, 'workspace.items.length'), 1, 'canceling the dialog adds nothing');
+});
+
+test('a restored workspace opens its files only when asked, and says why one cannot be opened', async () => {
+    const board = createWorkspace(), kept = editorCard('/p/kept.md', { editor: { top: 3, line: 4, column: 2 } }), gone = editorCard('/p/gone.md');
+    board.items = [kept, gone];
+    const h = await bootEditors(board, { files: { '/p/kept.md': '# Kept' } });
+    await h.run('0');
+    const view = h.view(kept.id), [text, full, actions] = view.message.children;
+    assert.equal(full.textContent, '/p/kept.md');
+    assert.match(text.textContent, /Open this file to read and edit it here/);
+    assert.deepEqual(actions.children.map(button => button.textContent), ['Open file', 'Choose another file…']);
+    assert.equal(h.calls.filter(call => call.payload?.open).length, 0);
+    assert.deepEqual(json(h.context, 'workspaceSnapshot().items'), [kept, gone], 'the saved view position survives');
+    actions.children[0].dispatch('click'); await h.run('0');
+    assert.equal(h.file(kept.id).code.text, '# Kept');
+    assert.equal(view.message.hidden, true);
+    h.view(gone.id).message.children[2].children[0].dispatch('click'); await h.run('0');
+    assert.match(h.view(gone.id).message.children[0].textContent, /was not found/);
+    h.write('/p/other.md', 'other'); h.picks.push('/p/other.md');
+    h.view(gone.id).message.children[2].children[1].dispatch('click'); await h.run('0');
+    assert.equal(json(h.context, 'workspace.items[1].text'), '/p/other.md');
+    assert.equal(h.file(gone.id).code.text, 'other');
+});
+
+test('a file that changes on disk reloads when nothing is unsaved, and otherwise waits for a choice', async () => {
+    const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'one' } });
+    const item = await h.open('/a.js'), view = h.view(item.id), code = h.file(item.id).code;
+    h.write('/a.js', 'agent'); await h.run('checkEditors()');
+    assert.equal(code.text, 'agent');
+    assert.equal(code.undone, null);
+    assert.equal(noticeOf(view), null);
+
+    code.type('mine'); h.write('/a.js', 'agent 2'); await h.run('checkEditors()');
+    assert.equal(code.text, 'mine');
+    assert.deepEqual(noticeOf(view).slice(0, 3), ['This file changed on disk, and you have unsaved changes.', 'Keep my version', 'Reload from disk']);
+    const checks = h.calls.filter(call => call.action === 'editor-open').length;
+    await h.run('checkEditors()');
+    assert.equal(h.calls.filter(call => call.action === 'editor-open').length, checks, 'a version the user was told about is not read again');
+    await press(view, 'Keep my version');
+    assert.equal(noticeOf(view), null);
+    assert.equal(h.disk.get('/a.js').text, 'agent 2', 'keeping a version does not write it');
+    code.type('agent');
+    assert.equal(view.name.textContent, 'a.js ●', 'the text that was opened first is no longer what the file holds');
+    await h.run(`saveEditor(workspace.items[0])`);
+    assert.equal(h.disk.get('/a.js').text, 'agent');
+
+    // Saving over a change that was not seen yet is refused, until the user says so.
+    code.type('mine again'); h.write('/a.js', 'agent 3'); await h.run('saveEditor(workspace.items[0])');
+    assert.equal(h.disk.get('/a.js').text, 'agent 3');
+    assert.deepEqual(noticeOf(view).slice(0, 2), ['This file changed on disk, so your version was not saved.', 'Overwrite']);
+    await press(view, 'Reload from disk');
+    assert.equal(code.text, 'agent 3');
+    assert.equal(code.undone, 'mine again', 'Undo brings the discarded text back');
+    code.type('final'); h.write('/a.js', 'agent 4'); await h.run('saveEditor(workspace.items[0])');
+    await press(view, 'Overwrite');
+    assert.equal(h.disk.get('/a.js').text, 'final');
+
+    // The same text from elsewhere is not a conflict.
+    code.type('same'); h.write('/a.js', 'same'); await h.run('checkEditors()');
+    assert.equal(noticeOf(view), null);
+    assert.equal(view.name.textContent, 'a.js');
+    h.disk.delete('/a.js'); await h.run('checkEditors()');
+    assert.match(noticeOf(view)[0], /deleted or moved/);
+    await press(view, 'Save it again');
+    assert.equal(h.disk.get('/a.js').text, 'same');
+    assert.equal(noticeOf(view), null);
+});
+
+test('a file that can no longer be shown says so once, and follows the disk when it can', async () => {
+    let failure = null;
+    const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'one' }, respond: action => (action === 'editor-open' ? failure : undefined) });
+    const item = await h.open('/a.js'), view = h.view(item.id), code = h.file(item.id).code;
+    h.write('/a.js', 'binary'); failure = { error: 'This file is not text.' }; await h.run('checkEditors()');
+    assert.match(noticeOf(view)[0], /cannot be shown here\. This file is not text/);
+    assert.equal(code.text, 'one');
+    await press(view, 'Dismiss message') ; await h.run('checkEditors()');
+    assert.equal(noticeOf(view), null, 'a dismissed message stays away');
+    h.write('/a.js', 'text again'); failure = null; await h.run('checkEditors()');
+    assert.equal(code.text, 'text again');
+});
+
+test('a save that fails keeps the changes and offers another try', async () => {
+    let failure = { error: 'The file was not saved: the disk is full' };
+    const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'one' }, respond: action => (action === 'editor-save' ? failure : undefined) });
+    const item = await h.open('/a.js'), view = h.view(item.id);
+    h.file(item.id).code.type('two'); await h.run('saveEditor(workspace.items[0])');
+    assert.deepEqual(noticeOf(view).slice(0, 2), [failure.error, 'Try again']);
+    assert.equal(view.name.textContent, 'a.js ●');
+    await h.run('closeEditor(workspace.items[0]), 0'); await h.answer('ok');
+    assert.equal(json(h.context, 'workspace.items.length'), 1, 'a card whose changes could not be saved stays open');
+    failure = undefined; await press(view, 'Try again');
+    assert.equal(h.disk.get('/a.js').text, 'two');
+});
+
+for (const [name, remove] of [
+    ['its close button', 'void closeEditor(workspace.items[0])'],
+    ['the Delete key', 'setSelection([workspace.items[0].id]); deleteSelection()'],
+    ['cutting it', 'setSelection([workspace.items[0].id]); copySelection({ cut: true })']
+]) test(`removing an editor card with ${name} asks about unsaved changes`, async () => {
+    const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'one' } });
+    const item = await h.open('/a.js');
+    h.file(item.id).code.type('two');
+    await h.run(`${remove}; 0`); await h.answer('cancel');
+    assert.equal(json(h.context, 'workspace.items.length'), 1);
+    assert.equal(h.file(item.id).code.text, 'two');
+    await h.run(`${remove}; 0`);
+    assert.deepEqual(['ok', 'other', 'cancel'].map(button => h.elements.get(`#confirm-${button}`).textContent), ['Save', 'Don’t save', 'Cancel']);
+    await h.answer('ok');
+    assert.equal(h.disk.get('/a.js').text, 'two');
+    assert.equal(json(h.context, 'workspace.items.length'), 0);
+    // Undo brings the card back with the file as it is on disk.
+    await h.run('undo()');
+    const code = h.file(item.id).code;
+    assert.equal(code.text, 'two');
+    code.type('three'); await h.run(`${remove}; 0`); await h.answer('other');
+    assert.equal(h.disk.get('/a.js').text, 'two');
+    assert.equal(json(h.context, 'workspace.items.length'), 0);
+    assert.equal(json(h.context, 'editorFiles.size'), 0);
+    assert.equal(code.destroyed, true);
+});
+
+test('closing the app, replacing the workspace, and deleting a canvas ask about unsaved changes first', async () => {
+    const board = twoCanvases(), h = await bootEditors(board, { files: { '/a.js': 'one', '/b.js': 'one' } });
+    const first = await h.open('/a.js'), second = await h.open('/b.js');
+    for (const item of [first, second]) h.file(item.id).code.type('two');
+    const did = action => h.calls.some(call => call.action === action);
+    h.onEvent({ type: 'closing', running: 0 }); await h.run('0');
+    assert.match(h.elements.get('#confirm-title').textContent, /2 files/);
+    assert.match(h.elements.get('#confirm-description').textContent, /“a\.js”, “b\.js”/);
+    await h.answer('cancel');
+    assert.equal(did('close'), false);
+    h.elements.get('#new-workspace').click(); await h.run('0');
+    await h.answer('ok'); await h.answer('cancel');
+    assert.equal(did('new'), false);
+    await h.run('void deleteCanvas(), 0');
+    await h.answer('ok'); await h.answer('cancel');
+    assert.equal(json(h.context, 'canvasStates.length'), 2);
+    // A card that cannot be saved stops the app from closing.
+    h.write('/b.js', 'agent');
+    h.onEvent({ type: 'closing', running: 0 }); await h.run('0'); await h.answer('ok');
+    assert.equal(did('close'), false);
+    assert.equal(h.disk.get('/a.js').text, 'two');
+    assert.equal(json(h.context, 'selected'), second.id);
+    assert.match(h.elements.get('#toast').textContent, /“b\.js” was not saved/);
+    h.onEvent({ type: 'closing', running: 0 }); await h.run('0'); await h.answer('other');
+    assert.equal(did('close'), true);
+    assert.equal(h.disk.get('/b.js').text, 'agent');
+    let prevented = 0;
+    h.window.dispatch('beforeunload', { preventDefault() { prevented++; } });
+    assert.equal(prevented, 1, 'reloading the page asks as well');
+});
+
+test('undo, redo, and a browser cannot drop unsaved changes', async () => {
+    const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'one' } });
+    const item = await h.open('/a.js'), code = h.file(item.id).code;
+    code.type('two'); await h.run('undo()');
+    assert.equal(json(h.context, 'workspace.items.length'), 1);
+    assert.match(h.elements.get('#toast').textContent, /Save or close “a\.js” first/);
+    assert.equal(json(h.context, 'boardHistory.undo.length'), 1);
+    h.context.TextEncoder = TextEncoder; h.context.crypto = require('node:crypto').webcrypto;
+    const edit = async change => {
+        h.context.change = change;
+        return h.run(`(async () => { const board = workspaceSnapshot(); const base = await layoutDigest(layoutKey(board));
+            const command = { base, workspace: JSON.parse(JSON.stringify(board)) }; change(command.workspace); return applyBrowserLayout(command, titleEpoch); })()`);
+    };
+    for (const change of [board => { board.items = []; }, board => { board.items[0].text = '/other.js'; }, board => { delete board.items[0].editor; }]) {
+        assert.match((await edit(change)).warning, /unsaved changes/);
+    }
+    assert.equal(h.calls.some(call => call.action === 'remote-layout-save'), false);
+    // Moving the card keeps the text, although every card is mounted again.
+    h.context.accept = true;
+    const original = h.bridge.invoke;
+    h.bridge.invoke = (action, payload) => (action === 'remote-layout-save' ? Promise.resolve({ workspace: payload.workspace, titleEpoch: payload.epoch }) : original.call(h.bridge, action, payload));
+    await edit(board => { board.items[0].x = 900; });
+    assert.equal(json(h.context, 'workspace.items[0].x'), 900);
+    assert.equal(h.file(item.id).code, code);
+    assert.equal(h.view(item.id).name.textContent, 'a.js ●');
+    assert.equal(h.view(item.id).content.children.includes(code.dom), true);
+    // A browser cannot replace the whole workspace either.
+    await h.run(`runRemoteTerminalRequest({ requestId: 'r', titleEpoch, command: { action: 'new-workspace' } })`);
+    assert.match(h.calls.filter(call => call.action === 'remote-terminal-reply').at(-1).payload.result.error, /unsaved changes/);
+    assert.equal(h.calls.some(call => call.action === 'new'), false);
+    await h.run('saveEditor(workspace.items[0])');
+    await h.run('undo()');
+    assert.equal(json(h.context, 'workspace.items.length'), 0, 'a saved file can go');
+});
+
+test('an editor keeps its keys and clipboard from the board, and leaves the app its shortcuts', async () => {
+    const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'one' } });
+    const item = await h.open('/a.js'), { content } = h.view(item.id);
+    const stops = (type, values) => { let stopped = false; content.dispatch(type, { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, key: '', ...values, stopPropagation() { stopped = true; } }); return stopped; };
+    for (const key of ['Delete', 'Backspace', 'v', 'f', '/', 'Enter', 'Escape']) assert.equal(stops('keydown', { key }), true, key);
+    for (const key of ['z', 'y', 'c', 'x', 'd', 'g', 'f', 'a', 'l']) assert.equal(stops('keydown', { key, ctrlKey: true }), true, `Ctrl+${key}`);
+    for (const type of ['copy', 'cut', 'paste']) assert.equal(stops(type), true, type);
+    for (const key of ['N', 'F', 'E', 'P', 'B', 'H', 'T', 'K', 'PageDown']) assert.equal(stops('keydown', { key, ctrlKey: true, shiftKey: true }), false, `Ctrl+Shift+${key}`);
+    assert.equal(stops('keydown', { key: 'o', ctrlKey: true }), false);
+    assert.equal(stops('keydown', { key: 'ArrowLeft', ctrlKey: true, altKey: true, shiftKey: true }), false);
+    // From the board, Enter goes into the selected file.
+    const focused = h.file(item.id).code.focused;
+    h.documentListeners.get('keydown')({ key: 'Enter', target: { closest: () => null }, preventDefault() {} });
+    assert.equal(h.file(item.id).code.focused, focused + 1);
+});
+
+test('read-only files can be read but not changed, and browsers get a placeholder', async () => {
+    const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'one' } });
+    h.write('/a.js', 'one', { readOnly: true });
+    const item = await h.open('/a.js'), view = h.view(item.id);
+    assert.equal(h.file(item.id).code.readOnly, true);
+    assert.equal(view.state.textContent, 'Read-only');
+    assert.match(noticeOf(view)[0], /read-only/);
+    assert.equal(view.save.disabled, true);
+
+    for (const role of ['control', 'view']) {
+        const board = createWorkspace(), card = editorCard('/p/a.js'); board.items = [card];
+        const remote = await bootEditors(board, { remote: true, role, files: { '/p/a.js': 'secret' } });
+        await remote.run('0'); await remote.run('openEditorFile()');
+        assert.match(remote.view(card.id).message.children[0].textContent, /Files open in the desktop app/);
+        assert.equal(remote.view(card.id).message.children[2].children.length, 0);
+        assert.equal(remote.view(card.id).close.disabled, role === 'view');
+        assert.equal(remote.elements.get('#file-tool').hidden, true);
+        assert.equal(remote.calls.some(call => call.action.startsWith('editor-')), false, 'a browser never asks for a file');
+    }
+});
+
+test('the editor keeps line endings, indentation, and the smallest change between two versions', () => {
+    const { readLines, indentation, difference, fileType, languageFor } = require('../src/code-editor.js');
+    assert.deepEqual(readLines('a\r\nb\r\nc\nd'), { text: 'a\nb\nc\nd', usual: '\r\n', others: [[5, '\n']] });
+    assert.deepEqual(readLines('a\rb\n\r\nc'), { text: 'a\nb\n\nc', usual: '\n', others: [[1, '\r'], [4, '\r\n']] });
+    assert.deepEqual(readLines('no break'), { text: 'no break', usual: '\n', others: [] });
+    assert.equal(indentation('a\n  b\n    c'), '  ');
+    assert.equal(indentation('a\n\tb\n\tc\n    d'), '\t');
+    assert.equal(indentation('a'), '    ');
+    for (const [before, after] of [['abc', 'abXc'], ['aaa', 'aa'], ['', 'new'], ['same', 'same'], ['old', '']]) {
+        const { from, to, insert } = difference(before, after);
+        assert.equal(before.slice(0, from) + insert + before.slice(to), after);
+        assert.ok(from <= to);
+    }
+    for (const [file, type] of [['C:\\a\\Main.RS', 'rs'], ['/a/Dockerfile.dev', 'dockerfile'], ['/a/.env.local', 'env'], ['/a/CMakeLists.txt', 'cmake'], ['/a.b/LICENSE', '']]) assert.equal(fileType(file), type);
+    assert.ok(languageFor('rs')); assert.equal(languageFor('unknown'), null); assert.equal(languageFor(''), null);
+});
+
+test('every language an editor card offers is in the vendored CodeMirror packages', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../src/code-editor.js'), 'utf8'), build = fs.readFileSync(path.join(__dirname, '../src-tauri/build.rs'), 'utf8');
+    const modes = [...build.match(/const MODES[\s\S]*?\];/)[0].matchAll(/"([\w-]+)"/g)].map(match => match[1]);
+    const used = [...source.matchAll(/stream\('([\w-]+)'(?:, '(\w+)')?\)/g)];
+    assert.ok(used.length > 20);
+    for (const [, mode, name = mode] of used) {
+        assert.ok(modes.includes(mode), `${mode} is vendored`);
+        assert.equal(typeof require(`@codemirror/legacy-modes/mode/${mode}`)[name], 'object', `${mode} exports ${name}`);
+    }
+});
+
+test('a duplicated editor card shows the same file and follows what the other one saves', async () => {
+    const h = await bootEditors(createWorkspace(), { files: { '/a.js': 'one' } });
+    const item = await h.open('/a.js');
+    await h.run('setSelection([workspace.items[0].id]); duplicateSelection()');
+    const copy = json(h.context, 'workspace.items[1]');
+    assert.equal(copy.text, '/a.js');
+    assert.notEqual(copy.id, item.id);
+    assert.equal(h.file(copy.id).code.text, 'one');
+    h.file(item.id).code.type('two'); await h.run('saveEditor(workspace.items[0])'); await h.run('checkEditors()');
+    assert.equal(h.file(copy.id).code.text, 'two');
+    h.file(copy.id).code.type('three'); h.file(item.id).code.type('four');
+    await h.run('saveEditor(workspace.items[0])'); await h.run('saveEditor(workspace.items[1])');
+    assert.equal(h.disk.get('/a.js').text, 'four', 'the second save asks first');
+    assert.match(noticeOf(h.view(copy.id))[0], /was not saved/);
 });

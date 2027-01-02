@@ -545,6 +545,8 @@ fn static_path(path: &str) -> Option<&str> {
         | "/hook-pointers.js"
         | "/items.js"
         | "/websites.js"
+        | "/code-editor.js"
+        | "/editors.js"
         | "/history.js"
         | "/clipboard.js"
         | "/renderer.js"
@@ -865,7 +867,7 @@ mod tests {
         fn save_file(&self, _: &'static str, _: String) -> BoxFuture<Option<PathBuf>> {
             Box::pin(async { panic!("remote save") })
         }
-        fn open_file(&self, _: &'static str, _: FileKind) -> BoxFuture<Option<PathBuf>> {
+        fn open_file(&self, _: &'static str, _: FileKind, _: Option<PathBuf>) -> BoxFuture<Option<PathBuf>> {
             Box::pin(async { panic!("remote open") })
         }
         fn read_clipboard(&self) -> BoxFuture<Result<String, String>> {
@@ -1214,14 +1216,22 @@ mod tests {
             socket_event(&mut viewer, "remote-terminal-result").await["result"]["error"],
             "This session is read-only."
         );
-        controller
-            .send(command(2, epoch, json!({"action":"remote-stop"})))
-            .await
-            .unwrap();
-        assert_eq!(
-            socket_event(&mut controller, "remote-terminal-result").await["result"]["error"],
-            "Unsupported browser terminal request."
-        );
+        // Not even a session with control can stop the server or reach the files of editor cards.
+        let refused = [
+            json!({"action":"remote-stop"}),
+            json!({"action":"editor-pick"}),
+            json!({"action":"editor-open", "path":"/file", "open":true}),
+            json!({"action":"editor-save", "path":"/file", "text":"", "encoding":"UTF-8", "version":"missing"}),
+            json!({"action":"editor-check", "files":[]}),
+        ];
+        for (request, body) in (20..).zip(refused) {
+            controller.send(command(request, epoch, body.clone())).await.unwrap();
+            assert_eq!(
+                socket_event(&mut controller, "remote-terminal-result").await["result"]["error"],
+                "Unsupported browser terminal request.",
+                "{body}"
+            );
+        }
         controller.send(command(3, epoch + 1, launch.clone())).await.unwrap();
         assert!(
             socket_event(&mut controller, "remote-terminal-result").await["result"]["error"]

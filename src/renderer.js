@@ -16,6 +16,7 @@ const paths = {
     more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
     pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4Zm9-13 4 4"/>',
     'file-plus': '<path d="M6 3h8l5 5v13H6V3Z"/><path d="M14 3v5h5M12 12v5m-2.5-2.5h5"/>',
+    code: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5"/>',
     monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4m-4 0h8"/>',
     help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 8.5a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4M12 16h.01"/>',
     save: '<path d="M20 21H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h13l4 4v13a1 1 0 0 1-1 1Z"/><path d="M7 3v6h9V3M7 21v-8h10v8"/>',
@@ -523,7 +524,7 @@ function renderMinimap() {
         return node;
     }).concat(boardItems.map(item => {
         const node = document.createElement('div');
-        node.className = `minimap-item minimap-${item.type}${selection.has(item.id) ? ' selected' : ''}`;
+        node.className = `minimap-item minimap-${item.type === 'note' ? itemKind(item) : item.type}${selection.has(item.id) ? ' selected' : ''}`;
         positionMinimapElement(node, project(item, minimapLayout));
         return node;
     }));
@@ -677,8 +678,9 @@ function applySelection(raise, focusTerminal = raise) {
         if (s.status === 'running' && focusTerminal) s.terminal?.focus();
     }
     if (raise && item && !['frame', 'line'].includes(item.type)) itemViews.get(item.id).element.style.zIndex = String(++topCardZIndex);
-    // Board shortcuts need focus outside the terminal, which would otherwise receive Delete and Ctrl+G.
-    if (selected && !(s && focusTerminal) && document.activeElement?.closest?.('.xterm')) viewport.focus({ preventScroll: true });
+    // Board shortcuts need focus outside a terminal or a file, which would otherwise receive Delete and Ctrl+G.
+    const typing = document.activeElement?.closest?.('.xterm,.file-content');
+    if (selected && typing && !(s && focusTerminal) && typing.closest('.canvas-item')?.dataset.id !== selected) viewport.focus({ preventScroll: true });
     renderBundleSelection(); renderSelectionBox(); renderStyleToolbar(); refresh();
 }
 function renderSelectionBox() {
@@ -781,7 +783,14 @@ function ungroupSelection() {
 function deleteSelection() {
     if (boardBusy()) return;
     const ids = [...selection].filter(id => findItem(id));
-    if (ids.length) { recordHistory(); removeItems(ids); }
+    const remove = () => { recordHistory(); removeItems(ids); };
+    if (ids.some(id => isUnsaved(findItem(id)))) {
+        run(async () => {
+            if (!await releaseEditors(ids.map(findItem))) return;
+            await whenBoardIdle();
+            if (ids.every(id => findItem(id))) remove();
+        });
+    } else if (ids.length) remove();
     else if (selection.size) toast('Use a terminal\'s close button to remove it.');
 }
 function centerCard(card) {
@@ -1839,18 +1848,24 @@ function setTerminalFontSize(card, size) {
     if (s?.terminal) { s.terminal.options.fontSize = next; fitTerminal(s); }
     changed();
 }
-function confirmAction(title, description, label = 'Continue', cancel = 'Cancel') {
+// Resolves to true, or false when canceled. `other` adds a second way to go on, which resolves to 'other'.
+function confirmAction(title, description, label = 'Continue', cancel = 'Cancel', other = '') {
     if (confirmation) return Promise.resolve(false);
     $('#confirm-title').textContent = title;
     $('#confirm-description').textContent = description;
     $('#confirm-ok').textContent = label;
     $('#confirm-cancel').textContent = cancel;
+    $('#confirm-other').textContent = other;
+    $('#confirm-other').hidden = !other;
+    $('#confirm-ok').classList.toggle('danger', !other);
+    $('#confirm-ok').classList.toggle('primary', !!other);
     $('#confirm-dialog').showModal();
     return new Promise(resolve => { confirmation = resolve; });
 }
 function finishConfirm(value) { $('#confirm-dialog').close(); const resolve = confirmation; confirmation = null; resolve?.(value); }
 $('#confirm-ok').onclick = () => finishConfirm(true);
 $('#confirm-cancel').onclick = () => finishConfirm(false);
+$('#confirm-other').onclick = () => finishConfirm('other');
 $('#confirm-dialog').addEventListener('cancel', event => { event.preventDefault(); finishConfirm(false); });
 function setStatus(card, value, message) {
     const s = sessions.get(card.id); if (!s) return;
@@ -2208,7 +2223,7 @@ function mount(card, canvas = activeCanvas) {
     const profile = profiles.find(p => p.id === card.profile);
     const el = document.createElement('article'); el.className = 'terminal-card'; el.dataset.id = card.id;
     el.style.zIndex = String(++topCardZIndex);
-    el.innerHTML = `<div class="card-grip" aria-hidden="true"></div><div class="card-header"><button type="button" class="card-title" title="Rename terminal"></button><span class="card-status"><i></i><span class="status-text">Ready</span></span><div class="card-actions"><button class="card-account-icon" data-action="account" title="Claude account: Default" aria-label="Claude account: Default">${icon('user')}</button><button class="icon-button" data-action="style" title="Color &amp; Theme" aria-label="Color and theme" aria-haspopup="dialog" aria-expanded="false" aria-controls="terminal-style">${icon('palette')}</button><button class="icon-button" data-action="duplicate" title="Duplicate: new shell in current directory (Ctrl+Shift+D)" aria-label="Duplicate terminal (Ctrl+Shift+D)">${icon('copy')}</button><button class="icon-button" data-action="toggle" title="Start terminal" aria-label="Start terminal">${icon('play')}</button><button class="icon-button" data-action="fresh-shell" title="Start fresh shell" aria-label="Start fresh shell">${icon('terminal')}</button><button class="icon-button" data-action="pin" title="Pin beside the canvas" aria-label="Pin beside the canvas" aria-pressed="false">${icon('pin')}</button>${hostPlatform === 'darwin' ? `<button type="button" class="icon-button terminal-scroll-mode" title="Scroll terminal output with two fingers" aria-label="Scroll terminal output with two fingers" aria-pressed="false">${icon('scroll')}</button>` : ''}<button class="icon-button" data-action="focus" title="Focus terminal" aria-label="Focus terminal">${icon('maximize')}</button><button class="icon-button" data-action="close" title="Close terminal" aria-label="Close terminal">${icon('x')}</button></div></div><div class="card-directory">${icon('folder')}<span></span><button class="card-account" data-action="account"></button></div><div class="terminal-body"><div class="terminal-placeholder"><span class="placeholder-icon">${icon('terminal')}</span><p class="placeholder-copy"></p><button class="button" data-action="start">${icon('play')}Start terminal</button><button class="button" data-action="fresh">Start fresh shell</button></div></div><div class="card-resize" title="Drag to resize"></div>`;
+    el.innerHTML = `<div class="card-grip" aria-hidden="true"></div><div class="card-header"><button type="button" class="card-title" title="Rename terminal"></button><span class="card-status"><i></i><span class="status-text">Ready</span></span><div class="card-actions"><button class="card-account-icon" data-action="account" title="Claude account: Default" aria-label="Claude account: Default">${icon('user')}</button><button class="icon-button" data-action="style" title="Color &amp; Theme" aria-label="Color and theme" aria-haspopup="dialog" aria-expanded="false" aria-controls="terminal-style">${icon('palette')}</button><button class="icon-button" data-action="duplicate" title="Duplicate: new shell in current directory (Ctrl+Shift+D)" aria-label="Duplicate terminal (Ctrl+Shift+D)">${icon('copy')}</button><button class="icon-button" data-action="toggle" title="Start terminal" aria-label="Start terminal">${icon('play')}</button><button class="icon-button" data-action="fresh-shell" title="Start fresh shell" aria-label="Start fresh shell">${icon('terminal')}</button><button class="icon-button" data-action="pin" title="Pin beside the canvas" aria-label="Pin beside the canvas" aria-pressed="false">${icon('pin')}</button>${hostPlatform === 'darwin' ? `<button type="button" class="icon-button terminal-scroll-mode" title="Scroll terminal output with two fingers" aria-label="Scroll terminal output with two fingers" aria-pressed="false">${icon('scroll')}</button>` : ''}<button class="icon-button" data-action="focus" title="Focus terminal" aria-label="Focus terminal">${icon('maximize')}</button><button class="icon-button" data-action="close" title="Close terminal" aria-label="Close terminal">${icon('x')}</button></div></div><div class="card-directory">${icon('folder')}<span></span>${editorsLive() ? `<button type="button" class="card-open-file" data-action="open-file" title="Open a file from this folder in an editor card" aria-label="Open a file from this folder">${icon('code')}</button>` : ''}<button class="card-account" data-action="account"></button></div><div class="terminal-body"><div class="terminal-placeholder"><span class="placeholder-icon">${icon('terminal')}</span><p class="placeholder-copy"></p><button class="button" data-action="start">${icon('play')}Start terminal</button><button class="button" data-action="fresh">Start fresh shell</button></div></div><div class="card-resize" title="Drag to resize"></div>`;
     el.querySelector('.card-header').prepend(mark(profile));
     const title = el.querySelector('.card-title');
     let titleDragged = false;
@@ -2394,6 +2409,7 @@ function mount(card, canvas = activeCanvas) {
         if (bridge?.remote && action !== 'focus' && !remoteController()) return;
         if (action === 'style') toggleTerminalStyle(card);
         if (action === 'duplicate') await duplicateTerminal(card);
+        if (action === 'open-file') await openEditorFile({ terminal: card });
         if (action === 'account') await openAccountDialog(card);
         // In a split view, a pane's Focus button narrows the view to that terminal alone.
         if (action === 'pin') { if (isPinned(card.id)) unpinTerminal(card.id); else pinTerminal(card.id); }
@@ -2700,7 +2716,7 @@ function emptyCanvasTarget(target) {
 }
 let canvasMenuPoint = null, canvasPointer = null, canvasMenuIndex = 0;
 function canvasMenuButtons() {
-    return [...$('#canvas-menu-profiles').children, $('#canvas-menu-website'), $('#canvas-menu-find')];
+    return [...$('#canvas-menu-profiles').children, $('#canvas-menu-website'), ...(editorsLive() ? [$('#canvas-menu-file')] : []), $('#canvas-menu-find')];
 }
 function closeCanvasMenu({ restoreFocus = false } = {}) {
     const menu = $('#canvas-menu');
@@ -2736,6 +2752,9 @@ function findTerminalFromCanvas() {
 $('#canvas-menu-find').onclick = findTerminalFromCanvas;
 $('#canvas-menu-website').onclick = () => openWebsiteDialog(canvasMenuPoint);
 $('#website-tool').onclick = () => openWebsiteDialog();
+$('#canvas-menu-file').onclick = () => { const point = canvasMenuPoint; closeCanvasMenu({ restoreFocus: true }); run(() => openEditorFile({ point })); };
+$('#file-tool').onclick = () => run(() => openEditorFile());
+$('#canvas-menu-file').hidden = $('#file-tool').hidden = !editorsLive();
 $('#website-form').onsubmit = event => { event.preventDefault(); submitWebsite(); };
 $('#website-suggestions').append(suggestAddresses($('#website-url'), submitWebsite));
 $('#browser-setup').onclick = () => { setSettingsMenu(false); run(openBrowserImport); };
@@ -3669,6 +3688,7 @@ async function runRemoteTerminalRequest(event) {
             } else if (command.action === 'workspace-action') {
                 result = await runBrowserWorkspaceAction(command);
             } else if (command.action === 'new-workspace' || command.action === 'open-workspace') {
+                if (allEditors().some(isUnsaved)) throw new Error('A file on the desktop has unsaved changes. Save or close it there, then try again.');
                 result = command.action === 'new-workspace' ? await invoke('new')
                     : await invoke('remote-workspace-open', { epoch: event.titleEpoch, workspace: command.workspace });
                 loadWorkspace(result.workspace, result.titleEpoch); changed(); attachKept(result.keepRunning);
@@ -3735,6 +3755,7 @@ function loadWorkspace(board, epoch) {
     }
     for (const id of sessions.keys()) dispose(id);
     for (const id of [...itemViews.keys()]) disposeItem(id);
+    for (const id of [...editorFiles.keys()]) forgetEditor(id);
     websitePages.clear(); emptyTabs.clear();
     topCardZIndex = 0;
     selected = null; focused = null; selection = new Set(); $('#workspace-name').value = board.name;
@@ -3764,7 +3785,7 @@ function layoutKey(board) {
     const layout = {
         name: board.name, terminalTheme: board.terminalTheme || 'current', customTheme: board.customTheme || null,
         cards: board.cards.map(({ id, x, y, w, h, groups, color, fontSize, theme, claudeAccount }) => ({ id, x, y, w, h, groups, color, fontSize, theme, claudeAccount })),
-        items: board.items.map(({ hook, ...item }) => item),
+        items: board.items.map(({ hook, ...item }) => (item.editor ? { ...item, editor: true } : item)),
         canvases: board.canvases?.map(({ id, name, cardIds, itemIds, bundles }) => ({ id, name, cardIds, itemIds, bundles }))
     };
     return JSON.stringify(layout, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
@@ -3782,6 +3803,9 @@ async function applyBrowserLayout(command, epoch) {
         return { workspace: workspaceSnapshot(), titleEpoch: epoch, warning: 'The desktop changed the workspace first. Review its changes and try your edit again.' };
     }
     const board = command.workspace;
+    if (unsavedWithout(Array.isArray(board.items) ? board.items : []).length) {
+        return { workspace: workspaceSnapshot(), titleEpoch: epoch, warning: 'A file on the desktop has unsaved changes. Save or close it there before removing its card.' };
+    }
     board.camera = current.camera;
     if (Array.isArray(board.canvases) && board.canvases.length) {
         for (const [index, canvas] of board.canvases.entries()) {
@@ -3857,6 +3881,7 @@ function remoteWorkspace(board, epoch) {
     titleEpoch = epoch;
     rememberCanvas();
     const previousCanvas = activeCanvas;
+    const typing = allEditors().find(item => editorFiles.get(item.id)?.code?.hasFocus());
     const present = new Set(board.cards.map(card => card.id));
     for (const id of sessions.keys()) if (!present.has(id)) dispose(id);
     const cards = new Map(board.cards.map(card => {
@@ -3920,7 +3945,9 @@ function remoteWorkspace(board, epoch) {
     const current = canvasStates.find(canvas => canvas.id === previousCanvas.id)
         || canvasStates.find(canvas => canvas.id === board.activeCanvas) || canvasStates[0];
     canvasPaneTree = retainCanvasPanes(canvasPaneTree, canvasStates.map(canvas => canvas.id), current.id);
+    forgetClosedEditors();
     revealCanvas(current, { restoreKeyboard: false });
+    if (typing) editorFiles.get(typing.id)?.code?.focus();
     refresh();
 }
 
@@ -3950,7 +3977,8 @@ function remoteTerminals(terminals) {
 async function canReplace() {
     if (canvasMutation || boardBusy() || imageImports || formBusy || duplicateBusy) return false;
     if (canvasStates.length === 1 && !workspace.cards.length && !workspace.items.length) return true;
-    return confirmAction('Replace this workspace?', keepEnabled ? 'Save a workspace file first if you want to keep this layout. Kept terminals keep running and attach again when you reopen this workspace; others stop.' : 'Save a workspace file first if you want to keep this layout. Running terminals will stop; their output will not be saved.', 'Replace workspace');
+    return await confirmAction('Replace this workspace?', keepEnabled ? 'Save a workspace file first if you want to keep this layout. Kept terminals keep running and attach again when you reopen this workspace; others stop.' : 'Save a workspace file first if you want to keep this layout. Running terminals will stop; their output will not be saved.', 'Replace workspace')
+        && releaseEditors(allEditors());
 }
 async function save() {
     workspace.name = $('#workspace-name').value.trim() || 'Untitled workspace';
@@ -4110,7 +4138,7 @@ viewport.addEventListener('drop', event => {
 });
 document.querySelectorAll('[data-close]').forEach(button => button.onclick = () => button.closest('dialog').close());
 function info(title, body) { $('#info-title').textContent = title; $('#info-content').innerHTML = body; $('#info-dialog').showModal(); }
-$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Save the view to a location slot / jump to it, also while typing (again to go back; View lists them)</span><kbd>Ctrl Shift 1–9 / Ctrl 1–9</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Open workspace (outside a terminal)</span><kbd>Ctrl O</kbd><span>Add a website</span><kbd>Globe in the Add to canvas toolbar</kbd><span>Inspect the selected website</span><kbd>F12</kbd><span>New / close / next / previous tab in the selected website</span><kbd>Ctrl T / W / Tab / Shift Tab</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Hide / show top bar (header and canvas tabs)</span><kbd>Ctrl/Cmd Shift H</kbd><span>Hide / show terminal title bars (hover a card&rsquo;s top edge to reach a hidden one)</span><kbd>Ctrl/Cmd Shift T</kbd><span>Move / hide the Add to canvas toolbar (View shows it again)</span><kbd>Drag the grip on its tab / its &times; button</kbd><span>Restore hidden bars / switch canvases</span><kbd>View in the footer</kbd><span>Search the terminals on every canvas</span><kbd>/</kbd><span>Find a terminal on this canvas (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Frames grow to keep what you move or resize inside them / leave a frame</span><kbd>Drag / hold Alt or drag fully out</kbd><span>Fit a frame snugly around its contents</span><kbd>Fit button above a selected frame</kbd><span>Color a terminal or change its theme</span><kbd>Palette button in its header</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag / two-finger scroll on a Mac trackpad</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll on Windows and Linux</kbd><span>Zoom at pointer on a Mac trackpad</span><kbd>Pinch</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll a mouse wheel over empty canvas to zoom at the pointer. On Windows and Linux, two-finger scrolling there also zooms. Mouse-wheel scrolling over terminals and scrolling over board items and controls keep their usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">On a Mac trackpad, two-finger scrolling over empty canvas, a terminal card, or a bundle pans in any direction and keeps panning across surfaces; pinch to zoom anywhere on the canvas. Rest the pointer on the focused terminal for a moment to scroll its output with two fingers instead; Settings changes the delay or turns this off. For any terminal, turn on Scroll terminal output in its header, or hold Option while scrolling with two fingers. All of these work in Focus view. A two-finger pan in Focus view returns to the canvas and moves it. A mouse wheel still zooms over empty canvas.</p><p class="info-note">The sidebar lists and searches the terminals on every canvas. Ctrl Alt Shift + arrow keys apply to the current one. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
+$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Save the view to a location slot / jump to it, also while typing (again to go back; View lists them)</span><kbd>Ctrl Shift 1–9 / Ctrl 1–9</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Open workspace (outside a terminal)</span><kbd>Ctrl O</kbd><span>Add a website</span><kbd>Globe in the Add to canvas toolbar</kbd><span>Open a file in an editor card</span><kbd>Brackets in the Add to canvas toolbar or a terminal&rsquo;s folder row</kbd><span>Save / find and replace / undo in the file you are editing</span><kbd>Ctrl S / F / Z</kbd><span>Inspect the selected website</span><kbd>F12</kbd><span>New / close / next / previous tab in the selected website</span><kbd>Ctrl T / W / Tab / Shift Tab</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Hide / show top bar (header and canvas tabs)</span><kbd>Ctrl/Cmd Shift H</kbd><span>Hide / show terminal title bars (hover a card&rsquo;s top edge to reach a hidden one)</span><kbd>Ctrl/Cmd Shift T</kbd><span>Move / hide the Add to canvas toolbar (View shows it again)</span><kbd>Drag the grip on its tab / its &times; button</kbd><span>Restore hidden bars / switch canvases</span><kbd>View in the footer</kbd><span>Search the terminals on every canvas</span><kbd>/</kbd><span>Find a terminal on this canvas (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal or file / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Frames grow to keep what you move or resize inside them / leave a frame</span><kbd>Drag / hold Alt or drag fully out</kbd><span>Fit a frame snugly around its contents</span><kbd>Fit button above a selected frame</kbd><span>Color a terminal or change its theme</span><kbd>Palette button in its header</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag / two-finger scroll on a Mac trackpad</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll on Windows and Linux</kbd><span>Zoom at pointer on a Mac trackpad</span><kbd>Pinch</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll a mouse wheel over empty canvas to zoom at the pointer. On Windows and Linux, two-finger scrolling there also zooms. Mouse-wheel scrolling over terminals and scrolling over board items and controls keep their usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">On a Mac trackpad, two-finger scrolling over empty canvas, a terminal card, or a bundle pans in any direction and keeps panning across surfaces; pinch to zoom anywhere on the canvas. Rest the pointer on the focused terminal for a moment to scroll its output with two fingers instead; Settings changes the delay or turns this off. For any terminal, turn on Scroll terminal output in its header, or hold Option while scrolling with two fingers. All of these work in Focus view. A two-finger pan in Focus view returns to the canvas and moves it. A mouse wheel still zooms over empty canvas.</p><p class="info-note">The sidebar lists and searches the terminals on every canvas. Ctrl Alt Shift + arrow keys apply to the current one. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. An editor card saves its file&rsquo;s path, not its text. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
 document.addEventListener('keydown', event => {
     if (!ready || event.isComposing || document.querySelector('dialog[open]')) return;
     if (!$('#canvas-menu').hidden) {
@@ -4199,6 +4227,7 @@ document.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.repeat && !event.target.closest('button,a[href],[contenteditable="true"],#minimap-map')) {
         if (findCard(focused || selected)) { event.preventDefault(); enterTerminal(focused || selected); }
         else if (isWebsite(findItem(focused || selected))) { event.preventDefault(); enterWebsite(findItem(focused || selected)); }
+        else if (isEditor(findItem(focused || selected))) { event.preventDefault(); enterEditor(findItem(focused || selected)); }
         return;
     }
     if (focused) return;
@@ -4431,6 +4460,7 @@ $('#update-announcement-install').onclick = () => run(async () => {
             button.disabled = false;
             return;
         }
+        if (!await releaseEditors(allEditors())) { button.disabled = false; return; }
         await invoke('update-install', update.version);
         clearTimeout(autosaveTimer);
         await invoke('close', workspace);
@@ -4569,6 +4599,7 @@ if (bridge) {
         if (event.type === 'pointers-paused') { setHooksPaused(true); renderLines(); renderPointerControls(); toast(event.message); }
         if (event.type === 'closing') run(async () => {
             if (event.running && !await confirmAction('Close Terminal Canvas?', keepEnabled ? `Kept terminals keep running and attach again when you reopen; others stop. Your layout will be saved.` : `${event.running} running terminal${event.running === 1 ? '' : 's'} will stop. Your layout will be saved; terminal output will not.`, 'Close app')) return;
+            if (!await releaseEditors(allEditors())) return;
             clearTimeout(autosaveTimer); await invoke('close', workspace);
         });
     });

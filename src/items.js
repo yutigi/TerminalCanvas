@@ -15,9 +15,10 @@ const ITEM_DEFAULTS = Object.freeze({
     ellipse: { w: 150, h: 150, min: [20, 20] },
     frame: { w: 720, h: 460, min: [120, 80], max: 200000 },
     image: { w: 320, h: 240, min: [24, 24] },
-    website: { w: 720, h: 520, min: [320, 200] }
+    website: { w: 720, h: 520, min: [320, 200] },
+    file: { w: 720, h: 520, min: [320, 200] }
 });
-const itemKind = item => (item.type === 'shape' ? item.shape : isWebsite(item) ? 'website' : item.type);
+const itemKind = item => (item.type === 'shape' ? item.shape : isWebsite(item) ? 'website' : isEditor(item) ? 'file' : item.type);
 const clampCoordinate = n => Math.max(-100000, Math.min(100000, n));
 const ITEM_SIZE_MAX = 8000;
 // Frames grow to hold what they contain, so one may span the whole board.
@@ -173,7 +174,7 @@ function svgNode(tag, className) {
 function mountItem(item) {
     if (item.type === 'line') return mountLine(item);
     const el = document.createElement('div');
-    el.className = `canvas-item item-${isWebsite(item) ? 'website' : item.type}${item.type === 'shape' ? ` shape-${item.shape}` : ''}`;
+    el.className = `canvas-item item-${item.type === 'shape' ? 'shape' : itemKind(item)}${item.type === 'shape' ? ` shape-${item.shape}` : ''}`;
     el.dataset.id = item.id;
     const view = { element: el };
     if (item.type === 'frame') {
@@ -194,6 +195,8 @@ function mountItem(item) {
         el.append(img, missing);
     } else if (isWebsite(item)) {
         mountWebsite(item, el, view);
+    } else if (isEditor(item)) {
+        mountEditor(item, el, view);
     } else {
         view.text = document.createElement('div'); view.text.className = 'item-body';
         el.append(view.text);
@@ -254,6 +257,7 @@ function renderItem(item) {
     // Larger frames sit further back so a frame drawn around smaller ones never hides them.
     if (item.type === 'frame') { view.element.style.zIndex = String(-1 - Math.round(item.w * item.h / 100)); view.title.textContent = item.title; }
     else if (view.site) renderWebsite(item);
+    else if (view.file) renderEditor(item);
     else if (view.text && !view.editor) {
         // Moves and resizes render every frame, so long text is laid out again only when it changes.
         const text = itemText(item);
@@ -313,6 +317,7 @@ function removeItems(ids) {
     detachConnectors(targets);
     for (const id of targets) { disposeItem(id); selection.delete(id); }
     workspace.items = workspace.items.filter(item => !targets.includes(item.id));
+    forgetClosedEditors();
     pruneGroups();
     if (targets.includes(selected)) selected = [...selection].at(-1) ?? null;
     pruneDock();
@@ -582,7 +587,7 @@ async function cleanUpImages() {
 // The style toolbar edits the color of selected board items and the text size of those that hold text.
 // Terminals never bring it up: their color and theme open only from the Color & Theme button in their header.
 // A website card looks like the page it shows, so it has no style options.
-const selectedItems = types => [...selection].map(findElement).filter(item => item && types.includes(item.type) && !isWebsite(item));
+const selectedItems = types => [...selection].map(findElement).filter(item => item && types.includes(item.type) && !isWebsite(item) && !isEditor(item));
 const TOOLBAR_TYPES = COLORED_TYPES.filter(type => type !== 'terminal');
 function renderStyleToolbar() {
     renderPointerControls();

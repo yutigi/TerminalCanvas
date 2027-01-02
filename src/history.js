@@ -87,6 +87,8 @@ function redo() { if (canStepHistory()) stepHistory(boardHistory.redo, boardHist
 function stepHistory(from, to) {
     if (!from.length) return;
     if (workspaceItemCount() - workspace.items.length + from.at(-1).items.length > ITEM_LIMIT) return toast('A workspace can contain up to 1,000 canvas items.');
+    const unsaved = unsavedWithout(from.at(-1).items.map(json => JSON.parse(json)), workspace.items);
+    if (unsaved.length) return toast(`Save or close “${editorName(unsaved[0].text)}” first. This step would remove its unsaved changes.`);
     const target = from.pop();
     to.push({ ...snapshotBoard(), restoreTerminalTheme: target.restoreTerminalTheme });
     restoreBoard(target);
@@ -124,6 +126,8 @@ function restoreBoard(snapshot) {
         if (isWebsite(item) && isWebsite(saved)) for (const key of ['text', 'tabs', 'tab', 'tabSide']) {
             if (item[key] === undefined) delete saved[key]; else saved[key] = item[key];
         }
+        // So do the file and view of an editor card.
+        if (isEditor(item) && isEditor(saved)) Object.assign(saved, { text: item.text, editor: item.editor });
         if (!item) return saved;
         for (const key of Object.keys(item)) delete item[key];
         return Object.assign(item, saved);
@@ -131,6 +135,7 @@ function restoreBoard(snapshot) {
     const kept = new Set(next.map(item => item.id));
     for (const id of current.keys()) if (!kept.has(id)) disposeItem(id);
     workspace.items = next;
+    forgetClosedEditors();
     // A terminal closed since the snapshot leaves its other connectors with free ends where it was.
     const lookup = id => attachGeometry(findElement(id) || remembered.get(id));
     for (const line of next.filter(item => item.type === 'line')) {

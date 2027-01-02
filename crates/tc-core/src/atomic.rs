@@ -27,6 +27,62 @@ pub fn write(path: &Path, bytes: &[u8], access: Access) -> io::Result<()> {
     result
 }
 
+/// Replaces an existing file with `bytes` as [`write`] does, keeping who may read, change, and run it.
+/// `path` must not be a link, which would be replaced itself.
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let temporary = PathBuf::from(temporary);
+    // Nobody else may read it until it has the permissions of the file it replaces.
+    let result = write_new(&temporary, bytes, Access::Private).and_then(|()| swap(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[cfg(unix)]
+fn swap(temporary: &Path, path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, chown};
+    let (old, new) = (fs::metadata(path)?, fs::metadata(temporary)?);
+    if (old.uid(), old.gid()) != (new.uid(), new.gid()) {
+        // Only an administrator can give a file away; others keep at least its group, if they are in it.
+        let _ = chown(temporary, Some(old.uid()), Some(old.gid())).or_else(|_| chown(temporary, None, Some(old.gid())));
+    }
+    fs::set_permissions(temporary, old.permissions())?;
+    fs::rename(temporary, path)
+}
+
+/// `ReplaceFileW` keeps the replaced file's access list, attributes, and named streams.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn swap(temporary: &Path, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (target, source) = (wide(path), wide(temporary));
+    // SAFETY: both names are null-terminated and outlive the call, and the other pointers are optional.
+    let replaced = unsafe {
+        ReplaceFileW(
+            target.as_ptr(),
+            source.as_ptr(),
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if replaced != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    // Some network drives do not support it. Nothing has moved when the temporary file is still there.
+    if error.kind() != io::ErrorKind::PermissionDenied && temporary.exists() && path.exists() {
+        return fs::rename(temporary, path);
+    }
+    Err(error)
+}
+
 fn write_new(path: &Path, bytes: &[u8], access: Access) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);

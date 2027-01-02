@@ -167,6 +167,13 @@ which follows no redirects.
 `websites.rs` validates what the renderer asks for, and `src/websites.js` decides when a page may show
 above the canvas. See [the decision](decisions/website-cards.md).
 
+Editor cards show one file each in CodeMirror, which `build.rs` joins from npm packages into `src/vendor/codemirror.js`.
+`src-tauri/src/editors.rs` reads and writes files for them through `tc_core::text_files`, and only files the user
+opened in this run of the app; the actor holds that list, and a workspace cannot add to it. A save names the version
+it replaces, and the host refuses it if the file on disk is another one. `src/editors.js` owns the cards, unsaved
+changes, and conflicts, and `src/code-editor.js` wraps CodeMirror. Browsers get no file access.
+See [the decision](decisions/editor-cards.md).
+
 ## Validation and distribution
 
 Rust tests exercise core/process/host logic; golden fixtures replay a frozen dev-only Node oracle.

@@ -218,7 +218,7 @@ function renderCanvasPreview(preview, canvas, box) {
         if (!itemView) continue;
         const pane = isWebsite(item) && dockLayout.panes.get(item.id);
         const home = item.type === 'line' ? lines : pane ? panel : scene;
-        if (itemView.element.parentElement !== home) home.append(itemView.element);
+        if (itemView.element.parentElement !== home) { home.append(itemView.element); settleEditor(item.id); }
         itemView.element.classList.toggle('pinned', !!pane);
         if (pane) placeDockCard(itemView.element, pane, false);
         itemView.element.style.display = '';

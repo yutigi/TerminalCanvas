@@ -221,6 +221,9 @@ pub struct Item {
     pub website: bool,
     /// The tabs of a website card. Versions without them drop them and keep the address in front.
     pub website_tabs: Option<crate::websites::Tabs>,
+    /// A note whose text is a file's path, shown as an editor card (see [`crate::text_files`]), and
+    /// where its view was left. Versions without editor cards drop this field and show the note.
+    pub editor: Option<crate::text_files::View>,
     /// The rest of a note's or text label's text after `limits::TEXT` units. Versions without this
     /// field drop it and show the start of the text.
     pub more_text: Option<String>,
@@ -547,6 +550,9 @@ impl Serialize for Item {
             if tabs.vertical {
                 map.serialize_entry("tabSide", "left")?;
             }
+        }
+        if let Some(view) = &self.editor {
+            map.serialize_entry("editor", view)?;
         }
         if let Some(color) = self.color {
             map.serialize_entry("color", &color)?;
@@ -896,10 +902,15 @@ pub fn validate_item(raw: &Value, version: u32) -> Result<Item> {
         ItemKind::Note { text, .. } if website => crate::websites::Tabs::read(raw, text),
         _ => None,
     };
+    let editor = match &kind {
+        ItemKind::Note { text, .. } if more_text.is_none() => crate::text_files::View::read(raw, text),
+        _ => None,
+    };
     Ok(Item {
         hook,
         website,
         website_tabs,
+        editor,
         more_text,
         id,
         kind,
@@ -1788,6 +1799,43 @@ mod tests {
             assert!(!other.website, "{kind} {text}");
             assert!(json!(other).get("website").is_none());
             assert_eq!(json!(other)["text"], text);
+        }
+    }
+
+    #[test]
+    fn editor_cards_are_notes_that_older_versions_can_open() {
+        let item = |kind: &str, text: &str, editor: Value, more: Value| {
+            let raw = json!({ "id": "file", "type": kind, "x": 1, "y": 2, "w": 720, "h": 520,
+                "text": text, "shape": "rect", "editor": editor, "moreText": more });
+            validate_item(&raw, VERSION).unwrap()
+        };
+        let path = r"C:\code\ไฟล์ one.rs";
+        let view = json!({ "top": 3, "line": 12, "column": 4 });
+        let card = item("note", path, view.clone(), Value::Null);
+        // The path is the note's text, which is what versions without editor cards show.
+        assert_eq!(
+            json!(card),
+            json!({ "id": "file", "type": "note", "x": 1, "y": 2, "w": 720, "h": 520, "text": path, "editor": view })
+        );
+        assert_eq!(validate_item(&json!(card), VERSION).unwrap(), card);
+        // A position that makes no sense is left out, and the card stays an editor.
+        for editor in [
+            json!({}),
+            json!({ "top": -1, "line": 1.5, "column": "x", "text": "secret" }),
+        ] {
+            assert_eq!(json!(item("note", path, editor, Value::Null))["editor"], json!({}));
+        }
+        // Anything else stays what it is, without an error.
+        for (kind, text, editor, more) in [
+            ("note", "notes.txt", json!({}), Value::Null),
+            ("note", "https://example.com/", json!({}), Value::Null),
+            ("note", path, json!(true), Value::Null),
+            ("note", path, Value::Null, Value::Null),
+            ("note", path, json!({}), json!("more")),
+            ("text", path, json!({}), Value::Null),
+            ("shape", path, json!({}), Value::Null),
+        ] {
+            assert_eq!(item(kind, text, editor, more).editor, None, "{kind} {text}");
         }
     }
 
