@@ -95,9 +95,11 @@ jobs:
           TC_TMUX_BINARY: ${{ runner.temp }}/tc-tmux-minimum/bin/tmux
         run: cargo test -p tc-tmux --test native -- --ignored --nocapture --test-threads=1
 
-      - name: Validate release announcements
+      - name: Validate release metadata and announcements
         if: runner.os == 'Linux'
-        run: python3 scripts/release-metadata.py validate
+        run: |
+          python3 scripts/test_release_metadata.py
+          python3 scripts/release-metadata.py validate
 
       - name: Install npm dependencies
         run: npm ci

@@ -7,6 +7,7 @@ from os import environ
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tomllib
 import zipfile
 
@@ -75,6 +76,14 @@ def source_of(tag):
     return commit
 
 
+def skip_reservation(reason):
+    print(reason, file=sys.stderr)
+    if summary := environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a", encoding="utf-8") as output:
+            print(reason, file=output)
+    return ""
+
+
 def reserve(source):
     tags = sorted(
         (tag for tag in git("tag", "--list").splitlines() if VERSION.fullmatch(tag)),
@@ -87,8 +96,10 @@ def reserve(source):
     if tags and subprocess.run(
         ["git", "merge-base", "--is-ancestor", source, source_of(tags[0])], check=False
     ).returncode == 0:
-        # A newer source was already queued, so this late run cannot ship an older app.
-        return ""
+        return skip_reservation("A later main commit already has a release tag.")
+    # A new release commit should carry the workflow files already on main.
+    if git("diff", "--name-only", source, "origin/main", "--", ".github/workflows/"):
+        return skip_reservation("Workflow files changed on main. Release reservation will wait for CI on the updated workflows.")
     if not tags or versions > version_key(tags[0]):
         next_tag = "v" + workspace_version()
     else:
