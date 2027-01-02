@@ -40,13 +40,13 @@ even without command-line flags. Release builds reject the `e2e` feature.
 
 ## Use the workspace
 
-- Choose **New terminal** or a sidebar profile. Set a name, project folder, and optional shell command, then start it.
+- Choose **New terminal**, or open the arrow beside it in the sidebar to start with a profile. Set a name, project folder, and optional shell command, then start it.
 - Right-click empty canvas space for **New terminal here** and choose a profile. The usual launch form opens; after you press Start, the card appears where you right-clicked, at any zoom. **Find terminal…** opens the searchable terminal switcher; choosing a result highlights and brings the terminal into view. With the canvas focused, the Menu key or Shift + F10 opens the menu at the last background pointer position (or the center of the view). Use Up/Down, Home/End, and Enter to choose; Escape closes it. Clicking elsewhere, scrolling, zooming, or leaving the window also closes it. Right-clicks on terminals, board items, and canvas controls keep their existing behavior. On Windows, WebView2's own browser menu never opens, including its Cut/Copy/Paste menu over terminals and text fields; use the keyboard shortcuts to copy and paste.
 - Drag a card's header to move it; drag its lower-right corner to resize. Drag empty canvas or middle-drag to pan.
 - Moves and resizes **snap** to the grid and to other elements; the magnet in the canvas toolbar turns this off. See [Snapping](#snapping).
 - Scroll a mouse wheel over empty space to zoom at the pointer. On Windows and Linux, two-finger scrolling there also zooms. On a Mac trackpad, two-finger scrolling pans over empty space, terminal cards, and bundles, and pinching zooms. Rest the pointer on the output of the focused terminal for half a second (**Settings › Hover delay** sets 0.1 to 2 seconds) and two-finger scrolling moves that output instead; the up/down arrow in its header lights up. A pan already under way keeps panning, title bars always pan, and so do full-screen programs with no output to scroll. **Settings › Scroll terminal on hover** turns this off on this device. For any terminal, turn on the up/down arrow in its header, or hold Option while scrolling with two fingers. All of these work in Focus view. On macOS, Terminal Canvas adds `--no-alt-screen` to Codex cards and to `codex` or `codex resume` typed in its zsh, fish, or bash terminals, so there is output to scroll. Your own `codex` alias or function takes precedence; add the flag yourself for other forms, such as `codex "a prompt"`. For a kept terminal using tmux, scrolling up opens its output history. Scroll back to the bottom to return to the live prompt. A two-finger pan in Focus view returns to the canvas and moves it. Mouse-wheel scrolling over terminals and scrolling over board items, the minimap, and controls keep their usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A gesture stays with its starting area until you pause, so crossing a terminal does not change zooming into terminal scrolling. Ctrl + scroll (Command on macOS) also zooms the canvas elsewhere; over the selected terminal, it changes that terminal's text size instead.
 - Hold Ctrl (Command on macOS) and scroll over the selected terminal to make its text larger or smaller. In **Focus** view this works anywhere. Each wheel notch changes the size by one pixel, from 8 to 32 (the default is 12), and the running program gets the new number of rows and columns. **Ctrl + 0** (Command + 0) in a terminal resets it; Ctrl + − and Ctrl + = still reach the shell. Each terminal keeps its own size, saved with the workspace. **Duplicate** copies it; other new terminals start at the default. Over a terminal that is not selected or has not started, Ctrl + scroll still zooms the canvas.
-- Use **Arrange**, **Fit canvas**, and **Focus** to organize your terminals. Filter the sidebar to find a terminal by name, profile, or folder.
+- Use **Arrange**, **Fit canvas**, and **Focus** to organize your terminals. The sidebar lists every canvas with its terminals: click one to go to it, on any canvas. Long names wrap so you can read them whole. Type in **Find on any canvas** to filter the list by name, profile, or folder.
 - **Arrange** lays out terminals joined by lines or arrows as left-to-right flows in connector direction, with branches stacked below. Separate flows stack in order, and unconnected terminals follow in a grid. Terminals keep their sizes and connectors, and the layout starts at the terminals' current top-left corner. Other board items stay put: the terminals move down until they clear notes, text, shapes, and images, but may sit over frames. Arranging again changes nothing, and one undo restores the previous layout. Press **F** to arrange only the selected terminals, notes, text, shapes, and images the same way, keeping them clear of everything else; with nothing selected, F does nothing.
 - Select two to four terminals and press **Focus** or **Ctrl + Shift + F** for a split view of them. See [Split view](#split-view).
 - Pin terminals in a dock beside the canvas and arrange them in nested splits while you keep working on the canvas. See [Dock](#dock).
@@ -54,7 +54,7 @@ even without command-line flags. Release builds reject the `e2e` feature.
 - Press **Ctrl/Cmd + Shift + 1–9** to save the current view to a slot and **Ctrl/Cmd + 1–9** to jump back to it, on any canvas. See [Location snapshots](#location-snapshots).
 - Click the palette (**Color & Theme**) button in a terminal's header to color its frame/title bar. The picker opens only from that button and closes with Escape or a click outside; selecting or typing in terminals never opens it. The same seven colors work across terminals and board items; **Default color** restores the original look. Profile badges keep identifying the terminal's tool. Card colors also appear in the sidebar and minimap.
 - Choose **Default theme** above the canvas for all terminals, or **Theme** in that terminal's Color & Theme picker to override it. **Workspace default** clears an override; **Current** explicitly keeps the original theme. Current, Midnight (dark blue), Ocean (dark teal), Forest (dark green), Ember (warm dark), Plum (dark purple), Graphite (high-contrast black), Paper (light), Sand (warm light), and Mist (cool light) include complete ANSI palettes with readable text and colors. **Popular themes** adds ports of Dracula, One Dark and One Light, Monokai and Monokai Pro, Solarized Dark and Light, Nord, Gruvbox Dark and Light, Tokyo Night (Night, Storm, and Moon), Catppuccin (Mocha, Macchiato, Frappé, and Latte), GitHub Dark, Dark Dimmed, and Light, Rosé Pine (main, Moon, and Dawn), Ayu Dark and Mirage, Everforest Dark, Kanagawa Wave, Night Owl, Material Darker, Dark+ (VS Code), Cobalt2, Tomorrow Night and Tomorrow, Oceanic Next, Nightfox, Iceberg Dark, Shades of Purple, Poimandres, Horizon, and Snazzy with their published palettes unchanged, so some of their colors keep the low contrast their authors chose. Where a published palette selects text with the text color itself, selected text is drawn in the background color so it stays readable. **Dracula Official** pairs the same Dracula palette with the interface colors of the official Dracula theme for Visual Studio Code: its darker side, title, and status bars, gray buttons and selections, and pink highlights. **Custom** is your own theme: choosing it the first time opens an editor that starts from the colors shown now. Pick the background, text, cursor, selection, accent, and all 16 ANSI colors with color pickers or hex codes, copy any built-in theme with **Start from**, or paste a Windows Terminal color scheme, VS Code terminal colors, or an xterm.js theme as JSON under **Import colors**. A preview shows the result and warns when text contrast falls below 4.5:1. Each workspace keeps one custom palette, shared by every terminal set to Custom; **Edit** beside a Custom theme changes it for all of them. A theme other than Current also colors the terminal's whole card (title bar, folder row, border, and buttons), and the workspace's **Default theme** colors the whole app: sidebar, top bars, canvas, toolbars, menus, and dialogs. Current keeps the original look. Changes apply immediately, preserving running shells and scrollback. Themes and colors are saved in the workspace and support undo/redo. Duplicate copies the source card's color and theme override.
-- Use **Hide sidebar** or **Show sidebar** in the top bar, or press **Ctrl/Cmd + Shift + B**, including while typing in a terminal. In compact windows, the button displays a sidebar icon. Click a sidebar section heading to collapse it and keep its terminal count visible. Press **/** outside text fields and terminals to reveal the sidebar search. Your sidebar preference is remembered on this device. Focus mode hides the sidebar automatically, and toggling it or opening sidebar search there only reveals it for that Focus visit.
+- Use **Hide sidebar** or **Show sidebar** in the top bar, or press **Ctrl/Cmd + Shift + B**, including while typing in a terminal. In compact windows, the button displays a sidebar icon. Click the arrow beside a canvas in the sidebar to fold its terminals away; its terminal count stays visible. Press **/** outside text fields and terminals to reveal the sidebar search. Folded canvases and the hidden sidebar are remembered on this device. Focus mode hides the sidebar automatically, and toggling it or opening sidebar search there only reveals it for that Focus visit.
 - Move between terminals from the keyboard with **Ctrl + Alt + Shift + arrow keys**, even while typing in one. See [Keyboard navigation](#keyboard-navigation).
 - Use the bottom-right **minimap** to locate terminals and see the current view. Click to recenter or drag the view rectangle to pan; with the minimap focused, use arrow keys (Shift for larger steps). Toggle it from the canvas toolbar. It hides when the canvas is empty or in Focus mode.
 - Use **Duplicate** in a card header or **Ctrl + Shift + D** to start a fresh plain shell in that terminal's current directory. It gets a separate process and empty output; the source launch command and AI session are not copied. Ctrl + D keeps its normal terminal behavior.
@@ -70,7 +70,7 @@ On macOS, Command + C/V also copy/paste; Ctrl + C still interrupts when no text 
 
 View and control Terminal Canvas in a browser on this computer or another device on a private network.
 
-1. Open **Browser access · Off** in the desktop sidebar. Choose **This computer** for local access.
+1. Open **Browser** at the bottom of the desktop sidebar. Choose **This computer** for local access.
    To reach the app from another device, choose **Private network (HTTPS)** and enter this computer’s
    private IPv4 address. A fixed port makes it easier to allow inbound connections on the private network.
    Leave it at `0` to choose an available port automatically.
@@ -122,7 +122,7 @@ Use an existing OpenSSH connection to work in the live Terminal Canvas workspace
 computer. The target app must be running.
 
 1. In Terminal Canvas on the target, start **Browser access** with **This computer** selected.
-2. In Terminal Canvas on your computer, choose **Connect over SSH** in the sidebar. Enter an SSH
+2. In Terminal Canvas on your computer, choose **SSH** at the bottom of the sidebar. Enter an SSH
    config alias, hostname, or `user@host`. Enter an SSH port only to override your OpenSSH config.
 3. Click **Connect**. Terminal Canvas discovers the active Browser access port over SSH and opens
    the remote canvas with controller access. You can switch
@@ -147,8 +147,8 @@ Paste accepts plain text up to 1 MB (1,048,576 UTF-16 code units), the same limi
 ### Multiple canvases
 
 Use the tabs above the board to switch canvases, or press **+** to create one. With a tab focused,
-use Left/Right or Home/End to switch. The **Canvas** controls in the sidebar also let you
-rename, reorder, and delete canvases. There is no fixed canvas count limit. Each canvas keeps its
+use Left/Right or Home/End to switch. The sidebar lists every canvas too: click its name to switch,
+**+** to create one, or **⋯** on the current canvas to rename, reorder, or delete it. There is no fixed canvas count limit. Each canvas keeps its
 own terminals, items, groups, camera, selection, Focus view, and undo history. The last canvas
 cannot be deleted; deleting another always asks for confirmation and stops only its terminals.
 
@@ -173,8 +173,8 @@ Hidden canvases do not fit terminals or paint their board; terminals refit when 
 | Ctrl + Shift + Delete | Delete the current canvas, after confirmation |
 
 Use Command in place of Ctrl on macOS. These shortcuts also work inside terminals. Finish a
-drag, image import, terminal creation, or open dialog before changing canvases. Sidebar search,
-Arrange, Fit, and Ctrl + Alt + Shift + arrow navigation apply to the current canvas. A terminal jump by ID
+drag, image import, terminal creation, or open dialog before changing canvases. Sidebar search covers
+every canvas. Find terminal, Arrange, Fit, and Ctrl + Alt + Shift + arrow navigation apply to the current one. A terminal jump by ID
 switches to its canvas first; an agent requesting a terminal beside a hidden parent also switches
 to that parent's canvas. Moving terminals between canvases is a follow-up; board items can be
 copied and pasted using the existing clipboard controls.
@@ -634,7 +634,7 @@ Before the first report, after a failed lookup, or in a PowerShell non-filesyste
 | Ctrl + C in a terminal | Copy selected text, or interrupt with no selection |
 | Ctrl + V / Ctrl + Shift + V in a terminal | Paste clipboard text |
 | Ctrl + Shift + C in a terminal | Copy selected text; no selection leaves clipboard intact |
-| / outside a terminal or input | Reveal sidebar search and search terminals |
+| / outside a terminal or input | Reveal sidebar search and search the terminals on every canvas |
 | V / H | Select / hand tool |
 | T / N / R / O / L / A / Shift + F | Text, sticky note, rectangle, ellipse, line, arrow, frame tool |
 | F | Arrange the selected terminals and board items |
@@ -657,8 +657,8 @@ Ctrl + S and Ctrl + O go to the terminal you type in. Ctrl + S never saves the w
 **Ctrl + X** then **Ctrl + S** sends your message now instead of leaving it in the queue, and
 **Ctrl + O** shows the transcript.
 
-**Find terminal:** press **Ctrl + Shift + P** (**Command + Shift + P** on macOS), or use the search
-button beside **ON THIS CANVAS**. The dialog focuses its query. Search by the displayed title,
+**Find terminal:** press **Ctrl + Shift + P** (**Command + Shift + P** on macOS), or right-click empty
+canvas space and choose **Find terminal…**. The dialog focuses its query. Search by the displayed title,
 folder, or profile; words match together without regard to case. An empty query shows all terminals
 in sidebar order, initially highlighting the selected terminal. Folder/profile details and stable
 card IDs distinguish duplicate titles. Title, folder, creation, and removal updates keep the query
@@ -717,9 +717,9 @@ On Linux and macOS, Duplicate queries the managed shell's process directory afre
 
 Layouts autosave to `workspace.terminalcanvas` in the app's data folder: `%APPDATA%/terminal-canvas/` on Windows, `~/Library/Application Support/terminal-canvas/` on macOS, and `~/.config/terminal-canvas/` on Linux. It is the same folder the Electron build used. **Save workspace** exports a portable `.terminalcanvas` JSON file. A workspace contains names, geometry, profile IDs, project paths, launch commands, terminal text sizes, optional AI session metadata (provider, UUID, and session folder), and board items with their text, colors, text sizes, groups, and connectors. It does not save terminal output, credentials, or process IDs. Keep secrets out of launch commands because those commands are saved in plain text. Session IDs identify local conversation history; they do not transfer that history or authentication to another computer.
 
-Images are copied into `%APPDATA%/terminal-canvas/assets/` under a SHA-256 content name; workspace files store only that name, so a regular saved workspace opened on another computer shows *Image unavailable*. Choose **Export portable copy** in the sidebar to write a separate file with every referenced image embedded. Opening that file copies the images back into the local assets folder, re-hashing each one; the file must be smaller than 64 MB. Image bytes are validated by signature, never by file name, and SVG is not accepted.
+Images are copied into `%APPDATA%/terminal-canvas/assets/` under a SHA-256 content name; workspace files store only that name, so a regular saved workspace opened on another computer shows *Image unavailable*. Click the workspace name at the top of the sidebar and choose **Export portable copy** to write a separate file with every referenced image embedded. Opening that file copies the images back into the local assets folder, re-hashing each one; the file must be smaller than 64 MB. Image bytes are validated by signature, never by file name, and SVG is not accepted.
 
-Images stay in the assets folder after you remove them from the board. Choose **Clean up images** in the sidebar to delete the ones that the current workspace, its undo history, and copied items no longer use; it shows how many and how much space first, and asks before deleting. Workspace files you saved earlier that are not portable copies show deleted images as *Image unavailable*, so export portable copies of layouts you want to keep before cleaning up.
+Images stay in the assets folder after you remove them from the board. Choose **Clean up images** in the same menu to delete the ones that the current workspace, its undo history, and copied items no longer use; it shows how many and how much space first, and asks before deleting. Workspace files you saved earlier that are not portable copies show deleted images as *Image unavailable*, so export portable copies of layouts you want to keep before cleaning up.
 
 Workspace format version 3 stores nested groups, item colors, and text sizes. Files in format 1 (version 0.1) and format 2 open unchanged and are saved as format 3. Earlier versions of Terminal Canvas cannot open format 3 files. Website cards are stored as sticky notes with a `website` mark, so format 3 versions without website cards show the address as a note, and drop the mark if they save the workspace. The part of a note or label past 10,000 characters is stored in a separate `moreText` field. Versions without it open the workspace and show the first 10,000 characters, and drop the rest if they save the workspace.
 

@@ -34,7 +34,7 @@ function arrangeCanvasPane(source, target, side) {
         return false;
     }
     canvasPaneTree = next;
-    canvas.activity = '';
+    clearCanvasActivity(canvas);
     canvasExtended = true;
     renderCanvasPanes(); renderDock(); renderCanvases(); changed();
     return true;

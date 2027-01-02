@@ -19,6 +19,13 @@ function twoCanvases() {
     return workspace;
 }
 
+// The sidebar lists every canvas: a row (fold, open, and actions buttons), then its terminals.
+const outlineCanvases = elements => elements.get('#outline').children;
+const outlineOpen = (elements, canvas = 0) => outlineCanvases(elements)[canvas].children[0].children[1];
+const outlineActivity = (elements, canvas) => outlineOpen(elements, canvas).children[1].textContent;
+const outlineTerminals = (elements, canvas = 0) => outlineCanvases(elements)[canvas].children[1].children;
+const outlineTitles = (elements, canvas) => outlineTerminals(elements, canvas).map(row => row.children[1]?.textContent ?? row.textContent);
+
 // A small DOM boundary substitute checks renderer boot/state without claiming visual coverage.
 class Element {
     constructor() {
@@ -220,7 +227,7 @@ test('many canvases can be created, reordered, renamed, and restored with indepe
     elements.get('#canvas-name').value = 'My project 日本語';
     elements.get('#canvas-form').onsubmit({ preventDefault() {} });
     assert.equal(json(context, 'canvasStates.length'), 161);
-    assert.equal(elements.get('#canvas-list').childElementCount, 161);
+    assert.equal(outlineCanvases(elements).length, 161);
     assert.equal(json(context, 'canvasStates.indexOf(activeCanvas)'), 159);
     assert.equal(json(context, 'activeCanvas.name'), 'My project 日本語');
     const saved = json(context, 'workspaceSnapshot()');
@@ -290,7 +297,10 @@ test('hidden canvases keep complete writes, acknowledgments, cwd and session met
     assert.deepEqual(json(context, 'output'), chunks);
     assert.deepEqual(json(context, 'acks'), chunks.map(data => ({ id: hiddenId, length: data.length })));
     assert.equal(json(context, 'sessions.get(hiddenId).element.hidden'), true);
-    assert.match(elements.get('#canvas-list').children[1].textContent, /New output/);
+    assert.equal(outlineActivity(elements, 1), 'New output');
+    assert.equal(outlineOpen(elements, 1).getAttribute('aria-label'), 'Project 1, 1 terminal, New output');
+    assert.equal(outlineTerminals(elements, 1)[0].getAttribute('aria-label'), 'Background, New output');
+    assert.ok(outlineTerminals(elements, 1)[0].classList.contains('attention'), 'the terminal with the output is marked, not only its canvas');
     assert.equal(elements.get('#canvas-activity').hidden, false);
     assert.match(elements.get('#canvas-activity').textContent, /Project 1: New output/);
     const session = { provider: 'codex', sessionId: randomUUID(), cwd: '/agent' };
@@ -306,10 +316,11 @@ test('hidden canvases keep complete writes, acknowledgments, cwd and session met
 
     onEvent({ type: 'exit', id: hiddenId, exitCode: 7 });
     assert.equal(json(context, 'sessions.get(hiddenId).status'), 'exited');
-    assert.match(elements.get('#canvas-list').children[1].textContent, /Exited/);
+    assert.equal(outlineActivity(elements, 1), 'Exited');
     vm.runInContext(`delete sessions.get(hiddenId).element.offsetWidth; switchCanvas('canvas-1')`, context);
     assert.equal(json(context, 'sessions.get(hiddenId).element.hidden'), false);
-    assert.doesNotMatch(elements.get('#canvas-list').children[1].textContent, /Exited|New output/);
+    assert.equal(outlineActivity(elements, 1), '');
+    assert.equal(outlineTerminals(elements, 1)[0].classList.contains('attention'), false);
     assert.equal(elements.get('#canvas-activity').hidden, true);
     await bridge.invoke('noop');
 });
@@ -503,6 +514,7 @@ async function boot(workspace, { initialized = true, respond, terminals = false,
     elements.get('#toast').hidden = true;
     elements.get('#canvas-menu').hidden = true;
     elements.get('#view-menu').hidden = true;
+    for (const menu of ['#workspace-menu', '#profile-list', '#canvas-actions']) elements.get(menu).hidden = true;
     elements.get('#terminal-style').hidden = true;
     elements.get('#terminal-image-preview').hidden = true;
     elements.get('#update-announcement').hidden = true;
@@ -528,7 +540,7 @@ async function boot(workspace, { initialized = true, respond, terminals = false,
     const document = Object.assign(new Element(), {
         body: new Element(),
         querySelector: selector => selector === 'dialog[open]' ? [...elements.values()].find(e => e.open) : elements.get(selector),
-        querySelectorAll: () => [], createElement: () => new Element(), createElementNS: () => new Element(), addEventListener(type, fn) { documentListeners.set(type, fn); Element.prototype.addEventListener.call(this, type, fn); }
+        querySelectorAll: () => [], createElement: () => Object.assign(new Element(), { ownerDocument: document }), createElementNS: () => new Element(), addEventListener(type, fn) { documentListeners.set(type, fn); Element.prototype.addEventListener.call(this, type, fn); }
     });
     for (const element of elements.values()) element.ownerDocument = document;
     // Most tests drag by exact pointer distances, so they start with snapping off; snapping tests pass their own storage.
@@ -748,7 +760,7 @@ test('canvas Find opens the shared switcher; a result reveals and highlights wit
 
 test('canvas Find preserves collapsed sidebar preferences and cancellation restores canvas focus', async () => {
     const { elements, document, context } = await boot(createWorkspace(), { localStorage: sidebarStorage() });
-    for (const selector of ['#workspace-toggle', '#profiles-toggle', '#outline-toggle', '#sidebar-toggle']) elements.get(selector).click();
+    outlineCanvases(elements)[0].children[0].children[0].click(); elements.get('#sidebar-toggle').click();
     const before = json(context, 'workspace.camera');
     assert.equal(openMenu(elements), true);
     elements.get('#canvas-menu-find').click();
@@ -756,9 +768,7 @@ test('canvas Find preserves collapsed sidebar preferences and cancellation resto
     assert.equal(document.activeElement, elements.get('#switcher-query'));
     assert.equal(elements.get('#terminal-switcher').open, true);
     assert.equal(elements.get('#sidebar').hidden, true);
-    assert.equal(elements.get('#outline-toggle').attributes.get('aria-expanded'), 'false');
-    assert.equal(elements.get('#workspace-section').hidden, true);
-    assert.equal(elements.get('#profile-list').hidden, true);
+    assert.equal(json(context, 'sidebarPreferences.folded.length'), 1);
     elements.get('#terminal-switcher').dispatch('keydown', { key: 'Escape' });
     assert.equal(document.activeElement, elements.get('#viewport'));
     assert.deepEqual(json(context, 'workspace.camera'), before);
@@ -848,10 +858,10 @@ test('automatic titles refresh header, outline, minimap, and search while reject
     onEvent(event);
     assert.equal(json(context, 'workspace.cards[0].title'), event.title);
     assert.equal(vm.runInContext('sessions.get(workspace.cards[0].id).element.querySelector(".card-title").textContent', context), event.title);
-    assert.equal(elements.get('#outline').children[0].children[1].textContent, event.title);
+    assert.equal(outlineTerminals(elements)[0].children[1].textContent, event.title);
     assert.equal(elements.get('#minimap-cards').children[0].title, event.title);
     elements.get('#search').value = 'ไทย'; elements.get('#search').oninput();
-    assert.equal(elements.get('#outline').children[0].children[1].textContent, event.title);
+    assert.equal(outlineTerminals(elements)[0].children[1].textContent, event.title);
     for (const patch of [{ title: 'Old', titleRevision: 0 }, { title: 'bad\nname', titleRevision: 2 },
         { title: '🚀'.repeat(51), titleRevision: 2 }, { title: 'bidi\u202e', titleRevision: 2 }]) onEvent({ ...event, ...patch });
     assert.equal(json(context, 'workspace.cards[0].title'), event.title);
@@ -1164,7 +1174,7 @@ test('minimap tracks selection, zoom, card geometry, visibility, and focus mode'
     const initialWidth = parseFloat(elements.get('#minimap-viewport').style.width);
     elements.get('#zoom-in').onclick();
     assert.ok(parseFloat(elements.get('#minimap-viewport').style.width) < initialWidth);
-    elements.get('#outline').children[0].onclick();
+    outlineTerminals(elements)[0].onclick();
     assert.match(nodes.children[0].className, /selected/);
     const initialCardWidth = parseFloat(nodes.children[0].style.width);
     vm.runInContext('workspace.cards[0].w = 1200; renderGeometry(workspace.cards[0]);', context);
@@ -1545,7 +1555,7 @@ test('terminal card colors come from the Color & Theme picker, share the item pa
     assert.deepEqual(json(context, '[workspace.cards[0].color, workspace.items[0].color]'), ['purple', 'purple']);
     const session = vm.runInContext('sessions.get(workspace.cards[0].id)', context);
     assert.ok(session.element.classList.contains('color-purple'));
-    assert.ok(elements.get('#outline').children[0].classList.contains('color-purple'));
+    assert.ok(outlineTerminals(elements)[0].classList.contains('color-purple'));
     assert.ok(elements.get('#minimap-cards').children[0].classList.contains('color-purple'));
     vm.runInContext('setItemColor("purple", styledCards()); setItemColor("invalid", styledCards())', context);
     assert.equal(json(context, 'boardHistory.undo.length'), 2, 'repeated and invalid colors add no step');
@@ -4471,8 +4481,8 @@ test('switching canvases restores Focus sidebar visibility without camera drift 
         globalThis.typingRestored = false;
         switchCanvas('canvas-1');
     `, context);
-    const selector = elements.get('#canvas-list'), toggle = elements.get('#sidebar-toggle');
-    elements.get('#sidebar').append(selector);
+    const selector = outlineOpen(elements, 0), toggle = elements.get('#sidebar-toggle');
+    elements.get('#sidebar').append(elements.get('#outline'));
     selector.closest = query => query === '.canvas-manager' ? {} : null;
     selector.focus();
     const focusToggle = toggle.focus.bind(toggle);
@@ -4511,51 +4521,189 @@ test('sidebar toggling preserves the world center, refreshes minimap and dimensi
     assert.deepEqual(calls.map(call => call.action), ['initialize'], 'UI toggles do not autosave or call the host');
 });
 
-test('section disclosures recover hidden focus, keep counts visible, and persist across workspaces and restarts', async () => {
-    const storage = sidebarStorage(), board = createWorkspace(); board.cards.push(createCard());
-    const app = await boot(board, { localStorage: storage });
-    const { elements, document, context } = app;
-    elements.get('#sidebar').append(elements.get('#workspace-toggle'), elements.get('#workspace-section'), elements.get('#outline-toggle'), elements.get('#outline-section'));
-    elements.get('#outline-section').append(elements.get('#search'), elements.get('#outline'));
-    elements.get('#workspace-section').append(elements.get('#canvas-nav'));
-    elements.get('#canvas-nav').focus();
-    elements.get('#workspace-toggle').click();
-    assert.equal(document.activeElement, elements.get('#workspace-toggle'));
-    assert.equal(elements.get('#card-count').parentElement, elements.get('#workspace-toggle'));
-    assert.equal(elements.get('#card-count').textContent, 1);
-    elements.get('#search').focus(); elements.get('#outline-toggle').click();
-    assert.equal(document.activeElement, elements.get('#outline-toggle'));
-    assert.equal(elements.get('#outline-section').hidden, true);
-    assert.equal(elements.get('#outline-count').textContent, '01');
-    elements.get('#profiles-toggle').click(); elements.get('#sidebar-toggle').click();
+test('folded canvases keep their counts, persist across workspaces and restarts, and stay out of the workspace file', async () => {
+    const storage = sidebarStorage('{"collapsed":false,"workspace":true,"profiles":true,"outline":true}'), board = twoCanvases();
+    const { elements, document, context } = await boot(board, { localStorage: storage });
+    const fold = index => outlineCanvases(elements)[index].children[0].children[0];
+    assert.equal(elements.get('#sidebar').hidden, false, 'preferences of the earlier collapsible sections hide nothing');
+    fold(1).focus(); fold(1).click();
+    assert.equal(document.activeElement, fold(1));
+    assert.equal(outlineCanvases(elements)[1].children[1].hidden, true);
+    assert.equal(fold(1).getAttribute('aria-expanded'), 'false');
+    assert.equal(outlineOpen(elements, 1).children[2].textContent, '1', 'a folded canvas still says how many terminals it has');
+    assert.equal(outlineCanvases(elements)[0].children[1].hidden, false);
+    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.sidebar.v1')), { collapsed: false, folded: ['canvas-1'] });
+    assert.deepEqual(Object.keys(json(context, 'workspaceSnapshot()')).sort(), Object.keys(board).sort());
+    vm.runInContext('loadWorkspace(JSON.parse(JSON.stringify(workspaceSnapshot())))', context);
+    assert.equal(outlineCanvases(elements)[1].children[1].hidden, true);
+    const restarted = await boot(board, { localStorage: storage });
+    assert.deepEqual(outlineCanvases(restarted.elements).map(group => group.children[1].hidden), [false, true]);
+    outlineCanvases(restarted.elements)[1].children[0].children[0].click();
+    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.sidebar.v1')), { collapsed: false, folded: [] });
+    // Hiding the sidebar moves the keyboard to the button that shows it again.
+    elements.get('#sidebar').append(elements.get('#outline'));
+    fold(0).focus(); elements.get('#sidebar-toggle').click();
     assert.equal(document.activeElement, elements.get('#sidebar-toggle'));
-    assert.deepEqual(JSON.parse(storage.getItem('terminal-canvas.sidebar.v1')), { collapsed: true, workspace: true, profiles: true, outline: true });
-    vm.runInContext('loadWorkspace(JSON.parse(JSON.stringify(workspace)))', context);
-    assert.equal(elements.get('#sidebar').hidden, true);
-    const restarted = await boot(createWorkspace(), { localStorage: storage });
-    for (const selector of ['#sidebar', '#workspace-section', '#profile-list', '#outline-section']) assert.equal(restarted.elements.get(selector).hidden, true);
-    for (const selector of ['#workspace-toggle', '#profiles-toggle', '#outline-toggle']) assert.equal(restarted.elements.get(selector).attributes.get('aria-expanded'), 'false');
-    assert.deepEqual(Object.keys(json(context, 'workspace')).sort(), Object.keys(board).sort());
-    elements.get('#workspace-toggle').click();
-    assert.equal(elements.get('#card-count').parentElement, elements.get('#canvas-nav'));
 });
 
-test('slash reveals only the sidebar and outline before focusing search, including in Focus mode', async () => {
+test('the sidebar opens a terminal on any canvas and leaves the Focus view of the canvas it came from', async () => {
+    const board = twoCanvases(), [first, second] = board.cards;
+    const { elements, context, calls } = await boot(board, { terminals: true });
+    assert.deepEqual([outlineTitles(elements, 0), outlineTitles(elements, 1)], [['Foreground'], ['Background']]);
+    assert.ok(outlineTerminals(elements, 0)[0].classList.contains('selected'));
+    assert.equal(outlineTerminals(elements, 1)[0].classList.contains('selected'), false, 'only the current canvas shows its selection');
+    assert.deepEqual(outlineCanvases(elements).map(group => group.children[0].children[2].hidden), [false, true], 'actions belong to the current canvas');
+    vm.runInContext('setFocus(workspace.cards[0].id)', context);
+    outlineTerminals(elements, 1)[0].click();
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1');
+    assert.equal(json(context, 'selected'), second.id);
+    assert.equal(json(context, 'focused'), null);
+    assert.equal(json(context, 'canvasStates[0].focused'), first.id);
+    assert.equal(outlineOpen(elements, 1).getAttribute('aria-current'), 'true');
+    assert.equal(outlineTerminals(elements, 1)[0].getAttribute('aria-current'), 'true');
+    // Opening one on a canvas in Focus shows it on the board, like any terminal of the current canvas.
+    outlineTerminals(elements, 0)[0].click();
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-0');
+    assert.equal(json(context, 'focused'), null);
+    assert.equal(json(context, 'selected'), first.id);
+    outlineOpen(elements, 1).click();
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1');
+    vm.runInContext('formBusy = true', context);
+    outlineTerminals(elements, 0)[0].click();
+    assert.equal(json(context, 'activeCanvas.id'), 'canvas-1', 'a busy board stays on its canvas');
+    assert.deepEqual(calls.map(call => call.action), ['initialize'], 'browsing starts and stops nothing');
+});
+
+test('sidebar search covers every canvas, looks inside folded ones, and restores them when cleared', async () => {
+    const board = twoCanvases(); board.cards[1].cwd = '/repo/api';
+    const { elements, context } = await boot(board, { localStorage: sidebarStorage('{"folded":["canvas-1"]}') });
+    const search = elements.get('#search'), type = text => { search.value = text; search.oninput(); };
+    type('API');
+    assert.equal(outlineCanvases(elements).length, 1);
+    assert.deepEqual(outlineTitles(elements, 0), ['Background']);
+    assert.equal(outlineCanvases(elements)[0].children[1].hidden, false);
+    assert.equal(outlineCanvases(elements)[0].children[0].children[0].disabled, true, 'a search result cannot be folded away');
+    type('nothing like this');
+    assert.deepEqual(outlineCanvases(elements).map(node => node.textContent), ['No matching terminals.']);
+    type('  ');
+    assert.deepEqual(outlineCanvases(elements).map(group => group.children[1].hidden), [false, true]);
+    vm.runInContext("createCanvas('Notes')", context);
+    assert.deepEqual(outlineTitles(elements, 2), ['No terminals yet']);
+});
+
+test('background output and titles update the sidebar in place, keeping the keyboard and the row under the pointer', async () => {
+    const board = twoCanvases(), [first, second] = board.cards;
+    Object.assign(second, { title: 'repo · Codex', titleMode: 'automatic' });
+    const { elements, document, context, onEvent } = await boot(board, { terminals: true });
+    const groups = [...outlineCanvases(elements)], row = outlineTerminals(elements, 1)[0];
+    vm.runInContext(`sessions.get('${second.id}').terminal.write = (data, done) => done()`, context);
+    row.focus();
+    const focusCount = row.focusCount;
+    onEvent({ type: 'data', id: second.id, data: 'x' });
+    onEvent({ type: 'title', id: second.id, title: 'Fix the build', titleMode: 'automatic', titleRevision: 1 });
+    vm.runInContext(`setStatus(anyCard('${second.id}'), 'running')`, context);
+    assert.equal(outlineTerminals(elements, 1)[0], row);
+    assert.deepEqual(outlineCanvases(elements), groups);
+    assert.equal(row.children[1].textContent, 'Fix the build');
+    assert.equal(row.getAttribute('aria-label'), 'Fix the build, New output');
+    assert.equal(document.activeElement, row);
+    assert.equal(row.focusCount, focusCount);
+    // Reordering moves the focused row with its canvas.
+    vm.runInContext('reorderCanvas(1)', context);
+    assert.deepEqual(outlineCanvases(elements), [groups[1], groups[0]]);
+    assert.equal(document.activeElement, row);
+    vm.runInContext(`canvasStates[1].board.cards[0].profile = 'codex'; refresh()`, context);
+    assert.equal(outlineTerminals(elements, 1)[0].children[0].textContent, PROFILES.find(profile => profile.id === 'codex').initials);
+    assert.equal(outlineTerminals(elements, 1)[0].dataset.terminal, first.id);
+});
+
+test('output never hides a bell, nothing hides an exit, and visiting the canvas clears every mark', async () => {
+    const board = twoCanvases(), id = board.cards[1].id;
+    const { elements, context } = await boot(board, { terminals: true });
+    const marks = () => [outlineActivity(elements, 1), outlineTerminals(elements, 1)[0].children[2].title];
+    for (const [activity, expected] of [['New output', 'New output'], ['Bell', 'Bell'], ['New output', 'Bell'], ['Exited', 'Exited'], ['Bell', 'Exited']]) {
+        vm.runInContext(`markCanvasActivity(sessions.get('${id}'), '${activity}')`, context);
+        assert.deepEqual(marks(), [expected, expected]);
+    }
+    vm.runInContext("switchCanvas('canvas-1')", context);
+    assert.deepEqual(marks(), ['', 'idle']);
+    vm.runInContext(`markCanvasActivity(sessions.get('${id}'), 'Bell')`, context);
+    assert.deepEqual(marks(), ['', 'idle'], 'a visible terminal needs no mark');
+});
+
+test('sidebar menus open one at a time, follow the arrow keys, and give the keyboard back', async () => {
+    const { elements, document, documentListeners, context } = await boot(createWorkspace());
+    const launch = elements.get('#profiles-toggle'), profiles = elements.get('#profile-list'), menu = elements.get('#workspace-menu');
+    const press = key => profiles.dispatch('keydown', { key });
+    launch.click();
+    assert.equal(profiles.hidden, false);
+    assert.equal(launch.getAttribute('aria-expanded'), 'true');
+    assert.equal(document.activeElement, profiles.children[0]);
+    for (const [key, index] of [['ArrowDown', 1], ['ArrowUp', 0], ['ArrowUp', PROFILES.length - 1], ['ArrowDown', 0], ['End', PROFILES.length - 1], ['Home', 0]]) {
+        press(key); assert.equal(document.activeElement, profiles.children[index], key);
+    }
+    press('Escape');
+    assert.equal(profiles.hidden, true);
+    assert.equal(document.activeElement, launch);
+    assert.equal(launch.getAttribute('aria-expanded'), 'false');
+    launch.click(); elements.get('#workspace-toggle').click();
+    assert.deepEqual([profiles.hidden, menu.hidden], [true, false]);
+    elements.get('#workspace-toggle').click();
+    assert.equal(menu.hidden, true, 'the button closes its own menu');
+    const actions = outlineCanvases(elements)[0].children[0].children[2];
+    actions.click();
+    assert.equal(elements.get('#canvas-actions').hidden, false);
+    elements.get('#settings-menu').hidden = true; elements.get('#settings').click();
+    assert.equal(elements.get('#canvas-actions').hidden, true, 'the footer menus close it');
+    actions.click();
+    for (const target of [actions, elements.get('#canvas-actions'), elements.get('#viewport')]) {
+        document.dispatch('pointerdown', { target });
+        assert.equal(elements.get('#canvas-actions').hidden, target === elements.get('#viewport'));
+    }
+    // Choosing an item closes the menu first, so a dialog returns to the button that opened it.
+    launch.click();
+    const item = profiles.children[1]; item.closest = () => item;
+    profiles.dispatch('click', { target: item }); item.click();
+    assert.equal(profiles.hidden, true);
+    assert.equal(launch.focusCount > 1, true);
+    assert.equal(elements.get('#launch-dialog').open, true);
+    assert.equal(elements.get('#profile').value, PROFILES[1].id);
+    elements.get('#launch-dialog').close();
+    launch.click(); elements.get('#sidebar-toggle').click();
+    assert.equal(profiles.hidden, true, 'hiding the sidebar closes its menu');
+});
+
+test('the sidebar names the workspace as it is edited and a viewer cannot open its file menu', async () => {
+    const board = createWorkspace(); board.name = 'Release week';
+    const { elements } = await boot(board);
+    assert.equal(elements.get('#sidebar-workspace-name').textContent, 'Release week');
+    elements.get('#workspace-name').value = 'Next week'; elements.get('#workspace-name').oninput();
+    assert.equal(elements.get('#sidebar-workspace-name').textContent, 'Next week');
+    for (const role of ['control', 'view']) {
+        const remote = await boot(board, { remote: true, role });
+        assert.equal(!!remote.elements.get('#workspace-toggle').disabled, role === 'view');
+        if (role === 'view') continue;
+        remote.elements.get('#workspace-toggle').click();
+        assert.equal(remote.elements.get('#workspace-menu').hidden, false);
+        remote.onEvent({ type: 'remote-disconnected', message: 'Disconnected' });
+        assert.equal(remote.elements.get('#workspace-menu').hidden, true, 'a lost connection leaves no actions open');
+        assert.equal(remote.elements.get('#workspace-toggle').disabled, true);
+    }
+});
+
+test('slash reveals the sidebar before focusing search, including in Focus mode', async () => {
     const board = createWorkspace(); board.cards.push(createCard());
     const app = await boot(board, { localStorage: sidebarStorage() });
     const { context, elements, document } = app;
     context.viewport = elements.get('#viewport');
-    for (const selector of ['#workspace-toggle', '#profiles-toggle', '#outline-toggle', '#sidebar-toggle']) elements.get(selector).click();
+    elements.get('#sidebar-toggle').click();
     const search = elements.get('#search'), originalFocus = search.focus.bind(search);
     search.focus = () => {
         assert.equal(elements.get('#sidebar').hidden, false);
-        assert.equal(elements.get('#outline-section').hidden, false);
         originalFocus();
     };
     assert.equal(navigationKey(context, '/').prevented, true);
     assert.equal(document.activeElement, search);
-    assert.equal(elements.get('#workspace-section').hidden, true);
-    assert.equal(elements.get('#profile-list').hidden, true);
     vm.runInContext('setFocus(workspace.cards[0].id)', context);
     assert.equal(elements.get('#sidebar').hidden, true);
     navigationKey(context, '/');
@@ -4626,10 +4774,13 @@ test('Ctrl/Cmd Shift B bypasses xterm and toggles once, while composing, Alt, an
 });
 
 test('sidebar preferences tolerate invalid or blocked storage and camera compensation stays host-valid', async () => {
-    for (const value of ['not JSON', 'null', '[]', '{"collapsed":"true","outline":1,"extra":true}']) {
-        const { elements } = await boot(createWorkspace(), { localStorage: sidebarStorage(value) });
+    for (const [value, folded] of [['not JSON', []], ['null', []], ['[]', []], ['{"collapsed":"true","folded":"canvas-1","extra":true}', []],
+        ['{"folded":[1,null,"canvas-1",{}]}', ['canvas-1']], [JSON.stringify({ folded: Array.from({ length: 205 }, (_, i) => `c${i}`) }), Array.from({ length: 200 }, (_, i) => `c${i + 5}`)]]) {
+        const { elements, context } = await boot(twoCanvases(), { localStorage: sidebarStorage(value) });
         assert.equal(elements.get('#sidebar').hidden, false);
-        assert.equal(elements.get('#outline-section').hidden, false);
+        assert.deepEqual(json(context, 'sidebarPreferences'), { collapsed: false, folded });
+        outlineCanvases(elements)[0].children[0].children[0].click();
+        assert.deepEqual(json(context, 'sidebarPreferences.folded'), [...folded, 'canvas-0'].slice(-200), 'the newest folds are the ones kept');
     }
     const app = await boot(createWorkspace(), { localStorage: { getItem() { throw Error('blocked'); }, setItem() { throw Error('full'); } } });
     sidebarViewport(app);
@@ -5535,7 +5686,7 @@ test('switcher live titles and reveal preserve terminal colors, themes, and runn
     assert.deepEqual(minimap.map(node => node.title), ['Task one', 'Task renamed']);
     assert.ok(minimap[0].classList.contains('color-purple'));
     assert.ok(minimap[1].classList.contains('color-red'));
-    assert.ok(elements.get('#outline').children[1].classList.contains('color-red'));
+    assert.ok(outlineTerminals(elements)[1].classList.contains('color-red'));
     elements.get('#terminal-switcher').dispatch('keydown', { key: 'Enter' });
     assert.equal(json(context, 'selected'), active);
     assert.equal(json(context, 'workspace.camera.z'), .65);
@@ -5587,7 +5738,7 @@ test('switcher searches automatic title events live and honors manual precedence
 
 test('switcher shortcut works with a collapsed sidebar and restores focus without changing sidebar preferences', async () => {
     const { context, elements, document } = await navigationBoard({ cards: [['Shell', 0, 0]] });
-    elements.get('#outline-toggle').click();
+    outlineCanvases(elements)[0].children[0].children[0].click();
     elements.get('#sidebar-toggle').click();
     elements.get('#viewport').focus();
     const preferences = json(context, 'sidebarPreferences');
@@ -5598,11 +5749,11 @@ test('switcher shortcut works with a collapsed sidebar and restores focus withou
     elements.get('#terminal-switcher').dispatch('keydown', { key: 'Escape' });
     assert.equal(document.activeElement, elements.get('#viewport'));
     assert.deepEqual(json(context, 'sidebarPreferences'), preferences);
-    assert.equal(elements.get('#outline-section').hidden, true);
+    assert.equal(preferences.folded.length, 1);
     assert.equal(elements.get('#sidebar').hidden, true);
 });
 
-test('switcher shortcut and accessible button focus the query without taking Ctrl+P, slash, or Focus shortcuts', async () => {
+test('switcher shortcut focuses the query without taking Ctrl+P, slash, or Focus shortcuts', async () => {
     const { context, elements, id, state } = await navigationBoard({ cards: [['Shell', 0, 0], ['Codex', 2000, 0]] });
     vm.runInContext(`select(${JSON.stringify(id('Codex'))}, { type: false })`, context);
     assert.equal(navigationKey(context, 'p', { ctrlKey: true }).prevented, false);
@@ -5622,9 +5773,6 @@ test('switcher shortcut and accessible button focus the query without taking Ctr
     elements.get('#switcher-close').onclick();
     navigationKey(context, '/');
     assert.equal(elements.get('#search').focusCount, 1);
-    elements.get('#find-terminal').onclick();
-    assert.equal(switcherState(context).open, true);
-    elements.get('#terminal-switcher').close();
     navigationKey(context, 'P', { metaKey: true, shiftKey: true });
     assert.equal(switcherState(context).open, true);
 });
@@ -5667,7 +5815,7 @@ test('switcher and sidebar share case-insensitive title, live folder, and profil
     switcherSearch(elements, ' API   CODEX ');
     assert.deepEqual(switcherState(context).matches, [id('Manual API')]);
     const search = elements.get('#search'); search.value = 'api codex'; search.oninput();
-    assert.equal(elements.get('#outline').children.length, 1);
+    assert.deepEqual(outlineTitles(elements, 0), ['Manual API']);
     onEvent({ type: 'cwd', id: id('Manual API'), cwd: '/Live/Folder' });
     switcherSearch(elements, 'live/folder');
     assert.deepEqual(switcherState(context).matches, [id('Manual API')]);
@@ -5762,7 +5910,7 @@ test('agent setup and terminal search keep each other modal and remain available
     navigationKey(context, 'P', { ctrlKey: true, shiftKey: true });
     assert.equal(!!switcherState(context).open, false);
     elements.get('#agent-dialog').close();
-    elements.get('#find-terminal').onclick();
+    navigationKey(context, 'P', { ctrlKey: true, shiftKey: true });
     assert.equal(switcherState(context).open, true);
     const setupCalls = () => calls.filter(call => call.action === 'agent-setup').length;
     const before = setupCalls();
@@ -5937,6 +6085,7 @@ test('automatic titles update hidden canvases and persist without switching or s
     const event = { type: 'title', id: hidden, title: 'Background task', titleMode: 'automatic', titleRevision: 1 };
     onEvent(event);
     assert.equal(title(), 'Background task');
+    assert.equal(outlineTerminals(elements, 1)[0].children[1].textContent, 'Background task', 'the sidebar shows it without a visit');
     assert.equal(json(context, 'activeCanvas.id'), 'canvas-0');
     assert.equal(vm.runInContext(`sessions.get('${hidden}').element.hidden`, context), true);
     assert.equal(vm.runInContext(`sessions.get('${hidden}').element.querySelector('.card-title').attributes.get('aria-label')`, context), 'Rename terminal: Background task');
@@ -5946,7 +6095,7 @@ test('automatic titles update hidden canvases and persist without switching or s
     await vm.runInContext('save()', context);
     assert.equal(calls.find(call => call.action === 'save').payload.cards.find(card => card.id === hidden).title, 'Background task');
     vm.runInContext('switchCanvas("canvas-1"); openTerminalSwitcher()', context);
-    assert.equal(elements.get('#outline').children[0].children[1].textContent, 'Background task');
+    assert.equal(outlineTerminals(elements, 1)[0].children[1].textContent, 'Background task');
     assert.equal(elements.get('#minimap-cards').children[0].title, 'Background task');
     elements.get('#switcher-query').value = 'Background'; elements.get('#switcher-query').oninput();
     assert.deepEqual(switcherState(context).matches, [hidden]);

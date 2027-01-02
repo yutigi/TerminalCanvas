@@ -55,18 +55,7 @@ function canvasLocked() {
 }
 function renderCanvases() {
     renderCanvasTabs();
-    const list = $('#canvas-list');
-    // Only update a label on output; do not rebuild the controls for each background chunk.
-    if (list.children.length !== canvasStates.length || [...list.children].some((option, index) => option.value !== canvasStates[index].id)) {
-        list.replaceChildren(...canvasStates.map(canvas => {
-            const option = document.createElement('option'); option.value = canvas.id; return option;
-        }));
-    }
-    for (const [index, canvas] of canvasStates.entries()) {
-        const text = canvas.name + (canvas.activity ? ` · ${canvas.activity}` : '');
-        if (list.children[index].textContent !== text) list.children[index].textContent = text;
-    }
-    list.value = activeCanvas?.id || '';
+    renderOutline();
     $('#canvas-earlier').disabled = canvasStates.indexOf(activeCanvas) <= 0;
     $('#canvas-later').disabled = canvasStates.indexOf(activeCanvas) === canvasStates.length - 1;
     $('#canvas-delete').disabled = canvasStates.length <= 1;
@@ -76,25 +65,155 @@ function renderCanvases() {
     activity.textContent = unread.map(canvas => `${canvas.name}: ${canvas.activity}`).join(' · ');
     renderViewMenuCanvases();
 }
+// What a terminal did out of sight. Output never hides a bell, and nothing hides an exit.
+const CANVAS_ACTIVITY = ['New output', 'Bell', 'Exited'];
+const raisesActivity = (current, next) => CANVAS_ACTIVITY.indexOf(next) > CANVAS_ACTIVITY.indexOf(current);
 function markCanvasActivity(s, activity) {
     if (!s) return;
     // A hidden tab, in the dock or a bundle, marks its tab.
     const bundle = bundleOf(s.card.id, s.canvas.board);
     const pane = Geometry.dockPane((bundle || (s.canvas === activeCanvas ? dock : s.canvas.dock))?.layout, s.card.id);
-    if (pane?.tabs && pane.cardId !== s.card.id && s.tabActivity !== activity && s.tabActivity !== 'Exited'
-        && !(s.tabActivity === 'Bell' && activity === 'New output')) {
-        s.tabActivity = activity;
+    let marked = false;
+    if (pane?.tabs && pane.cardId !== s.card.id && raisesActivity(s.tabActivity, activity)) {
+        s.tabActivity = activity; marked = true;
         if (s.canvas === activeCanvas) { refreshDockTabs(); refreshBundleTabs(); }
     }
-    if (isCanvasVisible(s.canvas) || s.canvas.activity === 'Exited' || s.canvas.activity === activity
-        || (s.canvas.activity === 'Bell' && activity === 'New output')) return;
-    s.canvas.activity = activity;
-    renderCanvases();
+    if (!isCanvasVisible(s.canvas)) {
+        // The canvas says something happened; the sidebar also marks the terminal it happened in.
+        if (raisesActivity(s.canvasActivity, activity)) { s.canvasActivity = activity; marked = true; }
+        if (raisesActivity(s.canvas.activity, activity)) { s.canvas.activity = activity; marked = true; }
+    }
+    if (marked) renderCanvases();
+}
+function clearCanvasActivity(canvas) {
+    canvas.activity = '';
+    for (const s of sessions.values()) if (s.canvas === canvas) delete s.canvasActivity;
+}
+/* The sidebar lists every canvas with its terminals. Groups and rows are kept by ID and updated in
+   place: background output and title changes must not take the keyboard focus, move the scroll
+   position, or swallow a click by replacing the row under the pointer. */
+const outlineGroups = new Map();
+let outlineCanvas = null;
+function outlineButton(className, onclick) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = className; button.onclick = onclick;
+    return button;
+}
+function outlineText(className) {
+    const text = document.createElement('span'); text.className = className;
+    return text;
+}
+function setText(element, text) { if (element.textContent !== text) element.textContent = text; }
+function setLabel(element, label) { if (element.getAttribute('aria-label') !== label) element.setAttribute('aria-label', label); }
+function setChildren(parent, children) {
+    if (parent.children.length === children.length && children.every((child, index) => parent.children[index] === child)) return;
+    const active = document.activeElement, holds = parent.contains(active);
+    parent.replaceChildren(...children);
+    if (holds && parent.contains(active)) active.focus({ preventScroll: true });
+}
+function outlineGroup(id) {
+    if (outlineGroups.has(id)) return outlineGroups.get(id);
+    const element = document.createElement('div'); element.className = 'outline-canvas'; element.dataset.canvas = id;
+    const row = document.createElement('div'); row.className = 'outline-canvas-row';
+    const fold = outlineButton('outline-fold', () => toggleCanvasFold(id));
+    fold.innerHTML = icon('chevron-down');
+    const open = outlineButton('outline-canvas-open', () => { if (!switchCanvas(id)) renderCanvases(); });
+    const name = outlineText('label'), activity = outlineText('outline-activity'), count = outlineText('outline-count');
+    open.append(name, activity, count);
+    const actions = outlineButton('outline-canvas-actions', () => toggleSidebarMenu($('#canvas-actions'), actions));
+    actions.innerHTML = icon('more'); actions.title = 'Canvas actions';
+    actions.setAttribute('aria-haspopup', 'menu'); actions.setAttribute('aria-expanded', 'false'); actions.setAttribute('aria-controls', 'canvas-actions');
+    row.append(fold, open, actions);
+    const list = document.createElement('div'); list.className = 'outline-terminals'; list.setAttribute('role', 'group');
+    const empty = document.createElement('p'); empty.className = 'outline-empty'; empty.textContent = 'No terminals yet';
+    element.append(row, list);
+    const group = { element, row, fold, open, name, activity, count, actions, list, empty, rows: new Map() };
+    outlineGroups.set(id, group);
+    return group;
+}
+function outlineTerminal(group, card) {
+    const known = group.rows.get(card.id);
+    if (known?.profile === card.profile) return known;
+    const element = outlineButton('outline-item', () => openOutlineTerminal(card.id));
+    element.dataset.terminal = card.id;
+    const label = outlineText('label'), dot = outlineText('state-dot');
+    element.append(mark(profiles.find(profile => profile.id === card.profile)), label, dot);
+    const view = { element, label, dot, profile: card.profile };
+    group.rows.set(card.id, view);
+    return view;
+}
+function renderOutline() {
+    const query = $('#search').value, searching = !!query.trim(), groups = [];
+    for (const canvas of canvasStates) {
+        // A workspace reload mounts cards one at a time; recovery updates can refresh mid-load.
+        const cards = matchingTerminals(query, canvas.board.cards).filter(card => sessions.has(card.id));
+        if (searching && !cards.length) continue;
+        const group = outlineGroup(canvas.id), current = canvas === activeCanvas, total = canvas.board.cards.length;
+        // Search looks inside folded canvases too, and leaves them folded for when it is cleared.
+        const folded = !searching && sidebarPreferences.folded.includes(canvas.id);
+        group.element.classList.toggle('current', current);
+        group.element.classList.toggle('folded', folded);
+        setText(group.name, canvas.name); setText(group.activity, canvas.activity); setText(group.count, String(total));
+        group.open.title = canvas.name;
+        group.open.setAttribute('aria-current', String(current));
+        setLabel(group.open, [canvas.name, `${total} terminal${total === 1 ? '' : 's'}`, canvas.activity].filter(Boolean).join(', '));
+        group.fold.disabled = searching;
+        group.fold.setAttribute('aria-expanded', String(!folded));
+        setLabel(group.fold, `Terminals on ${canvas.name}`);
+        setLabel(group.actions, `Actions for ${canvas.name}`);
+        group.actions.hidden = !current;
+        group.list.hidden = folded;
+        setLabel(group.list, `Terminals on ${canvas.name}`);
+        const ids = new Set(canvas.board.cards.map(card => card.id));
+        for (const id of [...group.rows.keys()]) if (!ids.has(id)) group.rows.delete(id);
+        if (!folded) setChildren(group.list, cards.length ? cards.map(card => {
+            const s = sessions.get(card.id), view = outlineTerminal(group, card);
+            const chosen = current && selection.has(card.id), activity = s.canvasActivity || s.tabActivity || '';
+            const title = terminalDisplayTitle(card), state = activity || s.status;
+            view.element.classList.toggle('selected', chosen);
+            view.element.classList.toggle('running', s.status === 'running');
+            view.element.classList.toggle('attention', !!activity);
+            applyItemStyle(card, view.element);
+            setText(view.label, title);
+            view.element.title = `${title}\n${s.cwd || card.cwd || 'No folder'}`;
+            view.element.setAttribute('aria-current', String(chosen));
+            setLabel(view.element, `${title}, ${state}`);
+            view.dot.title = state;
+            return view.element;
+        }) : [group.empty]);
+        groups.push(group.element);
+    }
+    for (const id of [...outlineGroups.keys()]) if (!canvasStates.some(canvas => canvas.id === id)) outlineGroups.delete(id);
+    if (!groups.length && searching) {
+        const empty = document.createElement('p'); empty.className = 'outline-empty'; empty.textContent = 'No matching terminals.';
+        groups.push(empty);
+    }
+    setChildren($('#outline'), groups);
+    // A shortcut, tab, or new canvas can lead to one that the list has scrolled away.
+    if (outlineCanvas !== activeCanvas?.id) {
+        outlineCanvas = activeCanvas?.id;
+        outlineGroups.get(outlineCanvas)?.row.scrollIntoView?.({ block: 'nearest' });
+    }
+}
+// Folded canvases are a preference of this webview profile. IDs of other workspaces' canvases are kept
+// too, up to a limit, so reopening a workspace finds its list as it was.
+function toggleCanvasFold(id) {
+    const folded = sidebarPreferences.folded.filter(other => other !== id);
+    if (folded.length === sidebarPreferences.folded.length) folded.push(id);
+    sidebarPreferences.folded = folded.slice(-MAX_FOLDED_CANVASES);
+    saveSidebarPreferences(); renderOutline();
+}
+// Shows a terminal on its canvas, leaving Focus there; the canvas being left keeps its own Focus view.
+function openOutlineTerminal(id) {
+    const canvas = canvasForCard(id);
+    if (!canvas || !switchCanvas(canvas.id)) return;
+    if (focused) setFocus(null);
+    showTerminal(id);
 }
 function revealCanvas(canvas, { restoreKeyboard = true } = {}) {
     closeCanvasMenu();
     const typing = canvas.typing;
-    activeCanvas = canvas; workspace = canvas.board; canvas.activity = '';
+    activeCanvas = canvas; workspace = canvas.board; clearCanvasActivity(canvas);
     selected = canvas.selected || null; selection = canvas.selection; keyboardCurrent = canvas.keyboardCurrent || null;
     revealOnReturn = canvas.revealOnReturn || null;
     boardHistory.undo = canvas.history.undo; boardHistory.redo = canvas.history.redo;

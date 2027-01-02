@@ -11,8 +11,12 @@ const paths = {
     copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>',
     plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>',
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
-    puzzle: '<path d="M8 3h3a3 3 0 1 1 6 0h4v7a3 3 0 1 0 0 6v5h-6a3 3 0 1 0-6 0H3v-6a3 3 0 1 0 0-6V3h5Z"/>',
-    'arrow-up-right': '<path d="M6 18 18 6M6 6h12v12"/>',
+    'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+    'arrow-up': '<path d="M12 19V5m-6 6 6-6 6 6"/>', 'arrow-down': '<path d="M12 5v14m-6-6 6 6 6-6"/>',
+    more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
+    pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4Zm9-13 4 4"/>',
+    'file-plus': '<path d="M6 3h8l5 5v13H6V3Z"/><path d="M14 3v5h5M12 12v5m-2.5-2.5h5"/>',
+    monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4m-4 0h8"/>',
     help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 8.5a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4M12 16h.01"/>',
     save: '<path d="M20 21H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h13l4 4v13a1 1 0 0 1-1 1Z"/><path d="M7 3v6h9V3M7 21v-8h10v8"/>',
     grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -71,13 +75,12 @@ let topCardZIndex = 0;
 let minimapVisible = true, minimapLayout, minimapDrag;
 // UI preferences belong to this webview profile, never to a workspace or its undo history.
 const SIDEBAR_PREFERENCE_KEY = 'terminal-canvas.sidebar.v1';
-const sidebarSections = { workspace: '#workspace-section', profiles: '#profile-list', outline: '#outline-section' };
-const sidebarPreferences = { collapsed: false, workspace: false, profiles: false, outline: false };
+const MAX_FOLDED_CANVASES = 200;
+const sidebarPreferences = { collapsed: false, folded: [] };
 try {
     const saved = JSON.parse(window.localStorage.getItem(SIDEBAR_PREFERENCE_KEY));
-    for (const key of Object.keys(sidebarPreferences)) {
-        if (typeof saved?.[key] === 'boolean') sidebarPreferences[key] = saved[key];
-    }
+    if (typeof saved?.collapsed === 'boolean') sidebarPreferences.collapsed = saved.collapsed;
+    if (Array.isArray(saved?.folded)) sidebarPreferences.folded = saved.folded.filter(id => typeof id === 'string').slice(-MAX_FOLDED_CANVASES);
 } catch { /* Missing, malformed, or unavailable storage keeps the expanded defaults. */ }
 // Focus hides the sidebar temporarily; the toggle and search can reveal it for this Focus visit.
 let focusSidebarRevealed = false;
@@ -125,6 +128,7 @@ function renderSidebar({ preserveCenter = true } = {}) {
     const sidebar = $('#sidebar'), toggle = $('#sidebar-toggle');
     const collapsed = focused ? !focusSidebarRevealed : sidebarPreferences.collapsed;
     const label = collapsed ? 'Show sidebar' : 'Hide sidebar';
+    if (collapsed) closeSidebarMenu();
     if (collapsed && sidebar.contains(document.activeElement)) chromeFocusTarget().focus();
     sidebar.hidden = collapsed;
     toggle.setAttribute('aria-expanded', String(!collapsed));
@@ -133,18 +137,6 @@ function renderSidebar({ preserveCenter = true } = {}) {
     $('#sidebar-toggle-label').textContent = label;
     $('#view-sidebar-toggle-label').textContent = label;
     $('#view-sidebar-toggle').setAttribute('aria-expanded', String(!collapsed));
-    for (const [name, selector] of Object.entries(sidebarSections)) {
-        const content = $(selector), disclosure = $(`#${name}-toggle`);
-        const hidden = sidebarPreferences[name];
-        if (hidden && content.contains(document.activeElement)) disclosure.focus();
-        disclosure.setAttribute('aria-expanded', String(!hidden));
-        // Keep the workspace count in its original place when expanded, and in the heading when hidden.
-        if (name === 'workspace') {
-            const parent = hidden ? disclosure : $('#canvas-nav');
-            if ($('#card-count').parentElement !== parent) parent.append($('#card-count'));
-        }
-        content.hidden = hidden;
-    }
     relayoutViewport(width, height, preserveCenter);
 }
 function setSidebarCollapsed(collapsed) {
@@ -156,12 +148,54 @@ function setSidebarCollapsed(collapsed) {
     renderSidebar();
 }
 $('#sidebar-toggle').onclick = () => setSidebarCollapsed(!$('#sidebar').hidden);
-for (const name of Object.keys(sidebarSections)) {
-    $(`#${name}-toggle`).onclick = () => {
-        sidebarPreferences[name] = !sidebarPreferences[name];
-        renderSidebar(); saveSidebarPreferences();
-    };
+// The sidebar's menus: the workspace's file actions, what to launch, and the current canvas's actions.
+// One is open at a time. The arrow keys move through it; Escape, Tab, a click elsewhere, or choosing
+// an item closes it.
+let sidebarMenu = null;
+const sidebarMenuItems = menu => [...menu.children].filter(item => item.getAttribute('role') === 'menuitem' && !item.disabled);
+function closeSidebarMenu({ restoreFocus = false } = {}) {
+    if (!sidebarMenu) return;
+    const { menu, button } = sidebarMenu;
+    sidebarMenu = null;
+    menu.hidden = true; button.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) button.focus({ preventScroll: true });
 }
+function toggleSidebarMenu(menu, button) {
+    const reopen = sidebarMenu?.menu !== menu;
+    closeSidebarMenu();
+    if (!reopen) return;
+    setSettingsMenu(false); setViewMenu(false);
+    sidebarMenu = { menu, button };
+    menu.hidden = false; button.setAttribute('aria-expanded', 'true');
+    // Below its button, or above it when the sidebar ends first.
+    const frame = $('#sidebar').getBoundingClientRect(), from = button.getBoundingClientRect(), { height } = menu.getBoundingClientRect();
+    const below = from.top - frame.top + from.height + 4, above = from.top - frame.top - height - 4;
+    menu.style.top = `${Math.max(8, below + height + 8 <= frame.height ? below : above)}px`;
+    sidebarMenuItems(menu)[0]?.focus({ preventScroll: true });
+}
+for (const [menu, toggle] of [['#workspace-menu', '#workspace-toggle'], ['#profile-list', '#profiles-toggle'], ['#canvas-actions']]) {
+    if (toggle) $(toggle).onclick = () => toggleSidebarMenu($(menu), $(toggle));
+    // Close first: an item's dialog then returns the keyboard to the button that opened the menu.
+    $(menu).addEventListener('click', event => {
+        if (event.target.closest?.('[role="menuitem"]')) closeSidebarMenu({ restoreFocus: true });
+    }, true);
+    $(menu).addEventListener('keydown', event => {
+        event.stopPropagation();
+        if (event.key === 'Tab') { closeSidebarMenu({ restoreFocus: true }); return; }
+        const items = sidebarMenuItems($(menu)), at = items.indexOf(document.activeElement);
+        const next = { ArrowDown: at + 1, ArrowUp: Math.max(at, 0) - 1, Home: 0, End: -1 }[event.key];
+        if (event.key !== 'Escape' && next === undefined) return;
+        event.preventDefault();
+        if (event.key === 'Escape') closeSidebarMenu({ restoreFocus: true });
+        else items[(next + items.length) % items.length]?.focus({ preventScroll: true });
+    });
+}
+document.addEventListener('pointerdown', event => {
+    if (sidebarMenu && !sidebarMenu.menu.contains(event.target) && !sidebarMenu.button.contains(event.target)) closeSidebarMenu();
+}, true);
+// The list scrolls under the canvas menu, and a resize moves every button.
+$('#outline').addEventListener('scroll', () => closeSidebarMenu());
+window.addEventListener('resize', () => closeSidebarMenu());
 renderSidebar();
 function saveViewPreferences() {
     try { window.localStorage.setItem(VIEW_PREFERENCE_KEY, JSON.stringify(viewPreferences)); }
@@ -304,7 +338,7 @@ function renderViewMenuCanvases() {
 function setViewMenu(open) {
     $('#view-menu').hidden = !open;
     $('#view-menu-button').setAttribute('aria-expanded', String(open));
-    if (open) { setSettingsMenu(false); renderViewMenuCanvases(); renderLocations(); $('#topbar-toggle').focus(); }
+    if (open) { setSettingsMenu(false); closeSidebarMenu(); renderViewMenuCanvases(); renderLocations(); $('#topbar-toggle').focus(); }
 }
 function closeViewMenu() {
     setViewMenu(false); $('#view-menu-button').focus();
@@ -560,9 +594,9 @@ function renderGeometry(card) {
 // card.title is the effective title after automatic/manual precedence has been applied.
 // Title updates call refresh() so both searches update without losing focus.
 function terminalDisplayTitle(card) { return card.title; }
-function matchingTerminals(query) {
+function matchingTerminals(query, cards = workspace.cards) {
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return workspace.cards.filter(card => {
+    return cards.filter(card => {
         const profile = profiles.find(p => p.id === card.profile);
         const text = [terminalDisplayTitle(card), card.cwd, sessions.get(card.id)?.cwd, card.profile, profile?.name].join(' ').toLowerCase();
         return terms.every(term => text.includes(term));
@@ -578,11 +612,9 @@ function refresh() {
         }
     }
     renderMinimap();
-    renderCanvases();
     refreshDockTabs(); refreshBundleTabs();
+    renderCanvases();
     const running = [...sessions.values()].filter(s => ['running', 'starting'].includes(s.status)).length;
-    $('#card-count').textContent = workspace.cards.length;
-    $('#outline-count').textContent = String(workspace.cards.length).padStart(2, '0');
     $('#running-count').textContent = `${running} running`;
     $('#terminal-total').textContent = `${workspace.cards.length} terminal${workspace.cards.length === 1 ? '' : 's'}`;
     renderFooterHint();
@@ -593,28 +625,12 @@ function refresh() {
     $('#terminal-bundle').hidden = canvasTerminals.length < 2 || (!!bundle && canvasTerminals.every(id => bundleOf(id) === bundle));
     $('#focus-toggle').disabled = !findCard(selected) && !terminals && !(websitesLive() && isWebsite(findItem(selected)) && !isPinned(selected));
     $('#focus-toggle').title = terminals > 1 ? 'Show the selected terminals in a split view (Ctrl+Shift+F)' : 'Focus the selected terminal (Ctrl+Shift+F)';
-    const outline = $('#outline');
-    outline.replaceChildren();
-    matchingTerminals($('#search').value).forEach(card => {
-        const s = sessions.get(card.id);
-        // A workspace reload mounts cards one at a time; recovery updates can refresh mid-load.
-        if (!s) return;
-        const button = document.createElement('button');
-        button.className = `outline-item ${selection.has(card.id) ? 'selected' : ''} ${s.status === 'running' ? 'running' : ''}`;
-        applyItemStyle(card, button);
-        button.append(mark(profiles.find(p => p.id === card.profile)));
-        const label = document.createElement('span'); label.className = 'label'; label.textContent = terminalDisplayTitle(card);
-        const dot = document.createElement('span'); dot.className = 'state-dot'; dot.title = s.status;
-        button.append(label, dot);
-        button.onclick = () => { if (focused) setFocus(null); showTerminal(card.id); };
-        outline.append(button);
-    });
-    if (!outline.childElementCount) {
-        const p = document.createElement('p'); p.className = 'outline-empty';
-        p.textContent = workspace.cards.length ? 'No matching terminals.' : 'Your terminals will appear here.';
-        outline.append(p);
-    }
+    renderWorkspaceName();
     renderTerminalSwitcher();
+}
+function renderWorkspaceName() {
+    setText($('#sidebar-workspace-name'), workspace.name);
+    $('#sidebar-workspace-name').title = workspace.name;
 }
 // Says how to move around the canvas, or how to inspect the website F12 would open.
 function renderFooterHint() {
@@ -839,7 +855,7 @@ function showTerminal(id) {
 const terminalSwitcher = $('#terminal-switcher');
 const switcherQuery = $('#switcher-query');
 let switcherActive = null, switcherMatches = [], switcherReturnFocus = null;
-// Shared entry point for the UI button, shortcut, and the context menu (#37).
+// Shared entry point for the shortcut and the canvas menu (#37).
 function openTerminalSwitcher() {
     if (!ready || canvasMutation || activeDrags || document.querySelector('dialog[open]')) return false;
     switcherReturnFocus = document.activeElement;
@@ -919,7 +935,6 @@ terminalSwitcher.addEventListener('keydown', event => {
     renderTerminalSwitcher();
 });
 switcherQuery.oninput = renderTerminalSwitcher;
-$('#find-terminal').onclick = openTerminalSwitcher;
 $('#switcher-close').onclick = () => terminalSwitcher.close();
 // From `from` (the terminal the keyboard is in), the selected element, or with nothing selected the
 // middle of the view, to the nearest terminal that way. When none lies that way the selection stays,
@@ -1840,7 +1855,7 @@ $('#confirm-dialog').addEventListener('cancel', event => { event.preventDefault(
 function setStatus(card, value, message) {
     const s = sessions.get(card.id); if (!s) return;
     s.status = value;
-    if (s.tabActivity === 'Exited' && value !== 'exited') delete s.tabActivity;
+    for (const activity of ['tabActivity', 'canvasActivity']) if (s[activity] === 'Exited' && value !== 'exited') delete s[activity];
     s.element.classList.toggle('running', value === 'running' || value === 'starting');
     s.element.querySelector('.status-text').textContent = value === 'running' ? 'Running' : value === 'starting' ? 'Starting' : value === 'exited' ? 'Exited' : 'Ready';
     const toggle = s.element.querySelector('[data-action="toggle"]');
@@ -3433,7 +3448,7 @@ async function openAgentSetup({ offer = false } = {}) {
 }
 // The footer's gear opens the Settings menu; Escape, a click elsewhere, or choosing an item closes it.
 function setSettingsMenu(open) {
-    if (open) setViewMenu(false);
+    if (open) { setViewMenu(false); closeSidebarMenu(); }
     $('#settings-menu').hidden = !open;
     $('#settings').setAttribute('aria-expanded', String(open));
     if (open) $('#agent-setup').focus();
@@ -3884,7 +3899,7 @@ function remoteTerminals(terminals) {
             s.generation++;
             if (terminal.running) {
                 s.terminal?.reset();
-                s.canvas.activity = '';
+                clearCanvasActivity(s.canvas);
             }
         }
         s.remoteGeneration = terminal.generation;
@@ -3928,8 +3943,7 @@ $('#new-workspace').onclick = () => run(async () => {
     if (bridge.remote) { await controlTerminal({ action: 'new-workspace' }); return; }
     const result = await invoke('new'); loadWorkspace(result.workspace, result.titleEpoch); changed();
 });
-$('#workspace-name').oninput = () => { if (!boardBusy()) { workspace.name = $('#workspace-name').value.trim() || 'Untitled workspace'; changed(); } };
-$('#canvas-list').onchange = () => { if (!switchCanvas($('#canvas-list').value)) renderCanvases(); };
+$('#workspace-name').oninput = () => { if (!boardBusy()) { workspace.name = $('#workspace-name').value.trim() || 'Untitled workspace'; renderWorkspaceName(); changed(); } };
 $('#canvas-add').onclick = () => createCanvas();
 $('#canvas-rename').onclick = renameCanvas;
 $('#canvas-earlier').onclick = () => reorderCanvas(-1);
@@ -3949,9 +3963,8 @@ $('#canvas-form').onsubmit = event => {
     $('#canvas-dialog').close(); renderCanvases(); changed();
 };
 $('#location-form').onsubmit = event => { event.preventDefault(); submitLocationName(); };
-$('#search').oninput = () => { if (ready) refresh(); };
-$('#canvas-nav').onclick = () => { if (ready) fitCanvas(); };
-$('#add-terminal').onclick = $('#empty-add').onclick = () => openLaunch();
+$('#search').oninput = () => { if (ready) renderOutline(); };
+$('#add-terminal').onclick = $('#empty-add').onclick = $('#sidebar-new-terminal').onclick = () => openLaunch();
 // Arrange lays out every terminal on this canvas (the Arrange button), or only the selected terminals,
 // notes, text, shapes, and images (F). Connectors between two arranged elements set the flow. Lines and
 // frames never move. The arranged elements move below any other note, shape, text, image, or (for a
@@ -4064,8 +4077,7 @@ viewport.addEventListener('drop', event => {
 });
 document.querySelectorAll('[data-close]').forEach(button => button.onclick = () => button.closest('dialog').close());
 function info(title, body) { $('#info-title').textContent = title; $('#info-content').innerHTML = body; $('#info-dialog').showModal(); }
-$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Save the view to a location slot / jump to it, also while typing (again to go back; View lists them)</span><kbd>Ctrl Shift 1–9 / Ctrl 1–9</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Open workspace (outside a terminal)</span><kbd>Ctrl O</kbd><span>Inspect the selected website</span><kbd>F12</kbd><span>New / close / next / previous tab in the selected website</span><kbd>Ctrl T / W / Tab / Shift Tab</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Hide / show top bar (header and canvas tabs)</span><kbd>Ctrl/Cmd Shift H</kbd><span>Hide / show terminal title bars (hover a card&rsquo;s top edge to reach a hidden one)</span><kbd>Ctrl/Cmd Shift T</kbd><span>Move / hide the Add to canvas toolbar (View shows it again)</span><kbd>Drag the grip on its tab / its &times; button</kbd><span>Restore hidden bars / switch canvases</span><kbd>View in the footer</kbd><span>Reveal sidebar search</span><kbd>/</kbd><span>Find terminal (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Frames grow to keep what you move or resize inside them / leave a frame</span><kbd>Drag / hold Alt or drag fully out</kbd><span>Fit a frame snugly around its contents</span><kbd>Fit button above a selected frame</kbd><span>Color a terminal or change its theme</span><kbd>Palette button in its header</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag / two-finger scroll on a Mac trackpad</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll on Windows and Linux</kbd><span>Zoom at pointer on a Mac trackpad</span><kbd>Pinch</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll a mouse wheel over empty canvas to zoom at the pointer. On Windows and Linux, two-finger scrolling there also zooms. Mouse-wheel scrolling over terminals and scrolling over board items and controls keep their usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">On a Mac trackpad, two-finger scrolling over empty canvas, a terminal card, or a bundle pans in any direction and keeps panning across surfaces; pinch to zoom anywhere on the canvas. Rest the pointer on the focused terminal for a moment to scroll its output with two fingers instead; Settings changes the delay or turns this off. For any terminal, turn on Scroll terminal output in its header, or hold Option while scrolling with two fingers. All of these work in Focus view. A two-finger pan in Focus view returns to the canvas and moves it. A mouse wheel still zooms over empty canvas.</p><p class="info-note">Sidebar search and Ctrl Alt Shift + arrow keys apply to the current canvas. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
-$('#plugins').onclick = () => info('Websites beside your terminals.', '<p class="info-copy">Choose <strong>Add website</strong> in the left toolbar or the canvas menu to open an HTTP or HTTPS page on the canvas. Drag its bar to move it, and use Focus for the whole canvas area. Press <kbd>F12</kbd> to inspect the selected website.</p><p class="info-copy">The <strong>+</strong> button opens another tab in the same card. Tabs run along the top or down the left side; the button at the end of the list switches between them.</p><p class="info-note"><strong>Settings</strong> can import bookmarks, the search engine, and 1Password from Chrome or Edge. Websites keep you signed in on this device. Pages run apart from Terminal Canvas and cannot reach your terminals or files. Pop-ups, downloads, and permission requests are blocked. Live pages are available on Windows and macOS; elsewhere the card keeps its place and address.</p>');
+$('#help').onclick = () => info('A workspace that moves with you.', '<p class="info-copy">Launch a terminal for each task or AI agent. Drag its header to move it, pull the bottom-right corner to resize, and use Focus for uninterrupted work.</p><div class="help-grid"><span>New terminal</span><kbd>Ctrl Shift N</kbd><span>New / rename / delete canvas</span><kbd>Ctrl Shift K / R / Delete</kbd><span>Previous / next canvas</span><kbd>Ctrl Shift PageUp / PageDown</kbd><span>Save the view to a location slot / jump to it, also while typing (again to go back; View lists them)</span><kbd>Ctrl Shift 1–9 / Ctrl 1–9</kbd><span>Reorder current canvas</span><kbd>Ctrl Alt Shift PageUp / PageDown</kbd><span>Duplicate selected terminal (fresh shell)</span><kbd>Ctrl Shift D</kbd><span>Open workspace (outside a terminal)</span><kbd>Ctrl O</kbd><span>Add a website</span><kbd>Globe in the Add to canvas toolbar</kbd><span>Inspect the selected website</span><kbd>F12</kbd><span>New / close / next / previous tab in the selected website</span><kbd>Ctrl T / W / Tab / Shift Tab</kbd><span>Toggle focused terminal</span><kbd>Ctrl Shift F</kbd><span>Split view of 2 to 4 selected terminals / resize panes</span><kbd>Ctrl Shift F / drag or arrow keys on a divider</kbd><span>Pin a terminal beside the canvas / arrange the dock</span><kbd>Pin button / drag a header onto a pane edge</kbd><span>Hide / show sidebar</span><kbd>Ctrl/Cmd Shift B</kbd><span>Hide / show top bar (header and canvas tabs)</span><kbd>Ctrl/Cmd Shift H</kbd><span>Hide / show terminal title bars (hover a card&rsquo;s top edge to reach a hidden one)</span><kbd>Ctrl/Cmd Shift T</kbd><span>Move / hide the Add to canvas toolbar (View shows it again)</span><kbd>Drag the grip on its tab / its &times; button</kbd><span>Restore hidden bars / switch canvases</span><kbd>View in the footer</kbd><span>Search the terminals on every canvas</span><kbd>/</kbd><span>Find a terminal on this canvas (Command on macOS)</span><kbd>Ctrl Shift P</kbd><span>Choose / reveal / cancel in the switcher</span><kbd>↑ ↓ / Enter / Esc</kbd><span>Move to the nearest terminal in a direction, also while typing</span><kbd>Ctrl Alt Shift + arrow keys</kbd><span>Type in the selected terminal / back to the canvas</span><kbd>Enter / Ctrl Shift E</kbd><span>Copy selected terminal text</span><kbd>Ctrl C / Ctrl Shift C</kbd><span>Paste terminal text</span><kbd>Ctrl V / Ctrl Shift V</kbd><span>Interrupt (clear text selection first)</span><kbd>Ctrl C</kbd><span>Select / hand / text / note</span><kbd>V / H / T / N</kbd><span>Rectangle / ellipse / frame</span><kbd>R / O / Shift F</kbd><span>Arrange the selection</span><kbd>F</kbd><span>Line / arrow (drag between items to connect)</span><kbd>L / A</kbd><span>Add to selection / select area</span><kbd>Shift click / Shift drag</kbd><span>Snap to the grid and items / place freely while dragging</span><kbd>Toolbar magnet / hold Alt</kbd><span>Frames grow to keep what you move or resize inside them / leave a frame</span><kbd>Drag / hold Alt or drag fully out</kbd><span>Fit a frame snugly around its contents</span><kbd>Fit button above a selected frame</kbd><span>Color a terminal or change its theme</span><kbd>Palette button in its header</kbd><span>Group / ungroup (groups can nest)</span><kbd>Ctrl G / Ctrl Shift G</kbd><span>Undo / redo board changes</span><kbd>Ctrl Z / Ctrl Shift Z</kbd><span>Copy / cut / paste / duplicate items</span><kbd>Ctrl C / X / V / D</kbd><span>Edit text / delete items</span><kbd>Double-click / Delete</kbd><span>Add an image</span><kbd>Paste or drop a file</kbd><span>Pan the canvas</span><kbd>Drag background / middle-drag / two-finger scroll on a Mac trackpad</kbd><span>Zoom at pointer over empty canvas</span><kbd>Scroll / two-finger scroll on Windows and Linux</kbd><span>Zoom at pointer on a Mac trackpad</span><kbd>Pinch</kbd><span>Zoom at pointer elsewhere</span><kbd>Ctrl / Cmd + scroll</kbd><span>Terminal text size: over the selected terminal or in Focus / reset</span><kbd>Ctrl + scroll / Ctrl 0</kbd></div><p class="info-note">Scroll a mouse wheel over empty canvas to zoom at the pointer. On Windows and Linux, two-finger scrolling there also zooms. Mouse-wheel scrolling over terminals and scrolling over board items and controls keep their usual behavior. Horizontal-only scrolling and plain scrolling in Focus view do not zoom. A scroll gesture stays with its starting area; pause before scrolling a different area.</p><p class="info-note">On a Mac trackpad, two-finger scrolling over empty canvas, a terminal card, or a bundle pans in any direction and keeps panning across surfaces; pinch to zoom anywhere on the canvas. Rest the pointer on the focused terminal for a moment to scroll its output with two fingers instead; Settings changes the delay or turns this off. For any terminal, turn on Scroll terminal output in its header, or hold Option while scrolling with two fingers. All of these work in Focus view. A two-finger pan in Focus view returns to the canvas and moves it. A mouse wheel still zooms over empty canvas.</p><p class="info-note">The sidebar lists and searches the terminals on every canvas. Ctrl Alt Shift + arrow keys apply to the current one. From a terminal, Ctrl Alt Shift + arrow keys move your typing to the nearest terminal that way; from the canvas, they select it without typing in it. Alt + arrow keys inside a terminal reach the program. Press Ctrl Shift E to leave a terminal, then Enter to type in the one you chose. A terminal that is not running gets its Start button instead. In Focus view, Ctrl Alt Shift + arrow keys change the focused terminal.</p><p class="info-note">Terminal shortcuts work in canvas and fullscreen Focus views. Ctrl C copies selected text and interrupts the shell when no text is selected. Click inside the terminal to clear a text selection before interrupting. On macOS, Command C/V also copy/paste; Ctrl C still interrupts without a selection.</p><p class="info-note">Workspaces save layouts, folders, launch commands, and board items. Images stay in this app&rsquo;s data folder; use Export portable copy to embed them in a file you can move to another computer. Terminal output and running processes are not restored. Commands only run when you start a terminal.</p>');
 document.addEventListener('keydown', event => {
     if (!ready || event.isComposing || document.querySelector('dialog[open]')) return;
     if (!$('#canvas-menu').hidden) {
@@ -4147,10 +4159,6 @@ document.addEventListener('keydown', event => {
     if (event.altKey || event.target.closest('input,textarea,select,.xterm,[contenteditable="true"]')) return;
     if (event.key === '/') {
         event.preventDefault();
-        if (sidebarPreferences.outline) {
-            sidebarPreferences.outline = false;
-            if (focused) saveSidebarPreferences();
-        }
         setSidebarCollapsed(false);
         $('#search').focus(); return;
     }
@@ -4479,8 +4487,9 @@ if (bridge) {
         if (bridge.remote && event.type === 'remote-workspace' && ready) receiveRemoteWorkspace(event.workspace, event.titleEpoch);
         if (bridge.remote && event.type === 'remote-terminals' && ready) remoteTerminals(event.terminals);
         if (bridge.remote && event.type === 'remote-disconnected') {
+            closeSidebarMenu();
             document.body.classList.remove('remote-controller');
-            $('#workspace-name').readOnly = true;
+            $('#workspace-name').readOnly = $('#workspace-toggle').disabled = true;
             for (const s of sessions.values()) if (s.terminal) s.terminal.options.disableStdin = true;
             const banner = $('#remote-banner');
             if (banner) banner.textContent = event.message;
@@ -4554,8 +4563,8 @@ if (bridge) {
         for (const p of profiles) {
             const option = document.createElement('option'); option.value = p.id; option.textContent = p.name; $('#profile').append(option);
             const button = document.createElement('button'); button.className = 'profile-button'; button.append(mark(p));
+            button.type = 'button'; button.setAttribute('role', 'menuitem'); button.tabIndex = -1;
             const label = document.createElement('span'); label.textContent = p.name; button.append(label);
-            const arrow = document.createElement('span'); arrow.className = 'launch-arrow'; arrow.innerHTML = icon('plus'); button.append(arrow);
             button.onclick = () => openLaunch(p.id); $('#profile-list').append(button);
             const menuButton = document.createElement('button');
             menuButton.type = 'button'; menuButton.setAttribute('role', 'menuitem'); menuButton.tabIndex = -1;
@@ -4570,7 +4579,7 @@ if (bridge) {
             document.body.classList.add('remote-client');
             document.body.classList.toggle('remote-controller', remoteController());
             remoteLayoutBase = layoutKey(initial.workspace);
-            $('#workspace-name').readOnly = !remoteController();
+            $('#workspace-name').readOnly = $('#workspace-toggle').disabled = !remoteController();
             $('#save-state').lastChild.textContent = remoteController() ? 'Saved on desktop' : 'Read-only viewer';
             $('#runtime-label').textContent = `Browser · ${initial.role === 'control' ? 'Controller' : 'Read-only viewer'}`;
             const banner = document.createElement('div'); banner.id = 'remote-banner'; banner.className = 'remote-banner';

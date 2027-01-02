@@ -4,6 +4,8 @@
     const bridge = root.terminalCanvas;
     if (!bridge) return;
     const button = document.querySelector('#remote-settings');
+    // The sidebar shows a short label under an icon; the state is in the name and tooltip.
+    const describe = (control, text) => { control.title = text; control.setAttribute('aria-label', text); };
     if (bridge.remote) {
         const limits = document.createElement('dialog');
         limits.id = 'remote-limitations';
@@ -17,7 +19,7 @@
             <form method="dialog" class="dialog-footer"><button class="button primary">Done</button></form>`;
         document.body.append(limits);
         button.hidden = false;
-        button.textContent = 'Browser access features';
+        describe(button, 'Browser access features');
         button.onclick = () => limits.showModal();
         return;
     }
@@ -56,10 +58,10 @@
     let state = { running: false, clients: 0 }, busy = false;
     const render = update => {
         state = { ...state, ...update };
-        button.textContent = state.running ? `Browser access · ${state.clients} connected` : 'Browser access · Off';
+        describe(button, state.running ? `Browser access · ${state.clients} connected` : 'Browser access · Off');
         button.classList.toggle('remote-running', state.running);
         document.querySelector('#remote-address').hidden = !state.running;
-        document.querySelector('#remote-address').textContent = state.running ? state.url : '';
+        document.querySelector('#remote-address').textContent = state.running ? `${state.clients} connected\n${state.url}` : '';
         find('#remote-state').textContent = state.running ? `${state.url} · ${state.clients} connected` : 'Off · no browser server listening';
         find('#remote-credentials').hidden = !state.running;
         find('#remote-port').disabled = state.running || busy;
@@ -106,7 +108,7 @@
 
     function renderTunnel() {
         const active = !!tunnel.running;
-        sshButton.textContent = active ? 'SSH tunnel · Connected' : 'Connect over SSH';
+        describe(sshButton, active ? 'SSH tunnel · Connected' : 'Connect over SSH');
         sshButton.classList.toggle('remote-running', active);
         ssh('state').textContent = active
             ? `Signed in to ${tunnel.destination} through SSH.`

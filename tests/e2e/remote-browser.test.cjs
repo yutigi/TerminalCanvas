@@ -285,8 +285,9 @@ test('loopback controller manages and types in shared terminals while the viewer
     assert.equal(await controller.evaluate(id => sessions.get(id).terminal === window.__originalTerminal, card.id), true);
     assert.equal(await controller.locator('#canvas-add').isVisible(), true);
     assert.equal(await viewer.locator('#canvas-add').isVisible(), false);
-    await controller.locator('#canvas-list').selectOption(secondCanvas);
-    await viewer.locator('#canvas-list').selectOption(secondCanvas);
+    const openCanvas = (page, id) => page.locator(`[data-canvas="${id}"] .outline-canvas-open`).click();
+    await openCanvas(controller, secondCanvas);
+    await openCanvas(viewer, secondCanvas);
     assert.equal(await controller.evaluate(id => sessions.get(id).element.hidden, card.id), true);
     await h.page.evaluate(id => window.terminalCanvas.input(id, "Write-Output 'REMOTE_HIDDEN_OUTPUT'\r"), card.id);
     const seesHiddenOutput = page => page.evaluate(id => {
@@ -295,7 +296,7 @@ test('loopback controller manages and types in shared terminals while the viewer
     }, card.id);
     await until(() => seesHiddenOutput(controller), 'Hidden controller terminal lost output.');
     await until(() => seesHiddenOutput(viewer), 'Hidden viewer terminal lost output.');
-    await controller.locator('#canvas-list').selectOption(firstCanvas);
+    await openCanvas(controller, firstCanvas);
     await controllerScreen.click();
     await controller.keyboard.type("Write-Output 'REMOTE_OTHER_CANVAS_INPUT'");
     await controller.keyboard.press('Enter');
@@ -360,7 +361,7 @@ test('loopback controller manages and types in shared terminals while the viewer
     await h.page.waitForFunction(() => canvasStates.length === 2);
     await viewer.waitForFunction(() => canvasStates.length === 2);
     assert.equal(await h.page.evaluate(() => activeCanvas.id), firstCanvas);
-    await controller.locator('#canvas-rename').click();
+    await controller.locator('.current .outline-canvas-actions').click(); await controller.locator('#canvas-rename').click();
     await controller.locator('#canvas-name').fill('Browser canvas');
     await controller.locator('#canvas-name').press('Enter');
     await viewer.waitForFunction(() => canvasStates.some(canvas => canvas.name === 'Browser canvas'));
@@ -388,7 +389,7 @@ test('loopback controller manages and types in shared terminals while the viewer
     assert.ok((await controller.evaluate(() => window.terminalCanvas.invoke('close', {}))).error);
     assert.equal(await h.page.evaluate(() => ready), true);
     const openPicker = controller.waitForEvent('filechooser');
-    await controller.locator('#open-workspace').click();
+    await controller.locator('#workspace-toggle').click(); await controller.locator('#open-workspace').click();
     const replacement = { ...downloaded, name: 'Reopened from browser' };
     await (await openPicker).setFiles({ name: 'browser-copy.terminalcanvas', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(replacement)) });
     await controller.locator('#confirm-ok').click();

@@ -1,10 +1,11 @@
 /* macOS WebKit and Chromium round "normal" and fractional line heights differently.
    Keep the desktop controls on whole CSS pixel line boxes; canvas text and
-   xterm retain their own typography. renderer.js enables this sheet on macOS. */
-:where(.sidebar, .topbar, .canvas-bar, .empty-state, .canvas-toolbar,
+   xterm retain their own typography, and the sidebar sets whole line heights
+   and row heights on every platform. renderer.js enables this sheet on macOS. */
+:where(.topbar, .canvas-bar, .empty-state, .canvas-toolbar,
     .create-toolbar, .style-toolbar, .terminal-style, footer, dialog, .card-header, .card-directory,
     .terminal-placeholder, .minimap),
-:where(.sidebar, .topbar, .canvas-bar, .empty-state, .canvas-toolbar,
+:where(.topbar, .canvas-bar, .empty-state, .canvas-toolbar,
     .create-toolbar, .style-toolbar, .terminal-style, footer, dialog, .card-header, .card-directory,
     .terminal-placeholder, .minimap) :where(*) {
     line-height: calc(1em + 2px);
@@ -21,43 +22,12 @@ button {
     justify-content: center;
 }
 
-.brand {
-    line-height: 19px;
-}
-
-.brand span {
-    line-height: inherit;
-}
-
-.brand .version {
-    line-height: 9px;
-}
-
 #workspace-name {
     height: 19px;
     line-height: 19px;
 }
 
-.search {
-    height: 32px;
-    flex-shrink: 0;
-}
-
-.search input {
-    height: 14px;
-    line-height: 12px;
-}
-
-/* Preserve the old compact navigation and form boxes when the sidebar shrinks. */
-.nav-item {
-    min-height: 17.5px;
-}
-
-.tiny-label {
-    height: 11.5px;
-    line-height: 11px;
-}
-
+/* Preserve the old compact form boxes. */
 .field-label {
     height: 11.5px;
     line-height: 12px;
@@ -77,9 +47,6 @@ button {
     padding: 1px 0 0;
 }
 
-.workspace-badge small,
-.section-label,
-.badge,
 .breadcrumb,
 .save-state,
 .empty-features,
@@ -89,9 +56,6 @@ footer {
     line-height: 11px;
 }
 
-.plugin-card small,
-.local-label,
-.local-label span,
 .empty-eyebrow,
 .eyebrow,
 .shortcut-key {
@@ -119,20 +83,6 @@ h2 {
     line-height: 16px;
 }
 
-@media (max-width: 1200px) {
-    .nav-item {
-        min-height: 17px;
-    }
-
-    .brand {
-        line-height: 16px;
-    }
-
-    .brand .version {
-        line-height: 7px;
-    }
-}
-
 @media (max-height: 800px) {
     .empty-state h1 {
         line-height: 34px;
@@ -142,25 +92,7 @@ h2 {
 /* Chromium rounds the old normal line boxes to physical pixels. Preserve the
    compact non-Retina boxes too; their accumulated heights differ from Retina. */
 @media (resolution: 1dppx) {
-    .nav-item {
-        min-height: 17px;
-    }
-
-    .field-label,
-    .tiny-label {
+    .field-label {
         height: 12px;
-    }
-
-    .local-label,
-    .local-label span {
-        line-height: 10px;
-    }
-
-    .plugin-card small {
-        line-height: 10px;
-    }
-
-    .search [data-icon] {
-        transform: translateY(1.5px);
     }
 }
