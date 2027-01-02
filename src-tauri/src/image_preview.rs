@@ -123,7 +123,7 @@ fn kind(path: &Path) -> Result<Kind, String> {
     Kind::extension(path.extension().and_then(|ext| ext.to_str()).unwrap_or_default())
 }
 
-fn local_file(reference: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
+pub(crate) fn local_file(reference: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
     if reference.is_empty() || reference.len() > 4096 || reference.chars().any(char::is_control) {
         return Err(INVALID_PATH.into());
     }

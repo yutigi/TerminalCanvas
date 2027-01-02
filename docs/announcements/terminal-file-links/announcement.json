@@ -1,0 +1,5 @@
+{
+    "title": "Click a file path to open it",
+    "summary": "Click a file path or link printed in a terminal to open it in an editor card beside that terminal, at the line it names.",
+    "caption": "A terminal prints src/greeting.js:7:12. Clicking it opened the file beside the terminal, at line 7."
+}

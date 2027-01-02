@@ -49,6 +49,8 @@ fn board(raw: &Value) -> tc_core::workspace::Workspace {
             board.items.push(Item {
                 website: false,
                 website_tabs: None,
+                editor: None,
+                explorer: None,
                 more_text: None,
                 hook: None,
                 id: format!("i{index}"),

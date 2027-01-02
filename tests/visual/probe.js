@@ -74,7 +74,7 @@ window.captureLayout = async function (scene) {
         '.terminal-card', '.card-header', '.card-title', '.card-directory', '.card-account-icon', '.card-actions [data-action="pin"]', '.card-actions [data-action="style"]',
         '.terminal-placeholder .button', '.minimap', '.canvas-item',
         '#canvas-tabs', '#canvas-tab-add', '#canvas-tile',
-        '#workspace-theme', '#website-tool',
+        '#workspace-theme', '#website-tool', '#file-tool',
     ];
     const rect = box => [box.x, box.y, box.width, box.height].map(n => Math.round(n * 1000) / 1000);
     const elements = {};
@@ -83,8 +83,8 @@ window.captureLayout = async function (scene) {
         let index = 0;
         document.querySelectorAll(selector).forEach(element => {
             if (selector === '.icon-button' && (element.closest('.sidebar, .canvas-caption') || ['pin', 'style'].includes(element.dataset.action))) return;
-            // The toolbar's move and hide tab hangs outside its box and leaves the creation tools in place. Add website is measured on its own.
-            if (selector === '.create-toolbar button' && (element.closest('.toolbar-tab') || element.id === 'website-tool')) return;
+            // The toolbar's move and hide tab hangs outside its box and leaves the creation tools in place. Add website, Open file, and Open folder are measured on their own.
+            if (selector === '.create-toolbar button' && (element.closest('.toolbar-tab') || ['website-tool', 'file-tool', 'explorer-tool'].includes(element.id))) return;
             const style = getComputedStyle(element);
             if (!element.getClientRects().length || style.visibility === 'hidden') return;
             const box = element.getBoundingClientRect();

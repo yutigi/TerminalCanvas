@@ -1,5 +1,5 @@
-//! Copies the pinned xterm.js files into `src/vendor/` (Tauri cannot serve `../node_modules`), and
-//! declares the app's commands so each needs a capability permission.
+//! Copies the pinned xterm.js files into `src/vendor/` (Tauri cannot serve `../node_modules`), joins
+//! the pinned CodeMirror packages into one script there, and declares the app's commands so each needs a capability permission.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -10,6 +10,62 @@ const XTERM: [(&str, &str); 4] = [
     ("@xterm/xterm/css/xterm.css", "xterm.css"),
     ("@xterm/addon-fit/lib/addon-fit.js", "addon-fit.js"),
     ("@xterm/addon-serialize/lib/addon-serialize.js", "addon-serialize.js"),
+];
+
+/// The CodeMirror packages editor cards use and everything those need, each with the path of its
+/// CommonJS build. Every build is one file, so joining them needs no bundler.
+const CODEMIRROR: [(&str, &str); 24] = [
+    ("style-mod", "dist/style-mod.cjs"),
+    ("w3c-keyname", "index.cjs"),
+    ("crelt", "dist/index.cjs"),
+    ("@marijn/find-cluster-break", "dist/index.cjs"),
+    ("@lezer/common", "dist/index.cjs"),
+    ("@lezer/highlight", "dist/index.cjs"),
+    ("@lezer/lr", "dist/index.cjs"),
+    ("@lezer/css", "dist/index.cjs"),
+    ("@lezer/html", "dist/index.cjs"),
+    ("@lezer/javascript", "dist/index.cjs"),
+    ("@lezer/markdown", "dist/index.cjs"),
+    ("@codemirror/state", "dist/index.cjs"),
+    ("@codemirror/view", "dist/index.cjs"),
+    ("@codemirror/streamparser", "dist/index.cjs"),
+    ("@codemirror/language", "dist/index.cjs"),
+    ("@codemirror/commands", "dist/index.cjs"),
+    ("@codemirror/search", "dist/index.cjs"),
+    ("@codemirror/autocomplete", "dist/index.cjs"),
+    ("@codemirror/lint", "dist/index.cjs"),
+    ("@codemirror/lang-css", "dist/index.cjs"),
+    ("@codemirror/lang-html", "dist/index.cjs"),
+    ("@codemirror/lang-javascript", "dist/index.cjs"),
+    ("@codemirror/lang-markdown", "dist/index.cjs"),
+    ("@codemirror/legacy-modes", ""),
+];
+
+/// The languages taken from `@codemirror/legacy-modes/mode/`, as `src/code-editor.js` names them.
+const MODES: [&str; 23] = [
+    "clike",
+    "cmake",
+    "css",
+    "diff",
+    "dockerfile",
+    "go",
+    "groovy",
+    "haskell",
+    "javascript",
+    "lua",
+    "perl",
+    "powershell",
+    "properties",
+    "protobuf",
+    "python",
+    "r",
+    "ruby",
+    "rust",
+    "shell",
+    "sql",
+    "swift",
+    "toml",
+    "xml",
 ];
 
 const COMMANDS: &[&str] = &[
@@ -37,6 +93,13 @@ const COMMANDS: &[&str] = &[
     "pick_folder",
     "import_image",
     "pick_image",
+    "editor_pick",
+    "editor_open",
+    "editor_save",
+    "editor_check",
+    "editor_link",
+    "explorer_open",
+    "explorer_list",
     "unused_images",
     "delete_unused_images",
     "open_link",
@@ -74,23 +137,82 @@ const COMMANDS: &[&str] = &[
     "e2e_websites",
 ];
 
-fn vendor_xterm() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+fn repository() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("src-tauri is in the repository");
-    let vendor = root.join("src").join("vendor");
+        .expect("src-tauri is in the repository")
+}
+
+fn npm_file(path: &str) -> Vec<u8> {
+    let source = repository().join("node_modules").join(path);
+    println!("cargo:rerun-if-changed={}", source.display());
+    std::fs::read(&source).unwrap_or_else(|_| panic!("{} is missing: run npm ci first", source.display()))
+}
+
+fn vendor(name: &str, bytes: &[u8]) {
+    let vendor = repository().join("src").join("vendor");
     std::fs::create_dir_all(&vendor).expect("src/vendor can be created");
+    let target = vendor.join(name);
+    // Unchanged files keep their timestamps, so the embedded assets are not rebuilt.
+    if std::fs::read(&target).ok().as_deref() != Some(bytes) {
+        std::fs::write(&target, bytes).expect("src/vendor is writable");
+    }
+}
+
+fn vendor_xterm() {
     for (source, name) in XTERM {
-        let source = root.join("node_modules").join(source);
-        println!("cargo:rerun-if-changed={}", source.display());
-        let bytes =
-            std::fs::read(&source).unwrap_or_else(|_| panic!("{} is missing: run npm ci first", source.display()));
-        let target = vendor.join(name);
-        // Unchanged files keep their timestamps, so the embedded assets are not rebuilt.
-        if std::fs::read(&target).ok().as_deref() != Some(&bytes[..]) {
-            std::fs::write(&target, bytes).expect("src/vendor is writable");
+        vendor(name, &npm_file(source));
+    }
+}
+
+/// Writes `src/vendor/codemirror.js`: one plain script, allowed by `script-src 'self'`, that sets
+/// `window.CodeMirrorModules` to a `require` for the packages inside it.
+fn vendor_codemirror() {
+    let text = |path: &str| String::from_utf8(npm_file(path)).expect("npm packages are UTF-8");
+    let mut licenses: Vec<(String, String)> = Vec::new();
+    let mut modules: Vec<(String, String)> = Vec::new();
+    for (package, file) in CODEMIRROR {
+        let license = text(&format!("{package}/LICENSE"));
+        match licenses.iter_mut().find(|(known, _)| *known == license) {
+            Some((_, packages)) => packages.extend([", ", package]),
+            None => licenses.push((license, package.to_owned())),
+        }
+        if !file.is_empty() {
+            modules.push((package.to_owned(), text(&format!("{package}/{file}"))));
         }
     }
+    for mode in MODES {
+        let name = format!("@codemirror/legacy-modes/mode/{mode}");
+        let source = text(&format!("{name}.cjs"));
+        modules.push((name, source));
+    }
+    let mut script = String::from("/* Generated by src-tauri/build.rs from the pinned npm packages.\n");
+    for (license, packages) in &licenses {
+        write!(script, "\n{packages}:\n\n{}\n", license.trim().replace("*/", "* /")).expect("write license");
+    }
+    script.push_str(
+        "*/\n(function () {\n'use strict';\nconst modules = Object.create(null), loaded = Object.create(null);\n",
+    );
+    script.push_str("function require(name) {\n    if (!loaded[name]) { const module = loaded[name] = { exports: {} }; modules[name](module, module.exports); }\n    return loaded[name].exports;\n}\n");
+    for (name, source) in &modules {
+        for needed in source
+            .split("require('")
+            .skip(1)
+            .filter_map(|rest| rest.split('\'').next())
+        {
+            assert!(
+                modules.iter().any(|(name, _)| name == needed),
+                "{name} needs {needed}: add it to CODEMIRROR and package.json"
+            );
+        }
+        write!(
+            script,
+            "modules['{name}'] = function (module, exports) {{\n{source}\n}};\n"
+        )
+        .expect("write module");
+    }
+    script.push_str("window.CodeMirrorModules = require;\n})();\n");
+    vendor("codemirror.js", script.as_bytes());
 }
 
 fn bundle_announcements() {
@@ -135,6 +257,7 @@ fn bundle_announcements() {
 
 fn main() {
     vendor_xterm();
+    vendor_codemirror();
     bundle_announcements();
     let manifest = tauri_build::AppManifest::new().commands(COMMANDS);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).expect("Tauri build steps");

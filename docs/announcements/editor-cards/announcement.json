@@ -1,0 +1,5 @@
+{
+    "title": "Edit files beside your terminals",
+    "summary": "Open a file in a card on the canvas, next to the terminal or agent working on it. Make a small change, press Ctrl + S, and carry on. The card reloads when the file changes on disk, and asks first if you have unsaved changes.",
+    "caption": "A terminal runs greeting.js. The same file is open in an editor card beside it, and the dot after its name marks a change that is not saved yet."
+}

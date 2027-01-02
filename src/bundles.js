@@ -1,5 +1,5 @@
-/* Bundles: several terminals sharing one card on the canvas, in nested splits and tabs laid out like
-   the dock. Each canvas keeps `bundles`, a list of `{ id, layout }` whose layout Geometry.dockLayout
+/* Bundles: several terminals, folder cards, and editor cards, sharing one card on the canvas, in nested splits laid
+   out like the dock, where terminals can also share a pane as tabs. Each canvas keeps `bundles`, a list of `{ id, layout }` whose layout Geometry.dockLayout
    reads; functions take the canvas's board, as connectors do. Every terminal of a bundle keeps the bundle's rectangle as its own, so moving, frames,
    snapping, and readers without bundles treat the bundle as one card; connectors and keyboard
    navigation use each terminal's pane. Bundling is an undo step; it never starts or stops a process.
@@ -22,8 +22,18 @@ function bundleOf(id, board = workspace) {
 }
 const bundleMembers = bundle => Geometry.dockTerminals(bundle.layout);
 const isBundled = id => !!bundleOf(id);
+// What a bundle can hold: terminals, folder cards, and editor cards. Only terminals share a pane as tabs.
+const bundlesAsItem = item => isExplorer(item) || isEditor(item);
+const bundleMember = (id, board = workspace) => board.cards.find(card => card.id === id) || board.items.find(item => item.id === id && bundlesAsItem(item));
+const isItemMember = id => !!findItem(id) && bundlesAsItem(findItem(id));
+// The size of a member on its own, from the size of its pane.
+function memberSize(member, box) {
+    if (!bundlesAsItem(member)) return { w: clampCardSize(box.w, 'w'), h: clampCardSize(box.h, 'h') };
+    const [w, h] = ITEM_DEFAULTS[itemKind(member)].min;
+    return { w: clampSize(box.w, w), h: clampSize(box.h, h) };
+}
 function bundleRect(bundle, board = workspace) {
-    const card = board.cards.find(card => card.id === bundleMembers(bundle)[0]);
+    const card = bundleMember(bundleMembers(bundle)[0], board);
     return card ? { x: card.x, y: card.y, w: card.w, h: card.h } : null;
 }
 const bundleArea = rect => ({ x: rect.x + BUNDLE_PAD, y: rect.y + BUNDLE_HEADER,
@@ -36,7 +46,7 @@ function bundleGeometry(bundle, board = workspace) {
 // the terminal's own rectangle, which is the bundle's, so that while a move updates the terminals one
 // by one each lands where its own card now is.
 function bundlePane(id, board = workspace) {
-    const bundle = bundleOf(id, board), card = bundle && board.cards.find(card => card.id === id);
+    const bundle = bundleOf(id, board), card = bundle && bundleMember(id, board);
     if (!card) return null;
     const leaf = Geometry.dockPane(bundle.layout, id);
     const rect = Geometry.dockLayout(bundle.layout, bundleArea(card), BUNDLE_GAP).panes.get(leaf.cardId);
@@ -68,12 +78,36 @@ function expandSelection(ids, records = elementRecords()) {
     } while (result.size !== size);
     return result;
 }
-// A board's bundles as loaded or saved: valid for its terminals, none of them pinned, and each
-// terminal sharing its bundle's rectangle (the first terminal's, if a reader moved them apart).
-function boardBundles(bundles, cards, dock) {
-    const valid = Geometry.validBundles(bundles, cards.map(card => card.id), Geometry.dockTerminals(dock?.layout));
+// The bundles that are valid for these terminals, folder cards, and editor cards, none of the terminals pinned.
+function validMemberBundles(bundles, cards, items, dock) {
+    const others = new Set(items.filter(bundlesAsItem).map(item => item.id));
+    return Geometry.validBundles(bundles, [...cards.map(card => card.id), ...others], Geometry.dockTerminals(dock?.layout))
+        .filter(bundle => !bundleMembers(bundle).some(id => others.has(id) && Geometry.dockPane(bundle.layout, id).tabs));
+}
+// A workspace file keeps bundles in two fields, because older versions reject anything but
+// terminals in `bundles`: that holds each bundle's terminals, and `folderBundles` the whole of one with folder
+// or editor cards.
+function bundlesForFile(bundles, cards, items, dock) {
+    const terminals = new Set(cards.map(card => card.id));
+    const valid = validMemberBundles(bundles, cards, items, dock);
+    const plain = valid.map(bundle => {
+        let layout = bundle.layout;
+        for (const id of bundleMembers(bundle)) if (!terminals.has(id)) layout = Geometry.dockRemove(layout, id);
+        return { id: bundle.id, layout };
+    }).filter(bundle => bundle.layout && bundleMembers(bundle).length > 1);
+    const folders = valid.filter(bundle => bundleMembers(bundle).some(id => !terminals.has(id)));
+    return { ...(plain.length ? { bundles: plain } : {}), ...(folders.length ? { folderBundles: folders } : {}) };
+}
+function bundlesFromFile(bundles, folderBundles) {
+    const plain = Array.isArray(bundles) ? bundles : [], whole = new Map((Array.isArray(folderBundles) ? folderBundles : []).map(bundle => [bundle?.id, bundle]));
+    return [...plain.map(bundle => whole.get(bundle?.id) || bundle), ...[...whole.values()].filter(bundle => !plain.some(other => other?.id === bundle?.id))];
+}
+// A board's bundles as loaded or saved: valid for it, and each member sharing its bundle's rectangle
+// (the first member's, if a reader moved them apart).
+function boardBundles(bundles, cards, dock, items = []) {
+    const valid = validMemberBundles(bundles, cards, items, dock);
     for (const bundle of valid) {
-        const [first, ...rest] = bundleMembers(bundle).map(id => cards.find(card => card.id === id));
+        const [first, ...rest] = bundleMembers(bundle).map(id => cards.find(card => card.id === id) || items.find(item => item.id === id));
         for (const card of rest) Object.assign(card, { x: first.x, y: first.y, w: first.w, h: first.h });
     }
     return valid;
@@ -92,9 +126,9 @@ function removeFromBundle(id, board = workspace) {
 // Takes terminal `id` out of its bundle at the size of its pane, at least a lone terminal's, where
 // its pane was or centred on `point`.
 function detachFromBundle(id, point = null) {
-    const pane = bundlePane(id), card = findCard(id);
+    const pane = bundlePane(id), card = findElement(id);
     if (!pane || !card) return;
-    const box = bundleCardBox(pane), w = clampCardSize(box.w, 'w'), h = clampCardSize(box.h, 'h');
+    const box = bundleCardBox(pane), { w, h } = memberSize(card, box);
     removeFromBundle(id);
     Object.assign(card, point ? { x: clampCoordinate(point.x - w / 2), y: clampCoordinate(point.y - 20), w, h }
         : { x: clampCoordinate(box.x), y: clampCoordinate(box.y), w, h });
@@ -104,21 +138,22 @@ function detachFromBundle(id, point = null) {
 function joinedRect(host, size, zone) {
     if (zone === 'center') return { x: host.x, y: host.y, w: host.w, h: host.h };
     const row = zone === 'left' || zone === 'right', before = zone === 'left' || zone === 'top';
-    const w = row ? clampCardSize(host.w + size.w, 'w') : host.w, h = row ? host.h : clampCardSize(host.h + size.h, 'h');
+    const w = clampCardSize(row ? host.w + size.w : host.w, 'w'), h = clampCardSize(row ? host.h : host.h + size.h, 'h');
     return { x: clampCoordinate(before && row ? host.x - (w - host.w) : host.x), y: clampCoordinate(before && !row ? host.y - (h - host.h) : host.y), w, h };
 }
 // Puts terminal `id` on `zone` ('left', 'right', 'top', 'bottom', or 'center' for a tab) of the pane of
 // terminal `target`, starting a bundle when `target` has none. A terminal from another bundle leaves it.
 function bundleTerminal(id, target, zone) {
-    const card = findCard(id), host = findCard(target);
+    const card = bundleMember(id), host = bundleMember(target);
     if (!ready || boardBusy() || !card || !host || id === target || isPinned(id) || isPinned(target)) return false;
+    if (zone === 'center' && (bundlesAsItem(card) || bundlesAsItem(host))) return false;
     const from = bundleOf(id), into = bundleOf(target);
     const base = into ? into.layout : { cardId: target };
     let layout = zone === 'center' ? Geometry.dockAddTab(base, id, target) : Geometry.dockInsert(base, id, target, zone);
     if (Geometry.dockDepth(layout) > Geometry.DOCK_DEPTH) { toast('This bundle cannot be split any further there.'); return false; }
     // A terminal joining from another bundle brings the size of its pane, not of that bundle.
     const pane = from && from !== into ? bundlePane(id) : null;
-    const size = pane ? { w: clampCardSize(bundleCardBox(pane).w, 'w'), h: clampCardSize(bundleCardBox(pane).h, 'h') } : card;
+    const size = pane ? memberSize(card, bundleCardBox(pane)) : card;
     if (focused === id || split?.cardIds.includes(id)) setFocus(null);
     recordChange(() => {
         if (from && from !== into) removeFromBundle(id);
@@ -175,17 +210,21 @@ function unbundle(bundleId) {
     const bundle = bundleById(bundleId);
     if (!bundle || !ready || boardBusy()) return;
     const { rect, panes } = bundleGeometry(bundle), members = bundleMembers(bundle);
-    const scale = Math.max(1, ...[...panes.values()].map(pane => Math.max(clampCardSize(pane.w, 'w') / (pane.w || 1), clampCardSize(pane.h, 'h') / (pane.h || 1))));
+    const scale = Math.max(1, ...members.map(id => {
+        const pane = panes.get(Geometry.dockPane(bundle.layout, id).cardId), size = memberSize(findElement(id), pane);
+        return Math.max(size.w / (pane.w || 1), size.h / (pane.h || 1));
+    }));
     if (focused) setFocus(null);
     recordChange(() => {
         const fanned = new Map();
         for (const id of members) {
             const leaf = Geometry.dockPane(bundle.layout, id), pane = panes.get(leaf.cardId), offset = fanned.get(leaf.cardId) || 0;
             fanned.set(leaf.cardId, offset + 1);
-            Object.assign(findCard(id), {
+            const member = findElement(id);
+            Object.assign(member, {
                 x: clampCoordinate(rect.x + (pane.x - rect.x) * scale + offset * BUNDLE_TAB_OFFSET),
                 y: clampCoordinate(rect.y + (pane.y - rect.y) * scale + offset * BUNDLE_TAB_OFFSET),
-                w: clampCardSize(pane.w, 'w'), h: clampCardSize(pane.h, 'h')
+                ...memberSize(member, pane)
             });
         }
         setBundles(bundlesOf().filter(other => other !== bundle));
@@ -224,7 +263,7 @@ function bundleDropTarget(event, dragged) {
     const client = window.TerminalCanvasPointer?.clientPoint(event) ?? { x: event.clientX, y: event.clientY };
     const point = toWorld({ clientX: client.x, clientY: client.y });
     const hits = [];
-    for (const card of workspace.cards) {
+    for (const card of [...workspace.cards, ...workspace.items.filter(bundlesAsItem)]) {
         if (isPinned(card.id)) continue;
         const pane = bundlePane(card.id);
         let id = card.id;
@@ -238,7 +277,10 @@ function bundleDropTarget(event, dragged) {
         if (Geometry.containsPoint(rect, point)) hits.push({ id, rect, z: zOf(card.id) });
     }
     const hit = hits.sort((a, b) => b.z - a.z)[0];
-    return hit ? { target: hit.id, zone: Geometry.dropZone(hit.rect, point), rect: hit.rect } : null;
+    if (!hit) return null;
+    // Folder and editor cards have no tabs, so their drop is always on a side.
+    const sides = isItemMember(dragged) || isItemMember(hit.id);
+    return { target: hit.id, zone: (sides ? Geometry.dropSide : Geometry.dropZone)(hit.rect, point), rect: hit.rect };
 }
 // Shows where a drop would put the terminal: half of a pane, or all of it for a tab.
 function showBundleDrop(drop) {
@@ -283,10 +325,11 @@ function renderBundles() {
     for (const [id, view] of bundleViews) if (!live.has(id)) { view.frame.remove(); bundleViews.delete(id); }
     for (const bundle of bundlesOf()) renderBundleView(bundle);
     for (const card of workspace.cards) renderCardGeometry(card);
+    for (const item of workspace.items.filter(bundlesAsItem)) renderItem(item);
 }
 function renderBundle(bundle) {
     renderBundleView(bundle);
-    for (const id of bundleMembers(bundle)) { const card = findCard(id); if (card) renderCardGeometry(card); }
+    for (const id of bundleMembers(bundle)) { const member = findElement(id); if (member) placeElement(member); }
     renderLines();
 }
 function placeBundleFrame(bundle) {
@@ -300,7 +343,7 @@ function renderBundleSelection() {
 function raiseBundle(bundle) {
     const view = bundleViews.get(bundle.id);
     if (view) view.frame.style.zIndex = String(++topCardZIndex);
-    for (const id of bundleMembers(bundle)) { const s = sessions.get(id); if (s) s.element.style.zIndex = String(++topCardZIndex); }
+    for (const id of bundleMembers(bundle)) { const node = elementNode(id); if (node) node.style.zIndex = String(++topCardZIndex); }
 }
 function renderBundleView(bundle) {
     const created = !bundleViews.has(bundle.id), view = bundleViews.get(bundle.id) || createBundleView(bundle.id);
@@ -308,10 +351,11 @@ function renderBundleView(bundle) {
     if (!geometry) return;
     const { rect, panes, dividers } = geometry, members = bundleMembers(bundle);
     placeBundleFrame(bundle);
-    const titles = members.map(id => findCard(id)?.title || 'Terminal');
-    view.label.textContent = `${members.length} terminals`;
+    const titles = members.map(id => (isItemMember(id) ? editorName(findItem(id).text) : findCard(id)?.title || 'Terminal'));
+    const kind = members.some(isItemMember) ? 'panes' : 'terminals';
+    view.label.textContent = `${members.length} ${kind}`;
     view.label.title = titles.join(' · ');
-    view.frame.setAttribute('aria-label', `Bundle of ${members.length} terminals: ${titles.join(', ')}`);
+    view.frame.setAttribute('aria-label', `Bundle of ${members.length} ${kind}: ${titles.join(', ')}`);
     view.frame.classList.toggle('selected', members.some(id => selection.has(id)));
     // Dividers are replaced only when their number changes, so one being dragged stays in place.
     if (view.dividers.length !== dividers.length) {
@@ -333,10 +377,10 @@ function createBundleView(id) {
     const frame = document.createElement('div'), header = document.createElement('div'), label = document.createElement('span');
     const button = document.createElement('button'), resize = document.createElement('div');
     frame.className = 'bundle-frame'; frame.dataset.id = id; frame.setAttribute('role', 'group');
-    header.className = 'bundle-header'; header.title = 'Drag to move these terminals together';
+    header.className = 'bundle-header'; header.title = 'Drag to move these together';
     label.className = 'bundle-label';
     button.type = 'button'; button.className = 'bundle-unbundle'; button.dataset.action = 'unbundle';
-    button.textContent = 'Unbundle'; button.title = 'Separate these terminals into cards of their own';
+    button.textContent = 'Unbundle'; button.title = 'Separate these into cards of their own';
     resize.className = 'card-resize bundle-resize'; resize.title = 'Drag to resize';
     header.append(label, button); frame.append(header, resize);
     world.append(frame);
@@ -362,7 +406,7 @@ function createBundleView(id) {
         const z = workspace.camera.z;
         const raw = { x: initial.x, y: initial.y, w: clampCardSize(initial.w + dx / z, 'w'), h: clampCardSize(initial.h + dy / z, 'h') };
         const size = snapResizeTo(raw, initial.targets, e, CARD_LIMITS);
-        for (const member of bundleMembers(bundle)) Object.assign(findCard(member), { w: clampCardSize(size.w, 'w'), h: clampCardSize(size.h, 'h') });
+        for (const member of bundleMembers(bundle)) Object.assign(findElement(member), { w: clampCardSize(size.w, 'w'), h: clampCardSize(size.h, 'h') });
         renderBundle(bundle); initial.frames.fit(e.altKey); renderSelectionBox(); renderMinimap();
     }, () => {
         const bundle = bundleById(id);

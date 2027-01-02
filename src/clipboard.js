@@ -61,9 +61,14 @@ function clipboardSummary(items) {
     // Never end on half of a surrogate pair, which the clipboard would store as a replacement character.
     return (text || `${items.length} canvas item${items.length === 1 ? '' : 's'}`).slice(0, CLIPBOARD_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/, '');
 }
-function copySelection({ cut = false } = {}) {
+function copySelection({ cut = false, released = false } = {}) {
     if (boardBusy()) return false;
     const items = clipboardItems();
+    const editors = cut && !released ? copyableItems().filter(isUnsaved) : [];
+    if (editors.length) {
+        run(async () => { if (await releaseEditors(editors)) copySelection({ cut, released: true }); });
+        return true;
+    }
     if (!items.length) {
         if (selection.size) toast('Terminals cannot be copied. Start a new terminal instead.');
         return false;

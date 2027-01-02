@@ -1,0 +1,5 @@
+{
+    "title": "Browse a folder and see what changed",
+    "summary": "Put a folder on the canvas as a tree. Open code in editor cards, preview images and videos, and see which files are modified, new, or deleted while an agent works. Drag it onto a terminal to split the card between them.",
+    "caption": "A folder card beside a terminal marks greeting.js as modified and farewell.js as untracked. The open file is in an editor card."
+}

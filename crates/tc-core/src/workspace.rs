@@ -221,6 +221,11 @@ pub struct Item {
     pub website: bool,
     /// The tabs of a website card. Versions without them drop them and keep the address in front.
     pub website_tabs: Option<crate::websites::Tabs>,
+    /// A note whose text is a file's path, shown as an editor card (see [`crate::text_files`]), and
+    /// where its view was left. Versions without editor cards drop this field and show the note.
+    pub editor: Option<crate::text_files::View>,
+    /// A note whose text is a folder's path, shown as an explorer card (see [`crate::explorer`]).
+    pub explorer: Option<crate::explorer::View>,
     /// The rest of a note's or text label's text after `limits::TEXT` units. Versions without this
     /// field drop it and show the start of the text.
     pub more_text: Option<String>,
@@ -255,6 +260,10 @@ pub struct Canvas {
     pub website_dock: Option<Dock>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bundles: Vec<Bundle>,
+    /// The whole of each bundle that holds explorer cards. `bundles` then holds their terminals only,
+    /// because versions without this field reject a bundle with anything else in it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folder_bundles: Vec<Bundle>,
 }
 
 /// Terminals sharing one card on the canvas, in nested splits and tabs laid out like the dock. Each
@@ -547,6 +556,12 @@ impl Serialize for Item {
             if tabs.vertical {
                 map.serialize_entry("tabSide", "left")?;
             }
+        }
+        if let Some(view) = &self.editor {
+            map.serialize_entry("editor", view)?;
+        }
+        if let Some(view) = &self.explorer {
+            map.serialize_entry("explorer", view)?;
         }
         if let Some(color) = self.color {
             map.serialize_entry("color", &color)?;
@@ -896,10 +911,22 @@ pub fn validate_item(raw: &Value, version: u32) -> Result<Item> {
         ItemKind::Note { text, .. } if website => crate::websites::Tabs::read(raw, text),
         _ => None,
     };
+    let editor = match &kind {
+        ItemKind::Note { text, .. } if more_text.is_none() => crate::text_files::View::read(raw, text),
+        _ => None,
+    };
+    let explorer = match &kind {
+        ItemKind::Note { text, .. } if more_text.is_none() && editor.is_none() => {
+            crate::explorer::View::read(raw, text)
+        }
+        _ => None,
+    };
     Ok(Item {
         hook,
         website,
         website_tabs,
+        editor,
+        explorer,
         more_text,
         id,
         kind,
@@ -1115,20 +1142,20 @@ fn canvas_dock(raw: &Value, card_ids: &[String]) -> Result<Dock> {
     }
 }
 
-/// The dock with its websites, or `None` when it does not fit the canvas or the terminals in `dock`.
+/// The dock with its websites, editor cards, and explorer cards, or `None` when it does not fit the canvas or the terminals in `dock`.
 /// It only adds to `dock`, so one that is out of date never makes a workspace unreadable.
 fn canvas_website_dock(
     raw: Option<&Value>,
     card_ids: &[String],
-    website_ids: &[String],
+    item_ids: &[String],
     dock: Option<&Dock>,
 ) -> Option<Dock> {
-    let whole = canvas_dock(raw?, &[card_ids, website_ids].concat()).ok()?;
-    let (websites, terminals): (HashSet<&str>, HashSet<&str>) = dock_terminals(&whole.layout)
+    let whole = canvas_dock(raw?, &[card_ids, item_ids].concat()).ok()?;
+    let (items, terminals): (HashSet<&str>, HashSet<&str>) = dock_terminals(&whole.layout)
         .into_iter()
-        .partition(|id| website_ids.iter().any(|website| website == id));
+        .partition(|id| item_ids.iter().any(|item| item == id));
     let pinned = dock.map(|dock| dock_terminals(&dock.layout)).unwrap_or_default();
-    let fits = !websites.is_empty() && terminals == pinned && !tabs_include(&whole.layout, &websites);
+    let fits = !items.is_empty() && terminals == pinned && !tabs_include(&whole.layout, &items);
     fits.then_some(whole)
 }
 
@@ -1196,6 +1223,61 @@ fn canvas_bundles(raw: Option<&Value>, card_ids: &[String], dock: Option<&Dock>)
         bundles.push(Bundle { id, layout });
     }
     Ok(bundles)
+}
+
+/// The bundles with explorer or editor cards, leaving out any that do not fit the canvas or its `bundles`. They
+/// only add to `bundles`, so one that is out of date never makes a workspace unreadable.
+fn canvas_folder_bundles(
+    raw: Option<&Value>,
+    card_ids: &[String],
+    folder_ids: &[String],
+    dock: Option<&Dock>,
+    bundles: &[Bundle],
+) -> Vec<Bundle> {
+    let pinned: HashSet<&str> = dock.map(|dock| dock_terminals(&dock.layout)).unwrap_or_default();
+    let folders: HashSet<&str> = folder_ids.iter().map(String::as_str).collect();
+    let mut available: HashSet<&str> = card_ids
+        .iter()
+        .chain(folder_ids)
+        .map(String::as_str)
+        .filter(|id| !pinned.contains(id))
+        .collect();
+    let mut ids = HashSet::new();
+    let mut result = Vec::new();
+    for raw in raw.and_then(Value::as_array).into_iter().flatten() {
+        let Ok(id) = identifier(raw.get("id"), "canvas bundle") else {
+            continue;
+        };
+        let mut remaining = available.clone();
+        let Some(layout) = pane_node(
+            raw.get("layout"),
+            "cardId",
+            &mut |raw| dock_terminal_leaf(&mut remaining, raw),
+            0,
+        ) else {
+            continue;
+        };
+        let (with_folders, terminals): (HashSet<&str>, HashSet<&str>) =
+            dock_terminals(&layout).into_iter().partition(|id| folders.contains(id));
+        // A terminal's place in `bundles` must agree with its place here.
+        let agrees = match bundles.iter().find(|bundle| bundle.id == id) {
+            Some(plain) => dock_terminals(&plain.layout) == terminals,
+            None => {
+                terminals.len() < 2
+                    && !bundles
+                        .iter()
+                        .any(|plain| !dock_terminals(&plain.layout).is_disjoint(&terminals))
+            }
+        };
+        let fits = !with_folders.is_empty()
+            && with_folders.len() + terminals.len() >= 2
+            && !tabs_include(&layout, &with_folders);
+        if fits && agrees && ids.insert(id.clone()) {
+            available.retain(|id| !with_folders.contains(id) && !terminals.contains(id));
+            result.push(Bundle { id, layout });
+        }
+    }
+    result
 }
 
 /// Every terminal of a dock or bundle layout, hidden tabs included.
@@ -1390,13 +1472,27 @@ fn validate_canvases(raw: &Value, cards: &[Card], items: &[Item]) -> Result<(Vec
             None | Some(Value::Null) => None,
             Some(value) => Some(canvas_dock(value, &card_ids)?),
         };
-        let website_ids: Vec<String> = items
+        let pinnable_ids: Vec<String> = items
             .iter()
-            .filter(|item| item.website && item_ids.contains(&item.id))
+            .filter(|item| {
+                (item.website || item.editor.is_some() || item.explorer.is_some()) && item_ids.contains(&item.id)
+            })
             .map(|item| item.id.clone())
             .collect();
-        let website_dock = canvas_website_dock(canvas.get("websiteDock"), &card_ids, &website_ids, dock.as_ref());
+        let website_dock = canvas_website_dock(canvas.get("websiteDock"), &card_ids, &pinnable_ids, dock.as_ref());
         let bundles = canvas_bundles(canvas.get("bundles"), &card_ids, dock.as_ref())?;
+        let folder_ids: Vec<String> = items
+            .iter()
+            .filter(|item| (item.explorer.is_some() || item.editor.is_some()) && item_ids.contains(&item.id))
+            .map(|item| item.id.clone())
+            .collect();
+        let folder_bundles = canvas_folder_bundles(
+            canvas.get("folderBundles"),
+            &card_ids,
+            &folder_ids,
+            website_dock.as_ref().or(dock.as_ref()),
+            &bundles,
+        );
         canvases.push(Canvas {
             id,
             name,
@@ -1409,6 +1505,7 @@ fn validate_canvases(raw: &Value, cards: &[Card], items: &[Item]) -> Result<(Vec
             dock,
             website_dock,
             bundles,
+            folder_bundles,
         });
     }
     if owners.len() != cards.len() + items.len() {
@@ -1677,6 +1774,44 @@ mod tests {
     }
 
     #[test]
+    fn a_bundle_with_a_folder_card_is_saved_apart_from_the_bundles_older_versions_read() {
+        let mut board = create_workspace().to_value();
+        let cards: Vec<Value> = (0..2).map(|_| json!(create_card(&json!({})).unwrap())).collect();
+        let (one, two) = (cards[0]["id"].clone(), cards[1]["id"].clone());
+        let path = if cfg!(windows) { r"C:\code" } else { "/code" };
+        board["cards"] = json!(cards);
+        board["items"] = json!([{ "id": "folder", "type": "note", "x": 0, "y": 0, "w": 400, "h": 300, "text": path, "explorer": {} },
+            { "id": "note", "type": "note", "x": 0, "y": 0, "w": 400, "h": 300, "text": "plain" }]);
+        board["activeCanvas"] = json!("c");
+        let leaf = |id: &Value| json!({ "cardId": id });
+        let bundle = |ids: &[&Value]| {
+            json!({ "id": "b", "layout": { "orientation": "row", "sizes": vec![1.0 / ids.len() as f64; ids.len()],
+                "children": ids.iter().map(|id| leaf(id)).collect::<Vec<_>>() } })
+        };
+        let open = |bundles: Value, folder_bundles: Value| {
+            let mut board = board.clone();
+            board["canvases"] = json!([{ "id": "c", "name": "C", "camera": { "x": 0, "y": 0, "z": 1 },
+                "cardIds": [one, two], "itemIds": ["folder", "note"], "bundles": bundles, "folderBundles": folder_bundles }]);
+            json!(validate_workspace(&board).unwrap())["canvases"][0]["folderBundles"].clone()
+        };
+        let (folder, note) = (json!("folder"), json!("note"));
+        let pair = json!([bundle(&[&one, &folder])]);
+        assert_eq!(open(json!([]), pair.clone())[0]["id"], "b");
+        let three = json!([bundle(&[&one, &folder, &two])]);
+        assert_eq!(open(json!([bundle(&[&one, &two])]), three.clone())[0]["id"], "b");
+        // One that no longer matches `bundles`, or holds anything else, is left out.
+        for (bundles, folder_bundles) in [
+            (json!([]), three),
+            (json!([bundle(&[&one, &two])]), pair),
+            (json!([]), json!([bundle(&[&one, &note])])),
+            (json!([]), json!([bundle(&[&one, &two])])),
+            (json!([]), json!("nonsense")),
+        ] {
+            assert_eq!(open(bundles, folder_bundles.clone()), Value::Null, "{folder_bundles}");
+        }
+    }
+
+    #[test]
     fn a_pinned_website_is_saved_apart_from_the_dock_older_versions_read() {
         let mut board = create_workspace().to_value();
         let card = json!(create_card(&json!({})).unwrap());
@@ -1719,6 +1854,41 @@ mod tests {
         }
         // The plain dock still holds terminals only.
         assert!(open(both("site"), Value::Null).is_err());
+    }
+
+    #[test]
+    fn editor_and_explorer_cards_can_be_pinned_or_bundled() {
+        let mut board = create_workspace().to_value();
+        let card = json!(create_card(&json!({})).unwrap());
+        let id = card["id"].clone();
+        board["cards"] = json!([card]);
+        let note = |id: &str, mark: &str| {
+            let mut note =
+                json!({ "id": id, "type": "note", "x": 0, "y": 0, "w": 400, "h": 300, "text": "C:\\work\\a.txt" });
+            note[mark] = json!({});
+            note
+        };
+        board["items"] = json!([note("file", "editor"), note("folder", "explorer")]);
+        board["activeCanvas"] = json!("one");
+        let open = |extra: Value| {
+            let mut canvas = json!({ "id": "one", "name": "One", "camera": { "x": 0, "y": 0, "z": 1 },
+                "cardIds": [id], "itemIds": ["file", "folder"] });
+            canvas
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let mut board = board.clone();
+            board["canvases"] = json!([canvas]);
+            json!(validate_workspace(&board).unwrap())["canvases"][0].clone()
+        };
+        let pair = |a: &str, b: &str| json!({ "orientation": "row", "children": [{ "cardId": a }, { "cardId": b }], "sizes": [0.5, 0.5] });
+        let dock = json!({ "width": 0.4, "layout": pair("file", "folder") });
+        assert_eq!(open(json!({ "websiteDock": dock }))["websiteDock"], dock);
+        let bundles = json!([{ "id": "b", "layout": pair("file", "folder") }]);
+        assert_eq!(open(json!({ "folderBundles": bundles }))["folderBundles"], bundles);
+        // A pinned card is not bundled as well.
+        let canvas = open(json!({ "websiteDock": dock, "folderBundles": bundles }));
+        assert_eq!(canvas.get("folderBundles"), None);
     }
 
     #[test]
@@ -1788,6 +1958,43 @@ mod tests {
             assert!(!other.website, "{kind} {text}");
             assert!(json!(other).get("website").is_none());
             assert_eq!(json!(other)["text"], text);
+        }
+    }
+
+    #[test]
+    fn editor_cards_are_notes_that_older_versions_can_open() {
+        let item = |kind: &str, text: &str, editor: Value, more: Value| {
+            let raw = json!({ "id": "file", "type": kind, "x": 1, "y": 2, "w": 720, "h": 520,
+                "text": text, "shape": "rect", "editor": editor, "moreText": more });
+            validate_item(&raw, VERSION).unwrap()
+        };
+        let path = r"C:\code\ไฟล์ one.rs";
+        let view = json!({ "top": 3, "line": 12, "column": 4 });
+        let card = item("note", path, view.clone(), Value::Null);
+        // The path is the note's text, which is what versions without editor cards show.
+        assert_eq!(
+            json!(card),
+            json!({ "id": "file", "type": "note", "x": 1, "y": 2, "w": 720, "h": 520, "text": path, "editor": view })
+        );
+        assert_eq!(validate_item(&json!(card), VERSION).unwrap(), card);
+        // A position that makes no sense is left out, and the card stays an editor.
+        for editor in [
+            json!({}),
+            json!({ "top": -1, "line": 1.5, "column": "x", "text": "secret" }),
+        ] {
+            assert_eq!(json!(item("note", path, editor, Value::Null))["editor"], json!({}));
+        }
+        // Anything else stays what it is, without an error.
+        for (kind, text, editor, more) in [
+            ("note", "notes.txt", json!({}), Value::Null),
+            ("note", "https://example.com/", json!({}), Value::Null),
+            ("note", path, json!(true), Value::Null),
+            ("note", path, Value::Null, Value::Null),
+            ("note", path, json!({}), json!("more")),
+            ("text", path, json!({}), Value::Null),
+            ("shape", path, json!({}), Value::Null),
+        ] {
+            assert_eq!(item(kind, text, editor, more).editor, None, "{kind} {text}");
         }
     }
 

@@ -167,3 +167,22 @@ test('web preview cache shares concurrent requests, drops errors and clears expl
     await assert.rejects(cache.get('a', async () => { throw Error('offline'); }));
     assert.equal((await cache.get('a', load)).image, 'download-2');
 });
+
+test('source and text file references keep their line and skip addresses and other words', () => {
+    const { codeReferences, location } = require('../src/terminal-image-links.js');
+    const found = text => codeReferences(text).map(({ path, start, end }) => {
+        assert.equal(text.slice(start, end), path);
+        return path;
+    });
+    assert.deepEqual(found('error --> src/main.rs:12:5'), ['src/main.rs:12:5']);
+    assert.deepEqual(found('\u23fa Update(src/renderer.js) src/a.ts(3,4): bad. a/b.go#L7-L9.'), ['src/renderer.js', 'src/a.ts(3,4)', 'a/b.go#L7-L9']);
+    assert.deepEqual(found(String.raw`at D:\code\My Files\x.py:3 and .\src\b.ts, Makefile, --config=tsconfig.json`),
+        [String.raw`D:\code\My Files\x.py:3`, String.raw`.\src\b.ts`, 'Makefile', 'tsconfig.json']);
+    // Words between two paths never join them.
+    assert.deepEqual(found('cd /d/x && node src/a.js "a b.txt"'), ['src/a.js', 'a b.txt']);
+    assert.deepEqual(found('https://example.com/a.js //host/b.js smb://host/c.js version 1.2.3, e.g. chart.png done.'), []);
+    assert.deepEqual(location('src/main.rs:12:5'), { path: 'src/main.rs', line: 12, column: 5 });
+    assert.deepEqual(location('a.ts(3,4)'), { path: 'a.ts', line: 3, column: 4 });
+    assert.deepEqual(location('file:///tmp/a.js#L7-L9'), { path: 'file:///tmp/a.js', line: 7, column: undefined });
+    assert.deepEqual(location('plain.js'), { path: 'plain.js' });
+});

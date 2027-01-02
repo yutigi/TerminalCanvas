@@ -59,13 +59,16 @@ pub enum FileKind {
     /// `.terminalcanvas` files; opening also accepts `.json`.
     Workspace,
     Image,
+    /// Any file, for an editor card. What it holds is checked when it is read.
+    Text,
 }
 
 /// What the host needs from the operating system.
 pub trait Platform: Send + Sync + 'static {
     fn pick_folder(&self, default: Option<PathBuf>) -> BoxFuture<Option<PathBuf>>;
     fn save_file(&self, title: &'static str, file_name: String) -> BoxFuture<Option<PathBuf>>;
-    fn open_file(&self, title: &'static str, kind: FileKind) -> BoxFuture<Option<PathBuf>>;
+    /// Starts in `folder`, or wherever the system's dialog was left.
+    fn open_file(&self, title: &'static str, kind: FileKind, folder: Option<PathBuf>) -> BoxFuture<Option<PathBuf>>;
     fn read_clipboard(&self) -> BoxFuture<Result<String, String>>;
     fn write_clipboard(&self, text: String) -> BoxFuture<Result<(), String>>;
     fn open_link(&self, url: String) -> BoxFuture<Result<(), String>>;
@@ -229,7 +232,7 @@ impl KeepRunning {
 }
 
 /// Runs jobs one at a time, in the order they were queued.
-struct SerialQueue(mpsc::Sender<Box<dyn FnOnce() + Send>>);
+pub(crate) struct SerialQueue(mpsc::Sender<Box<dyn FnOnce() + Send>>);
 
 impl SerialQueue {
     fn new(name: &str) -> Self {
@@ -251,7 +254,7 @@ impl SerialQueue {
     }
 
     /// Queues `job` now and returns its result when it has run.
-    fn run<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> BoxFuture<Option<T>> {
+    pub(crate) fn run<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> BoxFuture<Option<T>> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let _ = self.0.send(Box::new(move || {
             let _ = sender.send(job());
@@ -268,7 +271,7 @@ struct InputOrder {
     waiting: BTreeMap<u64, String>,
 }
 
-struct State {
+pub(crate) struct State {
     names: Naming,
     manager: TerminalManager,
     recovery: WorkspaceRecovery,
@@ -279,6 +282,10 @@ struct State {
     mirror: Option<crate::remote_mirror::Mirror>,
     remote_capture: Option<RemoteCapture>,
     remote_terminal: Option<RemoteTerminalRequest>,
+    /// The files editor cards may read and write (see [`crate::editors`]).
+    pub(crate) opened_files: std::collections::HashSet<PathBuf>,
+    /// The folders explorer cards may list (see [`crate::explorer`]).
+    pub(crate) opened_folders: std::collections::HashSet<PathBuf>,
 }
 
 #[derive(Default)]
@@ -341,6 +348,7 @@ pub struct Host {
     process_cwd: String,
     writes: SerialQueue,
     assets: SerialQueue,
+    editor_saves: SerialQueue,
     pub(crate) video_previews: crate::video_preview::VideoPreviews,
     events: Mutex<Option<Events>>,
     remote_events: tokio::sync::broadcast::Sender<Value>,
@@ -452,6 +460,8 @@ impl Host {
             mirror: None,
             remote_capture: None,
             remote_terminal: None,
+            opened_files: std::collections::HashSet::new(),
+            opened_folders: std::collections::HashSet::new(),
         };
         let host = Arc::new(Host {
             state: sender,
@@ -462,6 +472,7 @@ impl Host {
             process_cwd,
             writes: SerialQueue::new("tc-workspace-writes"),
             assets: SerialQueue::new("tc-assets"),
+            editor_saves: SerialQueue::new("tc-editor-saves"),
             video_previews: Default::default(),
             events: Mutex::new(None),
             remote_events: tokio::sync::broadcast::channel(64).0,
@@ -610,7 +621,10 @@ impl Host {
         self.emit(event);
     }
 
-    async fn with_state<R: Send + 'static>(&self, task: impl FnOnce(&Host, &mut State) -> R + Send + 'static) -> R {
+    pub(crate) async fn with_state<R: Send + 'static>(
+        &self,
+        task: impl FnOnce(&Host, &mut State) -> R + Send + 'static,
+    ) -> R {
         let (reply, result) = tokio::sync::oneshot::channel();
         self.post(move |host, state| {
             let value = task(host, state);
@@ -974,30 +988,17 @@ impl Host {
                 let reference = field(payload, "imagePath")
                     .and_then(Value::as_str)
                     .ok_or("Missing image path.")?;
-                let id = field(payload, "id")
-                    .and_then(Value::as_str)
-                    .ok_or("Missing terminal ID.")?
-                    .to_owned();
-                let cwd = self
-                    .with_state(move |host, state| {
-                        let card = state
-                            .recovery
-                            .board()
-                            .cards
-                            .iter()
-                            .find(|card| card.id == id)
-                            .ok_or("Terminal not found.")?;
-                        Ok::<_, &str>(
-                            state
-                                .manager
-                                .live_directory(&id)
-                                .flatten()
-                                .filter(|path| !path.is_empty())
-                                .or_else(|| (!card.cwd.is_empty()).then(|| card.cwd.clone()))
-                                .unwrap_or_else(|| host.home.clone()),
-                        )
-                    })
-                    .await?;
+                // An explorer card previews from its folder, a terminal from where it is.
+                let cwd = match field(payload, "folder").and_then(Value::as_str) {
+                    Some(folder) => self.explorer_folder(folder).await?,
+                    None => {
+                        let id = field(payload, "id")
+                            .and_then(Value::as_str)
+                            .ok_or("Missing terminal ID.")?
+                            .to_owned();
+                        self.terminal_folder(id).await?
+                    }
+                };
                 let preview = if internet {
                     crate::web_preview::fetch(reference).await?
                 } else {
@@ -1640,7 +1641,7 @@ impl Host {
                 Ok(json!({ "ok": true, "images": images, "missing": missing }))
             }
             "pick-image" => {
-                let Some(file) = self.platform.open_file("Add an image", FileKind::Image).await else {
+                let Some(file) = self.platform.open_file("Add an image", FileKind::Image, None).await else {
                     return Ok(json!({ "canceled": true }));
                 };
                 if std::fs::metadata(&file).map_err(message)?.len() > IMAGE_BYTES as u64 {
@@ -1648,6 +1649,13 @@ impl Host {
                 }
                 self.store(std::fs::read(&file).map_err(message)?).await
             }
+            "editor-pick" => self.pick_editor_file(payload).await,
+            "editor-open" => self.open_editor_file(payload).await,
+            "editor-save" => self.save_editor_file(payload).await,
+            "editor-check" => self.check_editor_files(payload).await,
+            "editor-link" => self.open_file_link(payload).await,
+            "explorer-open" => self.open_explorer(payload).await,
+            "explorer-list" => self.list_explorer(payload).await,
             // Cleanup is manual: the renderer confirms the count first, and the list is computed
             // again on delete.
             "unused-images" | "delete-unused-images" => {
@@ -1670,7 +1678,11 @@ impl Host {
                 Ok(json!({ "count": unused.len(), "bytes": unused.iter().map(|asset| asset.bytes).sum::<u64>() }))
             }
             "open" => {
-                let Some(file) = self.platform.open_file("Open workspace", FileKind::Workspace).await else {
+                let Some(file) = self
+                    .platform
+                    .open_file("Open workspace", FileKind::Workspace, None)
+                    .await
+                else {
                     return Ok(json!({ "canceled": true }));
                 };
                 let workspace = self.read_workspace(&file).await.map_err(message)?;
@@ -1866,6 +1878,39 @@ impl Host {
         }
         self.quitting.store(true, Ordering::SeqCst);
         self.platform.close_window();
+    }
+
+    pub(crate) fn platform(&self) -> &dyn Platform {
+        &*self.platform
+    }
+
+    pub(crate) fn home(&self) -> &str {
+        &self.home
+    }
+
+    pub(crate) fn editor_saves(&self) -> &SerialQueue {
+        &self.editor_saves
+    }
+
+    /// The folder terminal `id` is in: where its shell is now, else its saved folder, else home.
+    pub(crate) async fn terminal_folder(&self, id: String) -> Result<String, String> {
+        self.with_state(move |host, state| {
+            let card = state
+                .recovery
+                .board()
+                .cards
+                .iter()
+                .find(|card| card.id == id)
+                .ok_or("Terminal not found.")?;
+            Ok(state
+                .manager
+                .live_directory(&id)
+                .flatten()
+                .filter(|path| !path.is_empty())
+                .or_else(|| (!card.cwd.is_empty()).then(|| card.cwd.clone()))
+                .unwrap_or_else(|| host.home.clone()))
+        })
+        .await
     }
 
     /// The folder `tc-asset` serves images from.

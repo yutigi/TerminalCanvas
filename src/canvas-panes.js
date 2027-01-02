@@ -216,10 +216,11 @@ function renderCanvasPreview(preview, canvas, box) {
     for (const item of items) {
         const itemView = itemViews.get(item.id);
         if (!itemView) continue;
-        const pane = isWebsite(item) && dockLayout.panes.get(item.id);
+        const pane = pinsAsItem(item) && dockLayout.panes.get(item.id);
         const home = item.type === 'line' ? lines : pane ? panel : scene;
-        if (itemView.element.parentElement !== home) home.append(itemView.element);
+        if (itemView.element.parentElement !== home) { home.append(itemView.element); settleEditor(item.id); }
         itemView.element.classList.toggle('pinned', !!pane);
+        itemView.element.classList.toggle('focused', !pane && item.id === focused);
         if (pane) placeDockCard(itemView.element, pane, false);
         itemView.element.style.display = '';
         itemView.element.classList.toggle('selected', canvas.selection.has(item.id));

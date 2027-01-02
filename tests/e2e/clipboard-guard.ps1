@@ -27,7 +27,8 @@ if ($null -ne $source) {
 try { [void][Console]::In.ReadLine() }
 finally {
     if ($snapshot.GetFormats($false).Length -gt 0) {
-        [System.Windows.Forms.Clipboard]::SetDataObject($snapshot, $true, 10, 100)
+        # Other programs read each new clipboard, and giving up here would lose what the user had copied.
+        [System.Windows.Forms.Clipboard]::SetDataObject($snapshot, $true, 80, 100)
     } else { [System.Windows.Forms.Clipboard]::Clear() }
     [Console]::Out.WriteLine('CLIPBOARD_RESTORED')
 }

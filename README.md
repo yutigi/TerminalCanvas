@@ -27,7 +27,7 @@ cargo run -p terminal-canvas
 
 `npm start` also launches the Rust application. Build the hook before the first launch so shell
 integration can capture sessions. `build.rs` copies the pinned xterm files from `node_modules`
-into ignored `src/vendor/`; if dependencies are missing, it asks you to run `npm ci`.
+and the CodeMirror editor into ignored `src/vendor/`; if dependencies are missing, it asks you to run `npm ci`.
 No Tauri CLI or browser preview server is needed for the development loop. AI tools must already
 be installed on PATH and authenticated; Terminal Canvas does not install or sign in to them.
 On Windows, a tool installed while the app is open is found by terminals started afterwards; stop
@@ -233,14 +233,15 @@ or exit activity. Each tab keeps its shell and scrollback. Use the active termin
 rename, close, or unpin it. Drag any tab to a dock pane edge to give it its own pane, or onto
 the canvas to unpin it. Work tracked in [#69](https://github.com/yutigi/TerminalCanvas/issues/69).
 
-Websites can be pinned too, each in its own pane. Each canvas saves its dock in the workspace file, so opening the
+Websites, editor cards, and folder cards can be pinned too, each in its own pane. Each canvas saves its dock in the workspace file, so opening the
 workspace brings it back. Like the split view, it gives a single-canvas workspace canvas metadata, older versions ignore it, and in the browser every client keeps its
 own dock. Pinning and arranging are not undo steps; unpinning a terminal onto a spot of the canvas moves it there as
 one.
 
 ### Bundles
 
-A bundle is one card on the canvas that holds several terminals, in nested splits and tabs like the dock's. It is
+A bundle is one card on the canvas that holds several terminals, in nested splits and tabs like the dock's. [Folder
+cards](#folder-cards) can take a side of one too. It is
 separate from groups (**Ctrl + G**), which only select and move board elements together.
 
 - Drag a terminal by its header onto another terminal on the canvas. Near an edge, a highlight shows the half it
@@ -258,8 +259,8 @@ separate from groups (**Ctrl + G**), which only select and move board elements t
 - Each terminal keeps running, typing, and resizing its text as usual. Connectors meet each terminal's pane, and
   Ctrl + Alt + Shift + arrow keys move between panes. Focus and the split view show bundled terminals on their own.
 
-Each canvas saves its bundles in the workspace file. Every terminal of a bundle keeps the bundle's place and size,
-so older versions show them as overlapping cards. Bundling, unbundling, moving terminals between panes, and
+Each canvas saves its bundles in the workspace file. Everything in a bundle keeps the bundle's place and size,
+so older versions show overlapping cards. Bundling, unbundling, moving terminals between panes, and
 dividers are undo steps; undo never starts or stops a terminal. Bundles are shared layout, so the browser shows the
 desktop's bundles. Work tracked in [#98](https://github.com/yutigi/TerminalCanvas/issues/98).
 
@@ -301,6 +302,64 @@ The left canvas toolbar adds items around your terminals. Click to place an item
 - **Delete** or **Backspace** removes selected board items. Terminals are only removed with their close button, which stops running shells safely.
 
 Line styles and fonts other than the size choices are not configurable.
+
+### Editor cards
+
+An editor card shows one text file, for reading and small edits beside the terminal or agent that works on it. Choose
+**Open file** in the left toolbar, right-click empty canvas, or click the **Open file** button beside the folder in a
+terminal's header, which starts in that terminal's current folder. Opening a file that is already open goes to its card.
+
+- The editor has syntax highlighting, line numbers, its own undo history, and find and replace (**Ctrl + F**).
+- **Focus** in the card's header, or **Ctrl + Shift + F**, shows the file across the canvas area; again returns to the
+  canvas. **Pin** moves it into the [dock](#dock). Folder cards have both buttons too.
+- Drag an editor card by its top bar onto an edge of a terminal, folder card, or another editor card to share one card
+  between them, as with [bundled terminals](#bundles). Drag it out again, or choose **Unbundle**. It cannot be a tab.
+- Suggestions appear as you type, or on **Ctrl + Space**: keywords, snippets, tags, or properties for the languages that
+  have them, and words already in the file. **Enter** or **Tab** takes one, and **Escape** closes the list. Markdown and
+  plain text files get no word suggestions.
+- **Ctrl + S** (**Command + S** on macOS) saves the file while the keyboard is in its card. A dot after the name marks
+  unsaved changes, or a file that was deleted on disk. Closing the card, its canvas, the workspace, or the app asks
+  whether to save them first.
+- If the file changes on disk, the card reloads it. If you have unsaved changes, it asks whether to keep your version
+  or reload, and a save never replaces a version you have not seen. Undo brings back text that a reload you chose discarded.
+- Saving keeps the file's encoding, byte order mark, and line endings, mixed ones included, and replaces the file in one step.
+  UTF-8 files, and UTF-16 files with a byte order mark, up to 5 MB can be opened. Other files are refused with a message.
+- The workspace saves the file's path and your place in it, never its text. After you open a workspace or restart the app, select **Open file**
+  in the card to read the file again: a workspace from someone else cannot open files by itself.
+- Keys typed in a file stay there, apart from the app's Ctrl + Shift shortcuts and Ctrl + O. **Ctrl + Shift + E** returns to the canvas,
+  and **Enter** goes into the selected file.
+- Cards move, resize, copy, group, and join frames and canvases like other items. In a browser and over SSH, a card shows its
+  path only. Files on an SSH host cannot be opened.
+- Unsaved changes are not kept if the app crashes or is ended by force, and Windows does not wait for an answer when you sign out.
+
+### File links in terminals
+
+Click a file path or file link printed in a terminal to open that file in an editor card beside the terminal. A line and
+column written as `file:12:5`, `file(12,5)`, or `file#L12` put the cursor there. Images, videos, and Markdown open in a
+preview, as before, and a link to a folder opens a folder card.
+
+- A relative path is looked for in the terminal's current folder, then in the folders above it up to the top of the Git
+  repository, where build tools often start their paths.
+- **Settings › Single-click terminal file paths** turns single clicks off; then use **Ctrl + click** (**Command + click** on macOS).
+- Paths are recognized for common source and text file types. Unquoted relative paths cannot contain spaces.
+
+### Folder cards
+
+A folder card shows one folder as a tree. Choose **Open folder** in the left toolbar, right-click empty canvas, or click
+**Browse this folder** in a terminal's header. Click a file to edit it in an editor card, or an image or video to preview it.
+
+- In a Git repository, files are marked **M** (modified), **A** (added), **D** (deleted), **R** (renamed), **U** (untracked),
+  or **C** (conflict), folders that contain changes get a dot, and the card shows the branch. This needs Git 2.26 or later
+  on your `PATH`. Changes inside a submodule are not marked.
+- Files written since you opened the card are highlighted, with or without Git.
+- The card updates every two seconds while its canvas is shown. A folder lists up to 2,000 entries. Mapped network drives
+  work; `\\server\share` paths, and links to them, do not open.
+- Drag a folder card by its top bar onto a terminal's edge to split one card between them, as with
+  [bundled terminals](#bundles). Drag it out again, or choose **Unbundle**. A folder card cannot be a tab.
+- **Pin** in the card's bar moves it into the [dock](#dock).
+- The workspace saves the folder's path and which folders are open. After a restart, select **Open folder** in the card:
+  a workspace from someone else cannot read your folders by itself.
+- In a browser and over SSH, a card shows its path only.
 
 ### Website cards
 
@@ -625,6 +684,8 @@ Before the first report, after a failed lookup, or in a PowerShell non-filesyste
 | Ctrl + Shift + N | New terminal |
 | Ctrl + Shift + D | Duplicate selected terminal into a fresh shell |
 | Ctrl + O, outside a terminal | Open workspace |
+| Ctrl/Cmd + S, in an editor card | Save the file |
+| Ctrl/Cmd + F, in an editor card | Find and replace |
 | F12, with a website selected or in use | Inspect the page |
 | Ctrl + T / Ctrl + W, with a website selected or in use | New tab / close the tab |
 | Ctrl + Tab / Ctrl + Shift + Tab, with a website selected or in use | Next / previous tab |
@@ -632,8 +693,8 @@ Before the first report, after a failed lookup, or in a PowerShell non-filesyste
 | Ctrl + Shift + P / Command + Shift + P | Open the terminal switcher, including while typing in a terminal |
 | Ctrl/Cmd + Shift + B | Hide / show sidebar, including inside terminals |
 | Ctrl + Alt + Shift + arrow keys | Move to the nearest terminal in that direction; from a terminal, type in it |
-| Enter, outside a terminal | Type in the selected terminal (a stopped one gets its Start button) |
-| Ctrl + Shift + E | Leave the terminal you are typing in, keeping it selected |
+| Enter, outside a terminal | Type in the selected terminal (a stopped one gets its Start button) or file |
+| Ctrl + Shift + E | Leave the terminal or file you are typing in, keeping it selected |
 | Scroll / two-finger scroll over empty canvas | Zoom at the pointer |
 | Ctrl + scroll (Command on macOS), outside the selected terminal | Zoom at the pointer outside Focus view |
 | Ctrl + scroll over the selected terminal, or in Focus | Change that terminal's text size |
@@ -660,7 +721,7 @@ The keyboard is either on the canvas or typing in one terminal. A terminal you t
 every key except the app's Ctrl + Shift shortcuts, Ctrl + Alt + Shift + arrow keys among them, so
 shells and full-screen programs keep Alt + arrow keys and Ctrl + Shift + arrow keys.
 
-Ctrl + S and Ctrl + O go to the terminal you type in. Ctrl + S never saves the workspace, so use the **Save workspace** button to save a file. In Claude Code,
+Ctrl + S and Ctrl + O go to the terminal you type in. In an editor card, Ctrl + S saves that card's file. Ctrl + S never saves the workspace: use the **Save workspace** button. In Claude Code,
 **Ctrl + X** then **Ctrl + S** sends your message now instead of leaving it in the queue, and
 **Ctrl + O** shows the transcript.
 
@@ -728,7 +789,7 @@ Images are copied into `%APPDATA%/terminal-canvas/assets/` under a SHA-256 conte
 
 Images stay in the assets folder after you remove them from the board. Choose **Clean up images** in the same menu to delete the ones that the current workspace, its undo history, and copied items no longer use; it shows how many and how much space first, and asks before deleting. Workspace files you saved earlier that are not portable copies show deleted images as *Image unavailable*, so export portable copies of layouts you want to keep before cleaning up.
 
-Workspace format version 3 stores nested groups, item colors, and text sizes. Files in format 1 (version 0.1) and format 2 open unchanged and are saved as format 3. Earlier versions of Terminal Canvas cannot open format 3 files. Website cards are stored as sticky notes with a `website` mark, so format 3 versions without website cards show the address as a note, and drop the mark if they save the workspace. The part of a note or label past 10,000 characters is stored in a separate `moreText` field. Versions without it open the workspace and show the first 10,000 characters, and drop the rest if they save the workspace.
+Workspace format version 3 stores nested groups, item colors, and text sizes. Files in format 1 (version 0.1) and format 2 open unchanged and are saved as format 3. Earlier versions of Terminal Canvas cannot open format 3 files. Website cards are stored as sticky notes with a `website` mark, so format 3 versions without website cards show the address as a note, and drop the mark if they save the workspace. Editor cards are stored the same way, with an `editor` mark and the file's path as the text. The part of a note or label past 10,000 characters is stored in a separate `moreText` field. Versions without it open the workspace and show the first 10,000 characters, and drop the rest if they save the workspace.
 
 Restored cards are stopped until explicitly started, both on reopening the app and when importing a workspace. Cards with a captured AI session ID offer **Resume session**, which starts a new shell in the session folder and runs `codex resume <UUID>` or `claude --resume <UUID>`. **Start fresh shell** opens a plain shell without running the saved command, retaining the last captured AI ID for a later retry. For a new AI conversation, launch the tool in that shell. Without an ID, **Start terminal** runs the configured launch command. The header also offers a fresh-shell button after a process exits; stop a running shell before using it.
 

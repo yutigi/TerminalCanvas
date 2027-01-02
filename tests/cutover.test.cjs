@@ -10,8 +10,15 @@ test('cutover has only pinned development packages and no legacy runtime entry o
     assert.equal(manifest.dependencies, undefined);
     for (const script of ['postinstall', 'dev', 'rebuild']) assert.equal(manifest.scripts[script], undefined);
     assert.match(manifest.scripts.start, /^cargo /);
-    const allowed = ['@xterm/addon-fit', '@xterm/addon-serialize', '@xterm/xterm', 'playwright-core'];
+    // src-tauri/build.rs joins the CodeMirror packages and everything they need into one vendored script.
+    const editor = ['@codemirror/autocomplete', '@codemirror/commands', '@codemirror/lang-css', '@codemirror/lang-html', '@codemirror/lang-javascript',
+        '@codemirror/lang-markdown', '@codemirror/language', '@codemirror/legacy-modes', '@codemirror/lint', '@codemirror/search', '@codemirror/state',
+        '@codemirror/streamparser', '@codemirror/view', '@lezer/common', '@lezer/css', '@lezer/highlight', '@lezer/html', '@lezer/javascript', '@lezer/lr',
+        '@lezer/markdown', '@marijn/find-cluster-break', 'crelt', 'style-mod', 'w3c-keyname'];
+    const allowed = [...editor, '@xterm/addon-fit', '@xterm/addon-serialize', '@xterm/xterm', 'playwright-core'].sort();
     assert.deepEqual(Object.keys(manifest.devDependencies).sort(), allowed);
+    const build = fs.readFileSync(path.join(root, 'src-tauri/build.rs'), 'utf8');
+    for (const name of editor) assert.ok(build.includes(`("${name}", `), `${name} is vendored`);
     for (const version of Object.values(manifest.devDependencies)) assert.match(version, /^\d+\.\d+\.\d+$/);
     const lock = require('../package-lock.json');
     assert.deepEqual(Object.keys(lock.packages).sort(), ['', ...allowed.map(name => `node_modules/${name}`)]);
