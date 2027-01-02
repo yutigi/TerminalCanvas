@@ -49,7 +49,7 @@ async function start(t, options = {}) {
         };
     });
     return {
-        h, page: h.page, port, stop, browser: () => browser,
+        h, page: h.page, port, stop,
         // Developer tools windows, which the website browser lists among its own targets.
         devtools: async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter(target => target.url.startsWith('devtools://')).length,
         count: () => h.page.evaluate(() => window.__TAURI__.core.invoke('e2e_websites')),
@@ -471,7 +471,20 @@ async function installBrowser(profile, version) {
         content_scripts: [{ matches: ['<all_urls>'], js: ['content.js'] }] });
     await write(path.join(folder, 'content.js'), `document.documentElement.dataset.extension = '${version}';`);
     await write(path.join(folder, 'popup.html'), '<!doctype html><title>Fixture vault</title><body>Vault');
-    await write(path.join(folder, 'worker.js'), '');
+    await write(path.join(folder, 'worker.js'), `
+        chrome.runtime.onMessage.addListener((message, sender, reply) => {
+            async function handle() {
+                if (message === 'open-page') {
+                    await chrome.storage.local.set({ kept: 1 });
+                    await chrome.tabs.create({ url: 'popup.html?second' });
+                    return true;
+                }
+                return (await chrome.storage.local.get('kept')).kept;
+            }
+            handle().then(value => reply({ value }), error => reply({ error: error.message }));
+            return true;
+        });
+    `);
 }
 test('settings import from a browser: bookmarks, searches, sign-ins that last, and an extension that updates', windows, async t => {
     const { origin } = await serve(t);
@@ -516,17 +529,27 @@ test('settings import from a browser: bookmarks, searches, sign-ins that last, a
     web = await first.site(`${origin}/bookmarked`);
 
     // The button opens the extension's window once. A website cannot open it.
-    const vaults = async () => (await (await fetch(`http://127.0.0.1:${first.port}/json/list`)).json()).filter(target => target.url.includes('/popup.html'));
-    await page.locator('.website-bar [aria-label="1Password"]').click();
-    const [vault] = await until(async () => { const found = await vaults(); return found.length && found; }, 'The extension window did not open.');
+    const vaults = async instance => (await (await fetch(`http://127.0.0.1:${instance.port}/json/list`)).json())
+        .filter(target => target.url.includes('/popup.html'));
+    const openVault = async instance => {
+        await instance.page.locator('.website-bar [aria-label="1Password"]').click();
+        return until(async () => (await vaults(instance)).find(target => target.url.endsWith('/popup.html')), 'The extension window did not open.');
+    };
+    // Sending a message from the extension window also wakes a suspended service worker.
+    const sendToWorker = async (instance, target, message) => {
+        const popup = await instance.site(target.url);
+        const result = await popup.evaluate(message => chrome.runtime.sendMessage(message), message);
+        assert.equal(result.error, undefined);
+        return result.value;
+    };
+    const vault = await openVault(first);
     await page.evaluate(() => invoke('website-settings', { action: 'one-password' }));
     await web.evaluate(url => { window.open(url); }, vault.url);
     await notice(page, id, /Blocked a new window/);
-    assert.equal((await vaults()).length, 1);
+    assert.equal((await vaults(first)).length, 1);
     // The extension itself can open its pages.
-    const worker = await until(() => first.browser().contexts()[0].serviceWorkers()[0], 'The extension did not start.');
-    await worker.evaluate(async () => { await chrome.storage.local.set({ kept: 1 }); await chrome.tabs.create({ url: 'popup.html?second' }); });
-    await until(async () => (await vaults()).length === 2, 'The extension could not open its page.');
+    assert.equal(await sendToWorker(first, vault, 'open-page'), true);
+    await until(async () => (await vaults(first)).some(target => target.url.endsWith('/popup.html?second')), 'The extension could not open its page.');
     await new Promise(resolve => setTimeout(resolve, 1500));
 
     // The next start keeps the sign-in, and follows the browser's update of the extension.
@@ -541,8 +564,8 @@ test('settings import from a browser: bookmarks, searches, sign-ins that last, a
     web = await second.site(`${origin}/`);
     assert.match(await web.evaluate(() => document.cookie), /kept=1/);
     assert.equal(await web.evaluate(() => document.documentElement.dataset.extension), '1.1');
-    const kept = await until(() => second.browser().contexts()[0].serviceWorkers()[0], 'The updated extension did not start.');
-    assert.equal(await kept.evaluate(async () => (await chrome.storage.local.get('kept')).kept), 1, 'an update keeps the extension signed in');
+    const updatedVault = await openVault(second);
+    assert.equal(await sendToWorker(second, updatedVault, 'read-storage'), 1, 'an update keeps the extension signed in');
 
     // Signing out clears cookies, and removing the import takes the extension away.
     await menu(page, '#website-sign-out');

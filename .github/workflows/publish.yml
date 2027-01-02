@@ -58,6 +58,7 @@ jobs:
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
           REQUESTED_TAG: ${{ inputs.tag || github.ref_name }}
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         shell: bash
         run: |
           if [ "$HAS_KEY" != "true" ]; then
@@ -69,11 +70,9 @@ jobs:
             git switch --detach "$SOURCE_SHA"
             # A run that started before automatic releases were enabled can finish afterwards.
             if [ ! -f scripts/release-metadata.py ]; then exit 0; fi
-            tag=$(python3 scripts/release-metadata.py reserve "$SOURCE_SHA")
-            if [ -z "$tag" ]; then
-              echo "A later main commit already has a release tag." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
+            git show "$WORKFLOW_SHA:scripts/release-metadata.py" > "$RUNNER_TEMP/release-metadata.py"
+            tag=$(python3 "$RUNNER_TEMP/release-metadata.py" reserve "$SOURCE_SHA")
+            if [ -z "$tag" ]; then exit 0; fi
           else
             tag=$REQUESTED_TAG
             if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
