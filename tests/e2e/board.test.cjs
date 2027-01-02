@@ -272,7 +272,9 @@ test('long messages pasted into notes and labels stay whole, readable, and scrol
         assert.ok(label.h === 8000 || label.scroll <= label.client, 'a label shows all of its text, or scrolls at the size limit');
         await create('note', 'long');
         const before = await state('long');
-        assert.equal(before.text, message); assert.equal(before.shown, message);
+        assert.equal(before.text, message);
+        assert.ok(before.shown.includes('Step 1'), 'the note displays its rendered Markdown');
+        assert.ok(!before.shown.includes('## ') && !before.shown.includes('```'), 'the note does not display raw Markdown markers');
         assert.deepEqual([before.w, before.h], [600, 800]);
         assert.ok(before.scroll > before.client, 'the rest of the text is reached by scrolling');
         await screenshot(h.page, 'long-note');
@@ -305,7 +307,9 @@ test('long messages pasted into notes and labels stay whole, readable, and scrol
         assert.equal(saved.text.length, 10000); assert.equal(saved.text + saved.moreText, message);
         await choose(h.page, file);
         await h.page.evaluate(async () => { loadWorkspace((await invoke('open')).workspace); });
-        assert.equal((await state('long')).shown, message);
+        const reopened = await state('long');
+        assert.equal(reopened.text, message);
+        assert.ok(reopened.shown.includes('Step 89') && !reopened.shown.includes('```'), 'a reopened note displays its rendered Markdown');
         // A note made smaller by hand keeps its size when its text is edited.
         await h.page.evaluate(() => { const item = findItem('long'); item.w = 300; item.h = 200; renderItem(item); startEditing('long'); });
         await h.page.keyboard.press('Control+End'); await h.page.keyboard.type('!');
@@ -313,4 +317,97 @@ test('long messages pasted into notes and labels stay whole, readable, and scrol
         const small = await state('long');
         assert.deepEqual([small.w, small.h, small.text], [300, 200, message + '!']);
     });
+});
+
+test('notes render a safe Markdown subset with links and host-validated media', windows, async t => {
+    const h = await launch({ clean: true }); t.after(() => h.dispose());
+    const dir = path.join(root, '.cache');
+    await fs.mkdir(dir, { recursive: true });
+    // A note has no terminal, so these absolute paths exercise the id-less preview payload.
+    const imageFile = path.join(dir, 'note-markdown-image.png');
+    await fs.copyFile(path.join(root, 'src', 'assets', 'icon.png'), imageFile);
+    // A real container: the preview dialog decodes it, so the happy-path title stays.
+    const clip = path.join(dir, 'note-markdown-clip.webm');
+    await fs.copyFile(path.join(__dirname, 'fixtures', 'terminal-preview.webm'), clip);
+    // Media lines sit high in the note so both stay inside the viewport.
+    const note = [
+        '# Heading', '',
+        'A **bold** word, `code`, and [a link](https://example.com/docs).', '',
+        `![Chart](${imageFile})`,
+        `![Clip](${clip})`,
+        '![Missing](notes.txt)',
+        '![Remote](https://example.com/a.png)', '',
+        '<script>alert(1)</script>', '',
+        '- one', '  - nested', '',
+        '```js', 'run();', '```',
+    ].join('\n');
+    await h.page.evaluate(text => {
+        loadWorkspace({ version: 3, name: 'Md', camera: { x: 0, y: 0, z: 1 }, cards: [], items: [
+            { id: 'md', type: 'note', x: 40, y: 40, w: 420, h: 900, text }] });
+    }, note);
+    const body = () => h.page.evaluate(() => {
+        const el = itemViews.get('md').text;
+        return {
+            raw: findItem('md').text,
+            markdown: el.classList.contains('item-markdown'),
+            heading: el.querySelector('h1')?.textContent ?? null,
+            strong: el.querySelector('strong')?.textContent ?? null,
+            inline: el.querySelector('p code')?.textContent ?? null,
+            pre: el.querySelector('pre code')?.textContent ?? null,
+            literal: el.textContent.includes('<script>alert(1)</script>'),
+            markup: el.innerHTML.includes('<script'),
+            links: [...el.querySelectorAll('a.note-link')].map(a => [a.textContent, a.getAttribute('href')]),
+            items: el.querySelectorAll('ul li').length,
+            nested: el.querySelectorAll('ul ul li').length,
+            images: [...el.querySelectorAll('img.note-image')].map(i => i.getAttribute('src') ?? ''),
+            imgCount: el.querySelectorAll('img').length,
+            chips: [...el.querySelectorAll('button.note-video')].map(b => b.textContent),
+            missing: el.textContent.includes('Missing'),
+            failure: [...el.querySelectorAll('.note-media-missing')].map(s => s.title),
+        };
+    });
+    await until(async () => {
+        const state = await body();
+        if (state.images[0]?.startsWith('data:image/png')) return true;
+        if (state.failure.length) throw Object.assign(new Error(`the image failed: ${state.failure.join('; ')}`), { terminal: true });
+        if (state.imgCount === 0) throw Object.assign(new Error('no note image was rendered'), { terminal: true });
+        return false;
+    }, 'the inline image did not load through the host');
+    const view = await body();
+    assert.equal(view.raw, note, 'the item keeps its raw Markdown source');
+    assert.equal(view.markdown, true);
+    assert.equal(view.heading, 'Heading');
+    assert.equal(view.strong, 'bold');
+    assert.equal(view.inline, 'code');
+    assert.equal(view.pre, 'run();');
+    assert.ok(view.literal && !view.markup, 'raw HTML stays literal text');
+    assert.deepEqual(view.links, [['a link', null], ['Remote', null]], 'links carry no href, and a remote image falls back to a link while web media is off');
+    assert.equal(view.items, 2);
+    assert.equal(view.nested, 1);
+    assert.ok(view.chips[0].includes('note-markdown-clip.webm'), 'a video reference becomes a play chip');
+    assert.ok(view.missing, 'a non-media reference shows its alt text');
+    await screenshot(h.page, 'note-markdown');
+    // Editing shows the raw source again.
+    await h.page.evaluate(() => startEditing('md'));
+    assert.equal(await h.page.evaluate(() => itemViews.get('md').editor.value), note);
+    await key(h.page, 'Escape');
+    await until(() => h.page.evaluate(() => editing === null), 'Editing did not finish.');
+    const center = selector => h.page.evaluate(sel => {
+        const r = itemViews.get('md').text.querySelector(sel).getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    }, selector);
+    // Clicking the inline image opens the shared preview dialog at full size.
+    const imageBox = await center('img.note-image');
+    await h.page.mouse.click(imageBox.x, imageBox.y);
+    await until(() => h.page.evaluate(() => document.querySelector('#terminal-image-dialog').open), 'clicking the note image did not open the preview');
+    assert.equal(await h.page.evaluate(() => document.querySelector('#terminal-image-path').textContent), imageFile);
+    await key(h.page, 'Escape');
+    await until(() => h.page.evaluate(() => !document.querySelector('#terminal-image-dialog').open), 'the image preview did not close');
+    // Clicking the video chip streams the clip through the host's token URL.
+    const chipBox = await center('button.note-video');
+    await h.page.mouse.click(chipBox.x, chipBox.y);
+    await until(() => h.page.evaluate(() => document.querySelector('#terminal-image-dialog video')?.src.includes('/terminal-preview-video/')), 'the note video did not open');
+    assert.equal(await h.page.evaluate(() => document.querySelector('#terminal-image-title').textContent), 'Video preview');
+    await key(h.page, 'Escape');
+    await until(() => h.page.evaluate(() => !document.querySelector('#terminal-image-dialog').open), 'the video preview did not close');
 });

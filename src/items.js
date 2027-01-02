@@ -29,6 +29,10 @@ const newId = () => crypto.randomUUID();
 // The host's validation uses the same limits.
 const TEXT_LIMIT = 10000, LONG_TEXT_LIMIT = 100000;
 const LONG_TEXT_TYPES = ['text', 'note'];
+// Notes and text labels show a Markdown subset while they are not being edited; the
+// editor always shows the raw source. markdown.js loads before this file.
+const MARKDOWN_TYPES = ['text', 'note'];
+const Markdown = window.TerminalCanvasMarkdown;
 const itemText = item => (item.text ?? '') + (item.moreText ?? '');
 const itemTextLimit = item => (LONG_TEXT_TYPES.includes(item.type) ? LONG_TEXT_LIMIT : TEXT_LIMIT);
 function setItemText(item, text) {
@@ -257,9 +261,118 @@ function renderItem(item) {
     else if (view.text && !view.editor) {
         // Moves and resizes render every frame, so long text is laid out again only when it changes.
         const text = itemText(item);
-        if (view.shownText !== text) view.text.textContent = view.shownText = text;
+        if (view.shownText !== text) showItemText(item, view, text);
     }
     placeDockGhost(item);
+}
+// markdown.js builds every element with createElement and textContent, so a note from
+// untrusted output can never inject HTML; links, images and video chips call back into
+// the host's link and preview rules.
+function showItemText(item, view, text) {
+    view.shownText = text;
+    if (!Markdown || !MARKDOWN_TYPES.includes(item.type) || !text.trim()) {
+        view.text.classList.remove('item-markdown');
+        view.text.textContent = text;
+        return;
+    }
+    view.text.classList.add('item-markdown');
+    Markdown.render(view.text, text, { link: openNoteLink, load: loadNoteMedia, image: enlargeNoteImage, video: playNoteVideo });
+}
+// A note has no terminal, so media payloads carry no `id`: remote fetches ignore the
+// directory, and local paths resolve against the app folder beside absolute and ~
+// paths. The host validates every path and URL again before reading it.
+const noteMediaPayload = src => /^https?:\/\//i.test(src) ? { imagePath: src, internet: true } : { imagePath: src };
+// Note links open like terminal links: the system browser on desktop, a noopener
+// window in the remote webview.
+function openNoteLink(event, uri) {
+    if (!event.isTrusted || event.button !== 0) return;
+    event.preventDefault();
+    if (bridge?.remote) { if (URL.canParse(uri)) window.open(new URL(uri).href, '_blank', 'noopener,noreferrer'); return; }
+    run(() => invoke('open-link', uri));
+}
+// Inline images load through the same preview rules the terminal gallery uses. Remote
+// images wait for the web-media preference, like terminal previews do; a note then
+// offers the address as a link instead of fetching it.
+function loadNoteMedia(image, src) {
+    const remote = /^https?:\/\//i.test(src);
+    if (remote && !showWebPreviewShortcuts) {
+        // The image is still being built, so the swap waits until it is attached.
+        queueMicrotask(() => {
+            if (!image.isConnected) return;
+            const link = document.createElement('a');
+            link.className = 'note-link'; link.tabIndex = 0;
+            link.textContent = image.alt || src; link.title = src;
+            const activate = event => openNoteLink(event, src);
+            // The item drag would capture the pointer and retarget the click to the item.
+            link.addEventListener('pointerdown', event => event.stopPropagation());
+            link.addEventListener('click', activate);
+            link.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate(event); } });
+            image.replaceWith(link);
+        });
+        return;
+    }
+    const request = () => invoke('open-link', noteMediaPayload(src));
+    const result = remote ? previewDownloads.get(src, request) : request();
+    result.then(data => {
+        if (!image.isConnected) return;
+        if (typeof data?.image !== 'string') throw new Error('This image could not be read.');
+        image.src = data.image;
+    }).catch(error => {
+        if (!image.isConnected) return;
+        const missing = document.createElement('span');
+        missing.className = 'note-media-missing';
+        missing.textContent = image.alt || 'Image unavailable';
+        missing.title = error?.message ?? '';
+        image.replaceWith(missing);
+    });
+}
+// Clicking a note image or video chip opens the shared preview dialog. The request
+// identity keeps a slow load from stealing the dialog after dismissal.
+async function enlargeNoteImage(event, src) {
+    if (!ready || document.querySelector('dialog[open]')) return;
+    dismissTerminalImage(false);
+    const request = terminalImageRequest = { session: undefined, path: src };
+    try {
+        const result = await invoke('open-link', noteMediaPayload(src));
+        if (terminalImageRequest !== request) return;
+        if (typeof result?.image !== 'string') throw new Error('This image could not be read.');
+        terminalImage.src = result.image;
+        try { await terminalImage.decode(); }
+        catch { throw new Error('Could not display this image. The file may be damaged.'); }
+        if (terminalImageRequest !== request) return;
+        $('#terminal-image-title').textContent = 'Image preview';
+        $('#terminal-image-path').textContent = src;
+        terminalImageDialog.append(terminalImage);
+        terminalImagePreview.hidden = true;
+        terminalImage.hidden = false;
+        terminalImageStatus.hidden = true;
+        terminalImageDialog.showModal();
+    } catch (error) {
+        if (terminalImageRequest !== request) return;
+        toast(error.message);
+    }
+}
+async function playNoteVideo(event, src) {
+    if (!ready || document.querySelector('dialog[open]')) return;
+    const request = terminalImageRequest = { session: undefined, path: src };
+    const chip = event.currentTarget;
+    if (chip) chip.disabled = true;
+    try {
+        const result = await invoke('open-link', noteMediaPayload(src));
+        if (terminalImageRequest !== request) return;
+        const content = previews.video(result.video);
+        request.content = content;
+        content.onerror = () => { if (terminalImageRequest === request) $('#terminal-image-title').textContent = 'This video codec cannot be played here.'; };
+        $('#terminal-image-title').textContent = 'Video preview';
+        $('#terminal-image-path').textContent = src;
+        terminalImageDialog.append(content);
+        terminalImageDialog.showModal();
+    } catch (error) {
+        if (terminalImageRequest !== request) return;
+        toast(error.message);
+    } finally {
+        if (chip?.isConnected) chip.disabled = false;
+    }
 }
 function renderLine(item) {
     const view = itemViews.get(item.id);

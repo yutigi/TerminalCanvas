@@ -540,7 +540,7 @@ async function boot(workspace, { initialized = true, respond, terminals = false,
     const document = Object.assign(new Element(), {
         body: new Element(),
         querySelector: selector => selector === 'dialog[open]' ? [...elements.values()].find(e => e.open) : elements.get(selector),
-        querySelectorAll: () => [], createElement: () => Object.assign(new Element(), { ownerDocument: document }), createElementNS: () => new Element(), addEventListener(type, fn) { documentListeners.set(type, fn); Element.prototype.addEventListener.call(this, type, fn); }
+        querySelectorAll: () => [], createElement: () => Object.assign(new Element(), { ownerDocument: document }), createElementNS: () => new Element(), createTextNode: text => Object.assign(new Element(), { textContent: text }), addEventListener(type, fn) { documentListeners.set(type, fn); Element.prototype.addEventListener.call(this, type, fn); }
     });
     for (const element of elements.values()) element.ownerDocument = document;
     // Most tests drag by exact pointer distances, so they start with snapping off; snapping tests pass their own storage.
@@ -1283,7 +1283,8 @@ test('board items restore beside terminals, connectors render as arrows, and the
     assert.match(head.attributes.get('d'), /Z$/, 'the arrowhead is a filled path beside the shaft');
     const end = json(context, 'linePoints(workspace.items[3]).end');
     assert.ok(head.attributes.get('transform').startsWith(`translate(${end.x} ${end.y}) rotate(`), 'the head follows the attached endpoint');
-    assert.equal(vm.runInContext('itemViews.get("note-1").text.textContent', context), 'Hello\nboard');
+    assert.equal(json(context, 'findItem("note-1").text'), 'Hello\nboard', 'the note keeps its raw Markdown source');
+    assert.equal(vm.runInContext('itemViews.get("note-1").text.children[0].children[0].textContent', context), 'Hello');
     assert.ok(Number(vm.runInContext('itemViews.get("frame").element.style.zIndex', context)) < 0, 'frames stay behind other items');
 });
 test('arrowheads follow endpoint direction, remain finite at zero length, and disappear for plain lines', async () => {
@@ -1844,7 +1845,7 @@ test('text edits are undoable, and a new item with its first text is one step', 
     assert.equal(json(context, 'boardHistory.undo.length'), 1, 'an unchanged edit records nothing');
     vm.runInContext('undo()', context);
     assert.equal(json(context, 'workspace.items[0].text'), 'Before');
-    assert.equal(vm.runInContext('itemViews.get("a").text.textContent', context), 'Before');
+    assert.equal(vm.runInContext('itemViews.get("a").text.children[0].children[0].textContent', context), 'Before');
     vm.runInContext('redo(); setTool("note")', context);
     elements.get('#viewport').dispatch('pointerdown', { clientX: 600, clientY: 300 });
     elements.get('#viewport').dispatch('pointerup', { clientX: 600, clientY: 300 });
@@ -2229,10 +2230,10 @@ test('long note text is saved in two parts, and survives copying, undo, and reop
         const [item] = json(context, 'workspaceSnapshot().items');
         assert.equal(item.text, 'x'.repeat(9999), 'older versions accept the first part, which never ends in half a character');
         assert.equal(item.text + item.moreText, long);
-        assert.equal(vm.runInContext('itemViews.get("a").text.textContent', context), long);
+        assert.ok(vm.runInContext('itemViews.get("a").text.children.length', context) >= 3, 'the long text renders its Markdown blocks');
         vm.runInContext('undo()', context);
         assert.equal(json(context, 'workspace.items[0].moreText ?? null'), null);
-        assert.equal(vm.runInContext('itemViews.get("a").text.textContent', context), 'Before');
+        assert.equal(vm.runInContext('itemViews.get("a").text.children[0].children[0].textContent', context), 'Before');
         vm.runInContext('redo(); select("a"); duplicateSelection()', context);
         assert.deepEqual(json(context, 'workspace.items.map(itemText)'), [long, long]);
         vm.runInContext('select("a"); copySelection()', context);
