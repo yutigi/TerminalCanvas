@@ -292,6 +292,26 @@ impl Announcement {
     }
 }
 
+struct BundledDemo {
+    file: &'static str,
+    metadata: &'static str,
+    bytes: &'static [u8],
+}
+
+const BUNDLED_DEMOS: &[BundledDemo] = include!(concat!(env!("OUT_DIR"), "/announcements.rs"));
+
+fn bundled_announcements() -> Vec<Announcement> {
+    BUNDLED_DEMOS
+        .iter()
+        .filter_map(|demo| {
+            let mut metadata: Value = serde_json::from_str(demo.metadata).ok()?;
+            metadata.as_object_mut()?.insert("demo".into(), json!(demo.file));
+            let announcement = serde_json::from_value::<Announcement>(metadata).ok()?;
+            announcement.valid().then_some(announcement)
+        })
+        .collect()
+}
+
 fn announcements(manifest: &Value) -> Vec<Announcement> {
     manifest["announcements"]
         .as_array()
@@ -315,6 +335,21 @@ fn github_asset(url: &Url) -> bool {
         )
 }
 
+fn demo_data_url(file: &str, bytes: &[u8]) -> Option<String> {
+    if bytes.len() > DEMO_LIMIT {
+        return None;
+    }
+    let mime = if file.ends_with(".gif") && (bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a")) {
+        "image/gif"
+    } else if file.ends_with(".png") && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else {
+        return None;
+    };
+    let base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:{mime};base64,{base64}"))
+}
+
 async fn demo_image(version: &str, file: &str) -> Option<String> {
     let mut url = Url::parse(&format!("{RELEASES}/download/v{version}/{file}")).ok()?;
     let client = crate::http::client().ok()?;
@@ -331,15 +366,7 @@ async fn demo_image(version: &str, file: &str) -> Option<String> {
             return None;
         }
         let bytes = crate::http::body(response, DEMO_LIMIT).await.ok()??;
-        let mime = if file.ends_with(".gif") && (bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a")) {
-            "image/gif"
-        } else if file.ends_with(".png") && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            "image/png"
-        } else {
-            return None;
-        };
-        let base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-        return Some(format!("data:{mime};base64,{base64}"));
+        return demo_data_url(file, &bytes);
     }
     None
 }
@@ -441,6 +468,10 @@ impl Updates {
             &status,
             self.offer.lock().unwrap_or_else(|e| e.into_inner()).as_ref(),
         )
+    }
+
+    pub fn whats_new(&self) -> Value {
+        json!({ "version": self.current, "announcements": bundled_announcements() })
     }
 
     /// Records where the check is and tells the renderer.
@@ -658,8 +689,15 @@ impl Updates {
         Ok(())
     }
 
-    /// Only load media named by the update currently on offer, on explicit request.
+    /// Load only bundled demos or media named by the update currently on offer.
     pub async fn demo(&self, version: &str, file: &str) -> Result<String, String> {
+        if version == self.current {
+            return BUNDLED_DEMOS
+                .iter()
+                .find(|demo| demo.file == file)
+                .and_then(|demo| demo_data_url(demo.file, demo.bytes))
+                .ok_or_else(|| "This bundled demo is unavailable.".into());
+        }
         let offered = self
             .offer
             .lock()

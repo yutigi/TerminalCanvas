@@ -603,6 +603,7 @@ button.card-title{min-width:0;padding:0;text-align:left;color:inherit;cursor:tex
 .update-announcement-body ul { margin: 12px 0; padding-left: 18px; line-height: 1.5; }
 .update-announcement-body li + li { margin-top: 6px; }
 .update-announcement-actions { justify-content: flex-end; border-top: 1px solid var(--line); }
+.update-announcement-actions[hidden] { display: none; }
 .update-demo { margin: 12px 0; }
 .update-demo + .update-demo { border-top: 1px solid var(--line); padding-top: 12px; }
 .update-demo h3 { font-size: 12px; margin: 0 0 4px; }

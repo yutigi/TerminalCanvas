@@ -4146,6 +4146,50 @@ test('a failed install is reported and the app stays open', async () => {
 
 const updateStatus = (state, extra = {}) => ({ type: 'update', current: '0.1.0', status: { state, ...extra }, update: null });
 
+test('What’s new reopens bundled demos with update checks turned off', async () => {
+    const workspace = createWorkspace();
+    const respond = action => {
+        if (action === 'initialize') return {
+            workspace, profiles: PROFILES, platform: 'darwin', home: '',
+            whatsNew: {
+                version: '0.1.0',
+                announcements: [{ title: 'Previews', summary: 'Click a path.', caption: 'Preview demo', demo: 'previews.gif' }]
+            }
+        };
+        if (action === 'update-demo') return 'data:image/gif;base64,R0lGODlh';
+    };
+    const { elements, document, event, calls } = await boot(workspace, { respond });
+    const button = elements.get('#update');
+    const panel = elements.get('#update-announcement');
+    const title = elements.get('#update-announcement-title');
+    event(updateStatus('off'));
+    assert.equal(button.hidden, false);
+    assert.equal(button.disabled, false);
+    assert.match(button.innerHTML, /What’s new/);
+    assert.equal(panel.hidden, true);
+    button.click();
+    assert.equal(panel.hidden, false);
+    assert.equal(document.activeElement, title);
+    assert.equal(elements.get('#update-announcement-actions').hidden, true);
+    const demo = elements.get('#update-announcement-demos').children[0];
+    const actions = demo.children[3].children;
+    assert.equal(actions.length, 1);
+    actions[0].click();
+    await settle();
+    assert.equal(demo.children[2].src, 'data:image/gif;base64,R0lGODlh');
+    assert.deepEqual(structuredClone(calls.slice(1)), [
+        { action: 'update-demo', payload: { version: '0.1.0', file: 'previews.gif' } }
+    ]);
+    event(updateStatus('up-to-date'));
+    assert.equal(panel.hidden, false);
+    elements.get('#update-announcement-later').click();
+    button.click();
+    assert.equal(panel.hidden, false);
+    event(offer());
+    assert.equal(title.textContent, 'What’s new in 0.2.0');
+    assert.equal(elements.get('#update-announcement-actions').hidden, false);
+});
+
 test('checking for updates from Settings shows that it is checking, then that the app is up to date', async () => {
     const respond = action => action === 'update-check' ? updateStatus('checking') : undefined;
     const { elements, event, calls } = await boot(createWorkspace(), { respond });

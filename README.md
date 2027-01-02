@@ -877,6 +877,8 @@ When a newer release is ready, **What’s new** shows its version, highlights an
 
 Debug, test, and E2E builds never check for updates. To turn checks off in a release build, set `TERMINAL_CANVAS_DISABLE_UPDATES=1`. The sidebar shows the running version.
 
+Click **What’s new** in the workspace header to open the bundled feature demos, including in source builds and offline. When a newer release is ready, **Update available** opens its release highlights and update actions.
+
 Every updater package is signed with the key whose public half is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`. The app rejects any package that this key didn't sign, or that was signed for a different version than `latest.json` announces (`requireSignedVersion`). The private key must never be committed. Store it as the `TAURI_SIGNING_PRIVATE_KEY` repository secret, and add `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has a password. If the key is lost, installed copies can't update automatically: publish a new public key in a release that users install by hand.
 
 ### Publishing
