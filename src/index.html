@@ -339,13 +339,15 @@
             <h2 id="preview-options-title">Terminal previews</h2>
             <button type="button" data-close class="icon-button" aria-label="Close preview settings" data-icon="x"></button>
         </div>
-        <p class="field-hint">Choose where preview shortcuts appear in each terminal.</p>
+        <p class="field-hint">Choose how preview shortcuts appear in each terminal.</p>
         <div class="preview-choices" role="group" aria-label="Preview layout">
             <button type="button" id="preview-smart"><span><i></i><i></i><i></i></span>Smart<small>Near the path</small></button>
             <button type="button" id="preview-strip"><span><i></i><i></i><i></i></span>Filmstrip<small>Along one edge</small></button>
             <button type="button" id="preview-rail"><span><i></i><i></i><i></i></span>Side rail<small>Vertical stack</small></button>
             <button type="button" id="preview-spotlight"><span><i></i><i></i><i></i></span>Spotlight<small>Latest file first</small></button>
         </div>
+        <label class="preview-network"><input type="checkbox" id="preview-thumbnails">Show thumbnails of local images</label>
+        <p class="field-hint">Reads an image from this computer when a terminal shows its path or a link to it. Turn this off to read files only when you click.</p>
         <label class="preview-network"><input type="checkbox" id="preview-internet">Include web media shortcuts</label>
         <p class="field-hint">Opening a web media preview contacts the website and reveals your IP address.</p>
         <div class="dialog-footer"><button type="button" class="button primary" data-close>Done</button></div>
