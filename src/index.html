@@ -35,44 +35,42 @@
 </head>
 <body>
     <aside class="sidebar" id="sidebar" aria-label="Workspace sidebar">
-        <div class="brand"><img src="./assets/logo.svg" alt=""><span>terminal<span class="brand-light">canvas</span></span><span class="version">ALPHA</span></div>
-        <div class="workspace-badge"><span class="workspace-mark">TC</span><div>Personal workspace<small><i class="status-dot"></i> Local on this device</small></div></div>
-        <button id="workspace-toggle" class="section-label section-disclosure workspace-disclosure" aria-expanded="true" aria-controls="workspace-section">WORKSPACE</button>
-        <div id="workspace-section" class="sidebar-section">
-            <button class="nav-item active" id="canvas-nav"><span data-icon="canvas"></span>Your canvas<span class="badge" id="card-count">0</span></button>
-            <div class="canvas-manager" role="group" aria-label="Manage canvases">
-                <label for="canvas-list">Canvas</label><select id="canvas-list" aria-label="Current canvas" title="Previous / next canvas: Ctrl+Shift+PageUp / PageDown"></select>
-                <div class="canvas-controls">
-                    <button id="canvas-add" class="icon-button" title="New canvas (Ctrl+Shift+K)" aria-label="New canvas" data-icon="plus"></button>
-                    <button id="canvas-rename" class="icon-button" title="Rename canvas (Ctrl+Shift+R)" aria-label="Rename canvas" data-icon="type"></button>
-                    <button id="canvas-earlier" class="icon-button" title="Move canvas earlier (Ctrl+Alt+Shift+PageUp)" aria-label="Move canvas earlier">↑</button>
-                    <button id="canvas-later" class="icon-button" title="Move canvas later (Ctrl+Alt+Shift+PageDown)" aria-label="Move canvas later">↓</button>
-                    <button id="canvas-delete" class="icon-button" title="Delete canvas (Ctrl+Shift+Delete)" aria-label="Delete canvas" data-icon="trash"></button>
-                </div>
-                <span id="canvas-activity" class="canvas-activity" role="status" hidden></span>
+        <button id="workspace-toggle" class="sidebar-workspace" aria-haspopup="menu" aria-expanded="false" aria-controls="workspace-menu" title="Open, export, or clean up this workspace">
+            <img src="./assets/logo.svg" alt="">
+            <span class="sidebar-workspace-text"><span id="sidebar-workspace-name">My AI workspace</span><small>Terminal Canvas <span id="app-version">v0.2.0</span></small></span>
+            <span data-icon="chevron-down"></span>
+        </button>
+        <div id="workspace-menu" class="sidebar-menu" role="menu" aria-labelledby="sidebar-workspace-name" hidden>
+            <button id="open-workspace" role="menuitem" tabindex="-1"><span data-icon="folder"></span>Open workspace<kbd>Ctrl O</kbd></button>
+            <button id="new-workspace" role="menuitem" tabindex="-1"><span data-icon="file-plus"></span>New workspace</button>
+            <button id="export-workspace" role="menuitem" tabindex="-1" title="Save a copy with images embedded so it works on another computer"><span data-icon="package"></span>Export portable copy</button>
+            <button id="clean-images" role="menuitem" tabindex="-1" title="Delete stored images that this workspace no longer uses"><span data-icon="image"></span>Clean up images</button>
+        </div>
+        <div class="sidebar-launch">
+            <button id="sidebar-new-terminal" title="New terminal (Ctrl+Shift+N)"><span data-icon="plus"></span>New terminal</button>
+            <button id="profiles-toggle" title="Choose what to launch" aria-label="Choose what to launch" aria-haspopup="menu" aria-expanded="false" aria-controls="profile-list"><span data-icon="chevron-down"></span></button>
+        </div>
+        <div id="profile-list" class="sidebar-menu" role="menu" aria-label="Launch a terminal" hidden></div>
+        <label class="search"><span data-icon="search"></span><input id="search" placeholder="Find on any canvas" aria-label="Find a terminal on any canvas"><kbd>/</kbd></label>
+        <div class="canvas-manager" role="group" aria-label="Canvases">
+            <div class="outline-heading"><span title="Previous / next canvas: Ctrl+Shift+PageUp / PageDown">Canvases</span><button id="canvas-add" class="icon-button" title="New canvas (Ctrl+Shift+K)" aria-label="New canvas" data-icon="plus"></button></div>
+            <div id="outline" class="outline"></div>
+            <div id="canvas-actions" class="sidebar-menu" role="menu" aria-label="Current canvas" hidden>
+                <button id="canvas-rename" role="menuitem" tabindex="-1" title="Ctrl+Shift+R"><span data-icon="pencil"></span>Rename canvas</button>
+                <button id="canvas-earlier" role="menuitem" tabindex="-1" title="Ctrl+Alt+Shift+PageUp"><span data-icon="arrow-up"></span>Move earlier</button>
+                <button id="canvas-later" role="menuitem" tabindex="-1" title="Ctrl+Alt+Shift+PageDown"><span data-icon="arrow-down"></span>Move later</button>
+                <div class="sidebar-menu-separator" role="separator"></div>
+                <button id="canvas-delete" role="menuitem" tabindex="-1" title="Ctrl+Shift+Delete"><span data-icon="trash"></span>Delete canvas</button>
             </div>
-            <button class="nav-item" id="open-workspace"><span data-icon="folder"></span>Open workspace<kbd>⌃ O</kbd></button>
-            <button class="nav-item" id="new-workspace"><span data-icon="plus"></span>New workspace</button>
-            <button class="nav-item" id="export-workspace" title="Save a copy with images embedded so it works on another computer"><span data-icon="package"></span>Export portable copy</button>
-            <button class="nav-item" id="clean-images" title="Delete stored images that this workspace no longer uses"><span data-icon="trash"></span>Clean up images</button>
-        </div>
-        <button id="profiles-toggle" class="section-heading section-disclosure" aria-expanded="true" aria-controls="profile-list"><span class="section-label">LAUNCH A TERMINAL</span><span class="tiny-label disclosure-mark" aria-hidden="true">⌄</span></button>
-        <div id="profile-list" class="profile-list"></div>
-        <div class="section-heading terminal-heading terminal-heading-row">
-            <button id="outline-toggle" class="section-disclosure" aria-expanded="true" aria-controls="outline-section"><span class="section-label">ON THIS CANVAS</span><span id="outline-count" class="tiny-label">00</span></button>
-            <button id="find-terminal" class="icon-button" aria-label="Find terminal" aria-haspopup="dialog" aria-controls="terminal-switcher" aria-keyshortcuts="Control+Shift+P Meta+Shift+P" title="Find terminal (Ctrl+Shift+P / Command+Shift+P)"><span data-icon="search"></span></button>
-        </div>
-        <div id="outline-section" class="sidebar-section">
-            <label class="search"><span data-icon="search"></span><input id="search" placeholder="Find on this canvas…" aria-label="Find a terminal on this canvas"><kbd>/</kbd></label>
-            <div id="outline" class="outline"><p class="outline-empty">Your terminals will appear here.</p></div>
+            <span id="canvas-activity" class="canvas-activity" role="status" hidden></span>
         </div>
         <div class="sidebar-bottom">
-            <button class="nav-item" id="remote-settings" hidden>Browser access · Off</button>
             <small id="remote-address" hidden></small>
-            <button class="nav-item" id="ssh-remote" aria-haspopup="dialog" aria-controls="ssh-dialog" hidden>Connect over SSH</button>
-            <button id="plugins" class="plugin-card"><span class="plugin-symbol" data-icon="puzzle"></span><span>Website cards<small>Live pages beside your terminals</small></span><span data-icon="arrow-up-right"></span></button>
-            <button class="nav-item" id="help"><span data-icon="help"></span>Guide & shortcuts<span data-icon="arrow-up-right"></span></button>
-            <div class="local-label"><i class="status-dot"></i>No cloud workspace sync<span id="app-version">v0.2.0</span></div>
+            <div class="sidebar-links">
+                <button id="remote-settings" hidden><span data-icon="globe"></span>Browser</button>
+                <button id="ssh-remote" title="Connect over SSH" aria-label="Connect over SSH" aria-haspopup="dialog" aria-controls="ssh-dialog" hidden><span data-icon="monitor"></span>SSH</button>
+                <button id="help" title="Guide &amp; shortcuts" aria-label="Guide and shortcuts"><span data-icon="help"></span>Guide</button>
+            </div>
         </div>
     </aside>
     <dialog id="ssh-dialog" aria-labelledby="ssh-title">

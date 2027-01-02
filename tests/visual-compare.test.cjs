@@ -2,8 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { compare } = require('./visual/compare.cjs');
 const config = require('./visual/reference.json');
-// Small fixtures isolate the switcher/account additions; canvas movement is covered separately below.
-const intended = { common: { added: config.intended.common.added.filter(selector => selector === '#find-terminal[0]') }, card: config.intended.card, launch: config.intended.launch };
+// Small fixtures isolate one sidebar control and the account additions; the full list is covered separately below.
+const isSidebar = selector => selector.includes('.sidebar-workspace ~ * ');
+const intended = { common: { added: config.intended.common.added.filter(selector => selector === '#sidebar-new-terminal[0]') },
+    card: { ...config.intended.card, added: config.intended.card.added.filter(selector => !isSidebar(selector)) }, launch: config.intended.launch };
 
 const control = rect => ({ rect, background: 'rgb(0, 0, 0)', color: 'rgb(255, 255, 255)', icons: [] });
 const report = elements => ({ scenes: { '1000x680-card': { width: 1000, height: 680, elements } } });
@@ -17,7 +19,7 @@ test('intended layout changes are accepted exactly as listed', () => {
         '.card-account-icon[0]': control([334, 15, 26, 26]),
         '.card-actions [data-action="style"][0]': control([363, 15, 26, 26]),
         '.card-actions [data-action="pin"][0]': control([392, 15, 26, 26]),
-        '#find-terminal[0]': control([180, 100, 26, 26]),
+        '#sidebar-new-terminal[0]': control([180, 100, 26, 26]),
     });
     assert.deepEqual(compare(before, after, 1.5, { intended }), []);
     // Without the listed changes, the same capture fails as before.
@@ -31,10 +33,10 @@ test('changes beyond the listed ones still fail', () => {
         '.card-account-icon[0]': control([334, 15, 26, 26]),
         '.card-actions [data-action="style"][0]': control([363, 15, 26, 26]),
         '.card-actions [data-action="pin"][0]': control([392, 15, 26, 26]),
-        '#find-terminal[0]': control([180, 100, 26, 26]),
+        '#sidebar-new-terminal[0]': control([180, 100, 26, 26]),
     });
     assert.match(compare(before, wider, 1.5, { intended }).join('\n'), /card-title\[0\] bounds/);
-    const missing = report({ '.card-title[0]': control([100, 19, 213, 16]), '.icon-button[0]': control([421, 15, 26, 26]), '#find-terminal[0]': control([180, 100, 26, 26]) });
+    const missing = report({ '.card-title[0]': control([100, 19, 213, 16]), '.icon-button[0]': control([421, 15, 26, 26]), '#sidebar-new-terminal[0]': control([180, 100, 26, 26]) });
     assert.throws(() => compare(before, missing, 1.5, { intended }), /intended control \.card-account-icon\[0\] is missing/);
     const extra = report({
         '.card-title[0]': control([100, 19, 213, 16]),
@@ -42,7 +44,7 @@ test('changes beyond the listed ones still fail', () => {
         '.card-account-icon[0]': control([334, 15, 26, 26]),
         '.card-actions [data-action="style"][0]': control([363, 15, 26, 26]),
         '.card-actions [data-action="pin"][0]': control([392, 15, 26, 26]),
-        '#find-terminal[0]': control([180, 100, 26, 26]),
+        '#sidebar-new-terminal[0]': control([180, 100, 26, 26]),
         '.icon-button[1]': control([480, 15, 26, 26]),
     });
     assert.throws(() => compare(before, extra, 1.5, { intended }), /visible controls/);
@@ -61,7 +63,7 @@ test('the automatic-title hint moves existing launch controls and their icons wi
         '.dialog-heading[0]': { ...control([280, 40, 440, 40]), icons: [[290, 50, 21, 21]] },
         '.field-hint:not(#automatic-title-hint)[0]': control([280, 540, 440, 16]),
         '#automatic-title-hint[0]': control([280, 350, 440, 32]),
-        '#find-terminal[0]': control([180, 100, 26, 26]),
+        '#sidebar-new-terminal[0]': control([180, 100, 26, 26]),
         '#save[0]': control([800, 10, 40, 30]),
     });
     assert.deepEqual(compare(before, after, 1.5, { intended }), []);
@@ -117,11 +119,10 @@ test('the wider sidebar toggle still checks the board icon geometry', () => {
 });
 
 test('an icon that a longer text moves is accepted only by the listed offset', () => {
-    const selector = '.plugin-card[0]';
+    const selector = '.top-actions[0]';
     const legacy = report({ [selector]: { ...control([17, 680, 215, 55]), icons: [[28, 699, 17, 17], [190.5, 699, 17, 17]] } });
     const current = report({ [selector]: { ...control([17, 756, 215, 55]), icons: [[28, 775, 17, 17], [195.3, 775, 17, 17]] } });
-    const { resized, icons } = config.intended.common;
-    const changes = { common: { resized: { [selector]: resized[selector] }, icons: { [selector]: icons[selector] } } };
+    const changes = { common: { resized: { [selector]: [0, 76, 0, 0] }, icons: { [selector]: { 1: [4.75, 0] } } } };
     assert.deepEqual(compare(legacy, current, config.legacyTolerance, { intended: changes }), []);
     assert.match(compare(legacy, current, config.legacyTolerance, { intended: { common: { resized: changes.common.resized } } }).join('\n'), /icon 1/);
     for (const [icon, axis] of [[0, 0], [1, 0], [1, 1], [1, 2]]) {
@@ -131,12 +132,12 @@ test('an icon that a longer text moves is accepted only by the listed offset', (
     }
 });
 
-test('every scene requires Find terminal and still checks existing controls and engine parity', () => {
+test('every scene requires the sidebar controls and still checks existing controls and engine parity', () => {
     for (const scene of config.scenes) {
         const key = `1000x680-${scene}`;
         const old = { scenes: { [key]: { width: 1000, height: 680, elements: { '#search[0]': control([48, 555, 135, 14]) } } } };
         const current = structuredClone(old);
-        current.scenes[key].elements['#find-terminal[0]'] = control([180, 520, 26, 26]);
+        current.scenes[key].elements['#sidebar-new-terminal[0]'] = control([180, 520, 26, 26]);
         if (scene === 'launch') current.scenes[key].elements['#automatic-title-hint[0]'] = control([280, 350, 440, 32]);
         if (scene === 'card') current.scenes[key].elements['.card-account-icon[0]'] = control([421, 15, 26, 26]);
         if (scene === 'card') current.scenes[key].elements['.card-actions [data-action="pin"][0]'] = control([392, 15, 26, 26]);
@@ -145,8 +146,8 @@ test('every scene requires Find terminal and still checks existing controls and 
         assert.throws(() => compare(old, old, 1.5, { intended }), /intended control .* is missing/);
         const moved = structuredClone(current); moved.scenes[key].elements['#search[0]'].rect[1] += 14;
         assert.match(compare(old, moved, 1.5, { intended }).join('\n'), /#search\[0\] bounds/);
-        const webkit = structuredClone(current); webkit.scenes[key].elements['#find-terminal[0]'].rect[2] += 2;
-        assert.match(compare(current, webkit, .5).join('\n'), /#find-terminal\[0\] bounds/);
+        const webkit = structuredClone(current); webkit.scenes[key].elements['#sidebar-new-terminal[0]'].rect[2] += 2;
+        assert.match(compare(current, webkit, .5).join('\n'), /#sidebar-new-terminal\[0\] bounds/);
     }
 });
 
@@ -156,7 +157,6 @@ test('combined canvas and automatic-title controls are required in every scene',
         const key = `1000x680-${scene}`;
         const old = { scenes: { [key]: { width: 1000, height: 680, elements: { '#search[0]': control([48, 400, 135, 14]) } } } };
         const current = structuredClone(old);
-        current.scenes[key].elements['#search[0]'].rect[1] += 76;
         const added = [...config.intended.common.added, ...(config.intended[scene]?.added || [])];
         for (const selector of added) current.scenes[key].elements[selector] = control([20, 50, 26, 26]);
         assert.deepEqual(compare(old, current, 1.5, { intended: config.intended }), []);

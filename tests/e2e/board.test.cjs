@@ -23,7 +23,7 @@ test('WebView2 arrow pixels preserve plain, colored, and selected lines in force
     const normal = await capture('normal');
     assert.deepEqual(arrowPaintFailures(normal, 'WebView2 normal'), []);
     await h.page.evaluate(() => {
-        const hidden = document.createElement('button'); hidden.className = 'nav-item'; hidden.hidden = true;
+        const hidden = document.createElement('button'); hidden.hidden = true;
         document.querySelector('#help').before(hidden);
     });
     const withHidden = await h.page.evaluate(() => window.captureLayout('board'));

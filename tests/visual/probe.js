@@ -54,9 +54,13 @@ window.captureLayout = async function (scene) {
     await new Promise(resolve => setTimeout(resolve, 100));
     const boardIcon = '.board-heading > .board-icon';
     const selectors = [
-        '.sidebar', '.brand', '.workspace-badge', '.section-label', '.nav-item',
-        '#profile-list', '.profile-button', '.search', '#search', '#outline',
-        '.sidebar-bottom', '.plugin-card', '.local-label', '.topbar', '.board-heading', boardIcon,
+        '.sidebar',
+        // The sidebar was redesigned since the reference. Its box must still match; what is in it has new
+        // identities, compared between current engines only. `.sidebar-workspace ~` leaves out the old search field.
+        '.sidebar-workspace', '.sidebar-workspace img', '#sidebar-workspace-name', '.sidebar-workspace small', '.sidebar-launch', '#sidebar-new-terminal', '#profiles-toggle',
+        '.sidebar-workspace ~ .search', '.sidebar-workspace ~ .search input', '.outline-heading', '#canvas-add', '.outline-canvas-row', '.outline-fold', '.outline-canvas-open', '.outline-count',
+        '.outline-canvas-actions', '.outline-terminals', '.sidebar-workspace ~ * .outline-item', '.sidebar-workspace ~ * .outline-item .profile-mark', '.sidebar-workspace ~ * .outline-item .state-dot', '.sidebar-links', '.sidebar-links button',
+        '.topbar', '.board-heading', boardIcon,
         '.breadcrumb', '#workspace-name', '.top-actions', '#save-state', '#save',
         '#add-terminal', '.canvas-bar', '.bar-actions button', '#viewport',
         '.empty-eyebrow', '.empty-state h1', '.empty-state > p', '#empty-add',
@@ -66,10 +70,9 @@ window.captureLayout = async function (scene) {
         '.dialog-heading', '.eyebrow', 'h2', '.dialog-description', '.field-label',
         '#profile', '#terminal-title', '#cwd', '#command', '#browse-folder',
         // Give the new hint its own identity so the original command hint keeps a stable index.
-        '.field-hint:not(#automatic-title-hint)', '#automatic-title-hint', '.dialog-footer', '.dialog-footer button', '.icon-button', '#find-terminal',
+        '.field-hint:not(#automatic-title-hint)', '#automatic-title-hint', '.dialog-footer', '.dialog-footer button', '.icon-button',
         '.terminal-card', '.card-header', '.card-title', '.card-directory', '.card-account-icon', '.card-actions [data-action="pin"]', '.card-actions [data-action="style"]',
         '.terminal-placeholder .button', '.minimap', '.canvas-item',
-        '.canvas-manager', '#canvas-list', '#canvas-add', '#canvas-rename', '#canvas-earlier', '#canvas-later', '#canvas-delete',
         '#canvas-tabs', '#canvas-tab-add', '#canvas-tile',
         '#workspace-theme', '#website-tool',
     ];
@@ -79,7 +82,7 @@ window.captureLayout = async function (scene) {
         // Hidden controls do not shift visible identities; new actions use stable IDs.
         let index = 0;
         document.querySelectorAll(selector).forEach(element => {
-            if (selector === '.icon-button' && (element.closest('.canvas-controls, .canvas-caption') || element.id === 'find-terminal' || ['pin', 'style'].includes(element.dataset.action))) return;
+            if (selector === '.icon-button' && (element.closest('.sidebar, .canvas-caption') || ['pin', 'style'].includes(element.dataset.action))) return;
             // The toolbar's move and hide tab hangs outside its box and leaves the creation tools in place. Add website is measured on its own.
             if (selector === '.create-toolbar button' && (element.closest('.toolbar-tab') || element.id === 'website-tool')) return;
             const style = getComputedStyle(element);

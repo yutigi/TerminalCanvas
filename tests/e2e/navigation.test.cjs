@@ -97,13 +97,32 @@ test('native Ctrl+Alt+Shift+arrow keys move typing between terminals, select on 
     assert.equal(hasOutputLine(await h.output(right.id), 'NAV_FOCUS_OK'), false);
 });
 
+test('the sidebar shows the longest terminal titles whole and keeps short ones compact', windows, async t => {
+    const h = await launch({ clean: true }); t.after(() => h.dispose());
+    const sentence = 'Investigate why the native interrupt does not return PowerShell to its prompt on this old machine ok'.padEnd(100, '.');
+    const folder = 'D:\\Projects\\terminal-canvas\\src-tauri\\target\\debug\\build\\'.padEnd(100, 'release-notes-');
+    await fixtureScene(h.page, [{ title: 'npm run dev' }, { title: sentence }, { title: folder }]);
+    for (const narrow of [false, true]) {
+        // The narrower sidebar of a small window leaves the least room.
+        if (narrow) await h.page.addStyleTag({ content: ':root{--sidebar:222px!important}' });
+        const rows = await h.page.evaluate(() => [...document.querySelectorAll('.outline-item')].map(row => {
+            const label = row.querySelector('.label');
+            return { text: label.textContent, height: row.offsetHeight, clipped: label.scrollHeight > label.clientHeight || label.scrollWidth > label.clientWidth };
+        }));
+        assert.deepEqual(rows.map(row => row.text), ['npm run dev', sentence, folder]);
+        assert.deepEqual(rows.map(row => row.clipped), [false, false, false], JSON.stringify(rows));
+        assert.equal(rows[0].height, 24);
+        assert.equal(await h.page.evaluate(() => $('#outline').scrollWidth > $('#outline').clientWidth), false);
+    }
+});
+
 test('native terminal switcher isolates shell keys, restores focus, and reveals duplicate titles without typing', windows, async t => {
     const h = await launch({ clean: true }); t.after(() => h.dispose());
     const left = await startTerminal(h.page, { title: 'Same title', x: 0, y: 0 });
     const right = await startTerminal(h.page, { title: 'Same title', x: 2400, y: 0 });
     await h.page.evaluate(id => {
         setFocus(null); workspace.camera = { x: 120, y: 60, z: .65 }; renderCamera(); select(id);
-        $('#outline-toggle').click(); setSidebarCollapsed(true);
+        document.querySelector('.outline-fold').click(); setSidebarCollapsed(true);
     }, left.id);
     const query = h.page.locator('#switcher-query'), dialog = h.page.locator('#terminal-switcher');
     await h.page.locator('#viewport').click({ button: 'right', position: { x: 80, y: 120 } });
@@ -129,9 +148,9 @@ test('native terminal switcher isolates shell keys, restores focus, and reveals 
     await until(async () => hasOutputLine(await h.output(left.id), 'SWITCHER_RESTORED_OK'), 'Cancellation did not restore shell input.');
     assert.equal((await h.output()).includes('SWITCHER_QUERY_MUST_STAY_LOCAL'), false, 'query keystrokes leaked to a PTY');
     await h.page.evaluate(() => setSidebarCollapsed(false));
-    assert.equal(await h.page.locator('#outline-section').isVisible(), false);
-    await h.page.locator('#find-terminal').click();
-    assert.equal(await dialog.evaluate(node => node.open), true, 'Find terminal stays available beside the collapsed section');
+    assert.equal(await h.page.locator('.outline-terminals').isVisible(), false, 'the canvas is still folded');
+    await key(h.page, 'Control+Shift+p');
+    assert.equal(await dialog.evaluate(node => node.open), true);
     await h.page.keyboard.type('same title');
     await key(h.page, 'ArrowDown');
     assert.equal(await query.getAttribute('aria-activedescendant'), `switcher-option-${right.id}`);

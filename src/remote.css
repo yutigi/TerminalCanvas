@@ -1,6 +1,6 @@
 /* Browser access styling is isolated from the established desktop layout. */
-.remote-running { color: #c8ecb5; background: #303b2b; }
-#remote-address { display: block; padding: 0 10px 8px; color: #a7bb9b; font: 10px/1.5 Consolas, monospace; overflow-wrap: anywhere; }
+.sidebar-links .remote-running { color: var(--side-active-text); background: var(--side-active); }
+#remote-address { display: block; padding: 0 8px 6px; color: var(--side-row); font-size: 11px; line-height: 16px; white-space: pre-line; overflow-wrap: anywhere; }
 #remote-dialog, #remote-limitations { width: 580px; }
 #remote-control-token, #remote-view-token { font-family: Consolas, monospace; }
 #ssh-dialog { width: 500px; }
@@ -16,12 +16,11 @@
 #pair-error { color: #eea39a; }
 .remote-client #browse-folder { display: none !important; }
 .remote-client.remote-controller .footer-toggle { display: inline-flex; }
-.remote-client:not(.remote-controller) :is(.create-toolbar, #style-toolbar, .card-resize, .canvas-controls,
-    .card-account, #settings, #open-workspace, #new-workspace, #save, #export-workspace, #clean-images,
+.remote-client:not(.remote-controller) :is(.create-toolbar, #style-toolbar, .card-resize, #canvas-add, .outline-canvas-actions,
+    .card-account, #settings, #save, .sidebar-launch,
     #arrange, #undo, #redo, #canvas-tab-add, #terminal-stack, label[for="workspace-theme"]) { display: none !important; }
 .remote-client:not(.remote-controller) .card-actions button:not([data-action="focus"]),
 .remote-client:not(.remote-controller) .terminal-placeholder button,
-.remote-client:not(.remote-controller) #profile-list,
 .remote-client:not(.remote-controller) #add-terminal,
 .remote-client:not(.remote-controller) #empty-add { display: none !important; }
 .remote-client:not(.remote-controller) :is(.canvas-item, .line-hit) { pointer-events: none; }
