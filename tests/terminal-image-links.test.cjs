@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Terminal } = require('@xterm/xterm');
-const { references, webReferences, linksForLine, visibleImages, galleryBounds } = require('../src/terminal-image-links.js');
+const { references, webReferences, linksForLine, visibleImages, galleryBounds, localImage, fileName } = require('../src/terminal-image-links.js');
 
 test('session output links local image paths and skips URLs and non-image filenames', () => {
     const text = 'Saved /tmp/project files/screenshot.png and `C:\\Work folder\\chart.JPEG`. '
@@ -80,6 +80,43 @@ test('automatic previews deduplicate local rasters and ignore web links and Mark
     ]);
     await new Promise(resolve => terminal.write('\r\n1.png 2.png 3.png 4.png 5.png 6.png 7.png', resolve));
     assert.deepEqual(visibleImages(terminal).map(item => item.path), ['2.png', '3.png', '4.png', '5.png', '6.png', '7.png']);
+});
+
+test('a label over a hidden file link is previewed, as Codex prints generated images', async t => {
+    const terminal = new Terminal({ cols: 60, rows: 10 });
+    t.after(() => terminal.dispose());
+    const link = (uri, label) => `\x1b]8;;${uri}\x07${label}\x1b]8;;\x07`;
+    const show = async text => {
+        await new Promise(resolve => terminal.write('\x1bc' + text, resolve));
+        return visibleImages(terminal);
+    };
+    const till = 'file:///D:/work/a%20pose/till.png', plant = 'file:///D:/work/plant.webp';
+    assert.deepEqual(await show(`  ${link(till, 'Generated image')}\r\n- ${link(plant, '圖 Plant')} and ${link('file:///tmp/notes.txt', 'notes')}`),
+        [{ path: till, row: 0 }, { path: plant, row: 1 }]);
+    assert.deepEqual(await show(link(till, 'A label that is long enough to wrap onto the next terminal row')), [{ path: till, row: 1 }]);
+
+    // A printed path and a link to the same file are one image, in either order.
+    assert.deepEqual(await show(`Viewed D:\\work\\a pose\\till.png\r\n${link(till, 'Till')}`), [{ path: till, row: 1 }]);
+    assert.deepEqual(await show(`${link(till, 'Till')}\r\nViewed d:\\work\\a pose\\till.png`), [{ path: 'd:\\work\\a pose\\till.png', row: 1 }]);
+    await show(`${link(till, 'Till')}\r\n./till.png`);
+    assert.deepEqual(visibleImages(terminal, false, 'D:\\work\\a pose\\'), [{ path: './till.png', row: 1 }]);
+    assert.deepEqual(visibleImages(terminal, false, 'D:\\work'), [{ path: till, row: 0 }, { path: './till.png', row: 1 }]);
+    // The address is what opens, whatever file name its label shows.
+    assert.deepEqual(await show(`${link(till, 'other.png')} beside.png`), [{ path: till, row: 0 }, { path: 'beside.png', row: 0 }]);
+    assert.deepEqual(await show(link('https://example.com/chart.png', 'chart.png')), []);
+    assert.deepEqual(visibleImages(terminal, true), [{ path: 'https://example.com/chart.png', row: 0 }]);
+    // Other machines are never read, and redrawn text leaves no link behind.
+    assert.deepEqual(await show(link('file://server/share/chart.png', 'Chart')), []);
+    assert.deepEqual(await show(`${link(till, 'Till')}\r\x1b[2KDone`), []);
+});
+
+test('only local images qualify for thumbnails, and labels are readable file names', () => {
+    for (const path of ['a.png', 'C:\\b.JPEG', '~/c.gif', 'file:///tmp/d.webp']) assert.equal(localImage(path), true, path);
+    for (const path of ['https://e.com/a.png', 'file://server/a.png', 'notes.md', 'clip.mp4']) assert.equal(localImage(path), false, path);
+    assert.equal(fileName('file:///D:/a%20pose/till%20%E5%9C%96.png'), 'till 圖.png');
+    assert.equal(fileName('D:\\shots\\take #1.png'), 'take #1.png');
+    assert.equal(fileName('https://e.com/a.png?width=9#x'), 'a.png');
+    assert.equal(fileName('file:///D:/100%.png'), '100%.png');
 });
 
 test('gallery fits beside short lines and keeps the prompt clear on a full terminal', async t => {

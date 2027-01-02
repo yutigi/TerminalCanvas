@@ -61,7 +61,20 @@
         clip.load();
     }
 
-    const previews = { downloadCache, markdown, video, release };
+    // Keep a small copy of an image, not its full-sized frame.
+    async function thumbnail(data) {
+        const source = new Image();
+        source.src = data;
+        await source.decode();
+        const scale = Math.min(1, 800 / source.naturalWidth, 600 / source.naturalHeight);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(scale * source.naturalWidth));
+        canvas.height = Math.max(1, Math.round(scale * source.naturalHeight));
+        canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+        return canvas;
+    }
+
+    const previews = { downloadCache, markdown, video, release, thumbnail };
     if (typeof module !== 'undefined' && module.exports) module.exports = previews;
     else root.TerminalCanvasPreviews = previews;
 })(typeof window === 'undefined' ? globalThis : window);

@@ -355,14 +355,21 @@ how this works and what has not been tested.
 
 ### Preview files in a terminal
 
-The desktop app shows up to three preview shortcuts as file paths scroll into view. Click a shortcut or a
-path to open an image, read Markdown, or use video controls. **Esc** returns to the terminal. The shortcuts
-float over the terminal without changing the shell's rows or columns. Use **×** to hide them.
+The desktop app shows up to three preview shortcuts as file paths and file links scroll into view. Local images
+show a thumbnail. Click a shortcut or a path to open an image, read Markdown, or use video controls. **Esc**
+returns to the terminal. The shortcuts float over the terminal without changing the shell's rows or columns.
+Use **×** to hide them.
 
 Try `echo docs/images/terminal-creation.png README.md docs/images/terminal-canvas.png` from the repository
-root. Relative paths use the terminal's current working directory. Linked file placeholders work on click.
+root. Relative paths use the terminal's current working directory. Links that print only a label, such as
+**Generated image** in Codex or **[Image #1]** in Claude Code, work the same way.
 
-**Settings › Preview shortcuts** remembers the layout on this device.
+Thumbnails read an image from this computer without a click, because a terminal printed its path or a link to
+it. Only local PNG, JPEG, GIF and WebP files qualify. Markdown, video and everything on the web still wait for a
+click. To read files only when you click, turn off **Settings › Preview shortcuts › Show thumbnails of local
+images**.
+
+**Settings › Preview shortcuts** remembers these choices and the layout on this device.
 
 | Layout | Placement |
 | --- | --- |
@@ -379,7 +386,7 @@ Private addresses, authenticated sites and streaming pages are unsupported.
 Turn off **Settings › Show file preview shortcuts** to use the paths and links directly.
 Turn off **Single-click terminal file paths** to require **Cmd-click** on macOS or **Ctrl-click** on Windows and Linux.
 
-- PNG, JPEG, GIF and WebP images up to 15 MB. Web previews have a 24 megapixel limit.
+- PNG, JPEG, GIF and WebP images up to 15 MB. Thumbnails and web previews have a 24 megapixel limit.
 - UTF-8 Markdown (`.md`, `.markdown`) up to 512 KB. HTML is escaped and embedded resources stay inactive.
 - MP4, M4V, MOV and WebM clips up to 32 MB. Playback depends on system codecs.
 

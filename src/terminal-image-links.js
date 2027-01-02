@@ -97,25 +97,83 @@
         return local.concat(urls.filter(url => internetMedia(url.path))).sort((a, b) => a.start - b.start);
     }
 
+    const localFile = path => !/^https?:/i.test(path) && !/^file:\/\/(?!\/)/i.test(path);
+    // The formats the host reads without a click.
+    const localImage = path => localFile(path) && /\.(?:png|jpe?g|gif|webp)$/i.test(path);
+
+    function fileName(path) {
+        const url = /^(?:https?|file):/i.test(path);
+        const name = (url ? path.split(/[?#]/)[0] : path).split(/[\\/]/).at(-1);
+        try { return url ? decodeURIComponent(name) : name; }
+        catch { return name; }
+    }
+
+    // One file can appear both as a printed path, often relative, and as the address of a link.
+    function fileKey(path, cwd) {
+        let key = path;
+        if (/^https?:/i.test(path)) return key;
+        if (/^file:/i.test(path)) {
+            try { key = decodeURIComponent(path.replace(/^file:\/\//i, '')); }
+            catch { /* Compare a malformed address as it is. */ }
+        } else if (cwd && !/^(?:[a-z]:|~?[\\/])/i.test(path)) key = cwd.replace(/[\\/]$/, '') + '/' + path.replace(/^\.[\\/]/, '');
+        return key.replaceAll('\\', '/').replace(/^\/?([a-z]):\//i, (_, drive) => drive.toLowerCase() + ':/');
+    }
+
+    // Programs can print a label over an OSC 8 link, as Codex does with "Generated image", so the path is
+    // never in the text. xterm keeps the link's ID in each cell but has no public API for its address.
+    function hyperlinks(terminal, row, cell) {
+        const service = terminal._core?._oscLinkService;
+        const line = terminal.buffer.active.getLine(row);
+        const found = [];
+        if (!service?.getLinkData || !line) return found;
+        for (let col = 0; col < Math.min(terminal.cols, line.length); col++) {
+            const value = line.getCell(col, cell);
+            const id = value.hasExtendedAttrs?.() && value.extended?.urlId;
+            if (!id) continue;
+            const last = found.at(-1);
+            if (last?.id === id && last.end === col) last.end++;
+            else found.push({ id, row, start: col, end: col + 1, uri: service.getLinkData(id)?.uri || '' });
+        }
+        return found;
+    }
+
     // Visit each logical line once, even if just the middle of a wrapped path is on screen.
     // Avoid building cell maps for ordinary output.
-    function visibleImages(terminal, internet = false) {
+    function visibleImages(terminal, internet = false, cwd = '') {
         const buffer = terminal.buffer.active;
         const top = buffer.viewportY, bottom = top + terminal.rows;
         const paths = new Map();
+        const cell = buffer.getNullCell();
+        const add = (path, row) => {
+            const key = fileKey(path, cwd);
+            paths.delete(key);
+            paths.set(key, { path, row: row - top });
+        };
         for (let row = top; row < bottom; row++) {
             const line = buffer.getLine(row);
             if (!line) break;
             const first = row;
             while (row + 1 < bottom && buffer.getLine(row + 1)?.isWrapped) row++;
+            const links = [];
+            for (let y = first; y <= row; y++) links.push(...hyperlinks(terminal, y, cell));
+            const targets = links.filter(({ uri }) => /^file:/i.test(uri)
+                ? localFile(uri) && SUPPORTED.test(uri) : internet && internetMedia(uri));
             if (first === row && !line.isWrapped && !buffer.getLine(row + 1)?.isWrapped
-                && !/(?:\.(?:png|jpe?g|gif|webp|md|markdown|mp4|mov|m4v|webm)\b|[?&]format=)/i.test(line.translateToString(true))) continue;
-            for (const { text, range } of linksForLine(terminal, first + 1, text => previewReferences(text, internet), row + 1)) {
-                paths.delete(text);
-                paths.set(text, Math.min(row, range.end.y - 1) - top);
+                && !/(?:\.(?:png|jpe?g|gif|webp|md|markdown|mp4|mov|m4v|webm)\b|[?&]format=)/i.test(line.translateToString(true))) {
+                for (const { uri, row: y } of targets) add(uri, y);
+                continue;
             }
+            // Text inside a link is its label. Use the address it opens instead.
+            const labels = links.filter(link => targets.includes(link) || /^https?:/i.test(link.uri));
+            const printed = linksForLine(terminal, first + 1, text => previewReferences(text, internet), row + 1)
+                .filter(({ range: { start, end } }) => !labels.some(link =>
+                    (link.row + 1 > start.y || (link.row + 1 === start.y && link.end >= start.x))
+                    && (link.row + 1 < end.y || (link.row + 1 === end.y && link.start < end.x))))
+                .map(({ text, range }) => ({ path: text, row: Math.min(row, range.end.y - 1), col: range.end.x }));
+            const linked = targets.map(({ uri, row: y, end }) => ({ path: uri, row: y, col: end }));
+            for (const { path, row: y } of printed.concat(linked).sort((a, b) => a.row - b.row || a.col - b.col)) add(path, y);
         }
-        return Array.from(paths, ([path, row]) => ({ path, row })).slice(-6);
+        return [...paths.values()].slice(-6);
     }
 
     // Fit into unused cells near the most recent image without reflowing the PTY or moving
@@ -178,7 +236,7 @@
         return { left: width - w, top, width: w, height: h };
     }
 
-    const imageLinks = { references, webReferences, linksForLine, visibleImages, galleryBounds, internetMedia };
+    const imageLinks = { references, webReferences, linksForLine, visibleImages, galleryBounds, internetMedia, localImage, fileName };
     if (typeof module !== 'undefined' && module.exports) module.exports = imageLinks;
     else root.TerminalCanvasImageLinks = imageLinks;
 })(typeof window === 'undefined' ? globalThis : window);

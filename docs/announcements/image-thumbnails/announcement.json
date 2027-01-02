@@ -1,0 +1,5 @@
+{
+    "title": "See images from Codex and Claude in the terminal",
+    "summary": "Terminal cards now show thumbnails of local images as their paths or links come into view. Links that show only a label, such as Generated image in Codex, work too. Turn thumbnails off in Settings, under Preview shortcuts.",
+    "caption": "A terminal prints two linked labels, and a thumbnail of each image appears beside them."
+}

@@ -709,14 +709,6 @@ async fn terminal_images_are_read_in_place_with_local_path_type_and_size_checks(
         );
     }
 
-    for (path, internet) in [(filename, false), ("https://example.com/chart.png", true)] {
-        let automatic = json!({ "id": card["id"], "imagePath": path, "automatic": true, "internet": internet });
-        assert_eq!(
-            h.host.command("open-link", Some(&automatic)).await.unwrap_err(),
-            "Click the terminal path or URL to preview the file."
-        );
-    }
-
     std::fs::write(project.join("notes.md"), "# Drawing notes\n\n**Scene**").unwrap();
     let notes = preview("notes.md").await.unwrap();
     assert!(notes["markdown"].as_str().unwrap().contains("<strong>Scene</strong>"));
@@ -728,6 +720,38 @@ async fn terminal_images_are_read_in_place_with_local_path_type_and_size_checks(
         .strip_prefix("/terminal-preview-video/")
         .unwrap();
     assert!(uuid::Uuid::parse_str(clip_id).is_ok());
+
+    // Thumbnails load without a click, so they are limited to local images that decode cheaply.
+    let automatic = |path: &str, internet: bool| {
+        let payload = json!({ "id": card["id"], "imagePath": path, "automatic": true, "internet": internet });
+        let host = h.host.clone();
+        async move { host.command("open-link", Some(&payload)).await }
+    };
+    for reference in [filename, url.as_str()] {
+        assert_eq!(
+            automatic(reference, false).await.unwrap(),
+            preview(reference).await.unwrap()
+        );
+    }
+    for (path, internet) in [
+        ("notes.md", false),
+        ("clip.mp4", false),
+        ("https://example.com/chart.png", true),
+    ] {
+        assert_eq!(
+            automatic(path, internet).await.unwrap_err(),
+            "Click the terminal path or URL to preview the file."
+        );
+    }
+    for path in ["https://example.com/chart.png", "file://server/chart.png"] {
+        assert!(automatic(path, false).await.unwrap_err().contains("Only local"));
+    }
+    let mut large = image.to_vec();
+    large[16..20].copy_from_slice(&100_000_u32.to_be_bytes());
+    std::fs::write(project.join("large.png"), large).unwrap();
+    assert!(automatic("large.png", false).await.unwrap_err().contains("large image"));
+    assert!(preview("large.png").await.is_ok());
+
     let private = json!({ "id": card["id"], "imagePath": "http://127.0.0.1/file.jpg", "internet": true });
     assert!(h.host.command("open-link", Some(&private)).await.is_err());
 

@@ -3612,41 +3612,95 @@ test('terminal preview shortcuts default to on and remember when hidden', async 
     assert.equal((await setting()).getAttribute('aria-checked'), 'false');
 });
 
-test('visible local and web preview shortcuts only request files after a trusted click', async t => {
+// Shows `output` in a visible terminal. `tick` runs the gallery's pending timers once.
+async function bootGallery(t, output, { prefs = {}, respond }) {
     const { Terminal } = require('@xterm/xterm');
     const sample = new Terminal({ cols: 80, rows: 24 });
     t.after(() => sample.dispose());
-    const local = '/tmp/chart.png', url = 'https://example.com/screenshot.png';
-    await new Promise(resolve => sample.write(`Saved ${local}\r\n${url}`, resolve));
+    await new Promise(resolve => sample.write(output, resolve));
     const board = createWorkspace(), card = createCard();
     board.cards.push(card);
-    const storage = { getItem: key => key === 'terminal-canvas.previews.v1' ? '{"internet":true}' : null };
-    const { calls, context, elements } = await boot(board, {
-        terminals: true, localStorage: storage,
-        respond: action => action === 'open-link' && { image: 'data:image/png;base64,AQID' }
-    });
-    elements.get('#terminal-image').decode = async () => {};
-    let refresh;
+    const values = new Map([['terminal-canvas.previews.v1', JSON.stringify(prefs)]]);
+    const localStorage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+    const booted = await boot(board, { terminals: true, localStorage, respond });
+    const { calls, context } = booted;
+    let timers = [];
     Object.assign(context, {
         URL, instance: sample, screen: new Element(),
         IntersectionObserver: class {
             constructor(callback) { this.callback = callback; }
             observe() { this.callback([{ isIntersecting: true }]); }
         },
-        setTimeout(callback) { refresh = callback; return 1; }
+        setTimeout(callback, delay) { timers.push({ callback, delay }); return timers.length; }
     });
     vm.runInContext(`
         const session = sessions.values().next().value;
-        Object.assign(session.terminal, { buffer: instance.buffer, element: screen, onRender() {}, onScroll() {} });
+        Object.assign(session.terminal, { buffer: instance.buffer, element: screen, _core: instance._core, onRender() {}, onScroll() {} });
         session.placeholder.hidden = true;
+        // Decoding needs a browser; the E2E test covers the real one.
+        previews.thumbnail = async data => { if (data === 'damaged') throw new Error('decode'); return Object.assign(document.createElement('canvas'), { data }); };
         session.gallery = terminalGallery(session);
     `, context);
-    refresh();
-    await flush();
-    const [file, web] = context.screen.querySelector('.xterm-screen').children[0].children;
+    const tick = async () => {
+        const due = timers; timers = [];
+        for (const { callback } of due) callback();
+        await flush();
+        return due.map(({ delay }) => delay);
+    };
+    await tick();
+    return {
+        ...booted, card, values, tick,
+        tiles: () => context.screen.querySelector('.xterm-screen').children[0].children.slice(0, -1),
+        previewCalls: () => JSON.parse(JSON.stringify(calls.filter(call => call.action === 'open-link').map(call => call.payload)))
+    };
+}
+
+test('visible local images load thumbnails on their own, while other files and the web wait for a click', async t => {
+    const local = 'file:///D:/out/a%20chart.png', url = 'https://example.com/screenshot.png';
+    const { card, tiles, previewCalls, elements } = await bootGallery(t,
+        `\x1b]8;;${local}\x07Generated image\x1b]8;;\x07\r\nnotes.md\r\n${url}`,
+        { prefs: { internet: true }, respond: action => action === 'open-link' && { image: 'loaded' } });
+    assert.equal(elements.get('#preview-thumbnails').checked, true);
+    assert.deepEqual(previewCalls(), [{ id: card.id, imagePath: local, automatic: true }]);
+    const [image, notes, web] = tiles();
+    assert.deepEqual([image, notes, web].map(tile => tile.getAttribute('aria-label')),
+        ['Preview a chart.png', 'Preview notes.md', 'Preview screenshot.png']);
+    assert.equal(image.children[0].data, 'loaded');
+    assert.equal(image.children[1].textContent, 'a chart.png');
+    for (const tile of [notes, web]) assert.equal(tile.children.length, 1, 'a file that needs a click keeps its icon and name');
+});
+
+test('a thumbnail that is not ready retries a few times and keeps its icon', async t => {
+    let image;
+    const { tiles, previewCalls, tick } = await bootGallery(t, 'Saving late.png', {
+        respond: action => action === 'open-link' && (image ? { image } : { error: 'Image file not found.' })
+    });
+    assert.equal(tiles()[0].children.length, 1);
+    image = 'damaged';
+    assert.deepEqual(await tick(), [1200]);
+    assert.equal(tiles()[0].children.length, 1);
+    image = 'complete';
+    assert.deepEqual(await tick(), [5000]);
+    assert.equal(tiles()[0].children[0].data, 'complete');
+    assert.equal(previewCalls().length, 3);
+    assert.deepEqual(await tick(), [], 'nothing polls after the image loads');
+
+    const missing = await bootGallery(t, 'Saving never.png', { respond: action => action === 'open-link' && { error: 'Image file not found.' } });
+    const delays = [];
+    for (let i = 0; i < 5; i++) delays.push(...await missing.tick());
+    assert.deepEqual(delays, [1200, 5000, 15000]);
+    assert.equal(missing.previewCalls().length, 4);
+});
+
+test('with thumbnails off, preview shortcuts only request files after a trusted click', async t => {
+    const local = '/tmp/chart.png', url = 'https://example.com/screenshot.png';
+    const { card, tiles, previewCalls, elements, values, tick } = await bootGallery(t, `Saved ${local}\r\n${url}`, {
+        prefs: { internet: true, thumbnails: false }, respond: action => action === 'open-link' && { image: 'data:image/png;base64,AQID' }
+    });
+    elements.get('#terminal-image').decode = async () => {};
+    const [file, web] = tiles();
     assert.equal(file.getAttribute('aria-label'), 'Preview chart.png');
     assert.equal(web.getAttribute('aria-label'), 'Preview screenshot.png');
-    const previewCalls = () => calls.filter(call => call.action === 'open-link').map(call => call.payload);
     assert.equal(previewCalls().length, 0);
     const event = { button: 0, clientX: 10, clientY: 10, preventDefault() {} };
     file.onclick({ ...event, isTrusted: false });
@@ -3656,10 +3710,17 @@ test('visible local and web preview shortcuts only request files after a trusted
     elements.get('#terminal-image-dialog').close();
     web.onclick({ ...event, isTrusted: true });
     await flush();
-    assert.deepEqual(JSON.parse(JSON.stringify(previewCalls())), [
+    assert.deepEqual(previewCalls(), [
         { id: card.id, imagePath: local },
         { id: card.id, imagePath: url, internet: true }
     ]);
+
+    const toggle = elements.get('#preview-thumbnails');
+    assert.equal(toggle.checked, false);
+    toggle.checked = true; toggle.onchange();
+    await tick();
+    assert.deepEqual(previewCalls().slice(2), [{ id: card.id, imagePath: local, automatic: true }]);
+    assert.deepEqual(JSON.parse(values.get('terminal-canvas.previews.v1')), { layout: 'smart', internet: true, thumbnails: true });
 });
 
 test('remote terminal output cannot activate a local image preview', async () => {
