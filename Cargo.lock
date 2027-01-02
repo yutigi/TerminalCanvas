@@ -4635,7 +4635,7 @@ dependencies = [
 
 [[package]]
 name = "tc-core"
-version = "0.2.2"
+version = "0.2.5"
 dependencies = [
  "ada-url",
  "base64 0.23.1",
@@ -4649,7 +4649,7 @@ dependencies = [
 
 [[package]]
 name = "tc-hook"
-version = "0.2.2"
+version = "0.2.5"
 dependencies = [
  "base64 0.23.1",
  "dunce",
@@ -4660,7 +4660,7 @@ dependencies = [
 
 [[package]]
 name = "tc-launcher"
-version = "0.2.2"
+version = "0.2.5"
 dependencies = [
  "tauri-winres",
  "tc-core",
@@ -4670,7 +4670,7 @@ dependencies = [
 
 [[package]]
 name = "tc-pty"
-version = "0.2.2"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4689,7 +4689,7 @@ dependencies = [
 
 [[package]]
 name = "tc-tmux"
-version = "0.2.2"
+version = "0.2.5"
 
 [[package]]
 name = "tempfile"
@@ -4715,7 +4715,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-canvas"
-version = "0.2.2"
+version = "0.2.5"
 dependencies = [
  "arboard",
  "axum",
@@ -6014,7 +6014,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.2"
+version = "0.2.5"
 dependencies = [
  "base64 0.23.1",
  "minisign-verify",
